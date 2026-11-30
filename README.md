@@ -62,6 +62,22 @@
 | ![CD のスペクトログラム](images/cd.jpg)<br>**CD のスペクトログラム**。44.1kHz ステレオ、128x128 を 2 面。 | ![時計](images/clock.jpg)<br>**時計**（F11）。NTP で合わせた日本時間。 |
 | ![シェル](images/shell.jpg)<br>**シェル sgsh**。csh のサブセット、組み込みコマンド 70 個。 | ![About](images/about.jpg)<br>**About**（F1 → → → →）。ビルド ID・ABI・フォント・言語数。 |
 
+## パッチ 3（alpha2-2026.11.3）で変わったこと
+
+α2 の USB ホストを作り直し、深いハブの先の機器と USB-LAN の DHCP を直したパッチです。
+**ファームウェアだけの更新**で、S:・フォント ROM・IME の辞書は 11.2 と変わりません。
+
+- **TinyUSB を上流のマスターへ**。深さ 2・3 のハブの先の Switch Pro 互換パッドが列挙し、
+  入力まで動きます。MIDI ホスト、CD の「no disc」、FDD、複数ファイルシステムの HDD、
+  MO（2048 バイトセクタ）も確認しました。
+- **USB-LAN（ASIX AX88179）の DHCP** が通るようになりました。マスターの HCD の端点の
+  回し方に合わせて、送信を TinyUSB の通常の転送に変えています。
+- **RBRUN**: S: のファイラーから、別のドライブの `.rb` / `.mrb` / `.sgx` を走らせられる
+  ようになりました。
+- **音楽 CD の再生**が、USB の機器が多い構成でも「メモリが足りません」で止まらなく
+  なりました（一覧を返す・コンパクションで受け場を確保）。
+- USB MIDI ホストは再開しましたが、実機の MIDI 機器での確認はこれからです。
+
 ## パッチ 2（alpha2-2026.11.2）で変わったこと
 
 前のパッチ（`alpha2-2026.11.1`、2026-11-23）から **92 のコミット**があり、内部の作りに大きく手が入っています。
@@ -125,25 +141,25 @@ FM 音源（YM2151・OPL 系・OPN 系）、MP3 の復号、PCM 系の音源を�
 
 ## ダウンロードと書き込み
 
-**最新リリースは [alpha2-2026.11.2](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.2) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。**
+**最新リリースは [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。**
 
 | 何を入れるか | ファイル |
 |---|---|
-| **最新ファームウェア**（S: とフォントを残して更新） | [alpha2-2026.11.2 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.2) / [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11.2/sgnano-alpha2-2026.11.2-firmware.uf2) |
-| **S: の更新**（変わったファイル 29 本とインストーラ） | [S: の更新 zip](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11.2/sgnano-alpha2-2026.11.2-s-update.zip) |
+| **最新ファームウェア**（S: とフォントを残して更新） | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) / [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11.3/sgnano-alpha2-2026.11.3-firmware.uf2) |
+| **S: の更新**（11.1 以前から上げるとき。11.2 → 11.3 では不要） | [S: の更新 zip（11.2）](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11.2/sgnano-alpha2-2026.11.2-s-update.zip) |
 | **α2 の一式**（初回。S: とフォントも入る） | [alpha2-2026.11 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11) / [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11/sgnano-alpha2-2026.11-full.uf2) / [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip)（α1 と同じ） |
 | **S: とフォント** | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11/sgnano-alpha2-2026.11-system-font.uf2) |
 
 1. **初回**は α2 の全体 UF2 を、BOOTSEL で立ち上げた `RPI-RP2` へコピーします。**S: は初期化されます。**
-2. そのあと、**最新ファームウェアの UF2（`alpha2-2026.11.2`）** をコピーします（ファームだけ更新。S: とフォントは残ります）。
+2. そのあと、**最新ファームウェアの UF2（`alpha2-2026.11.3`）** をコピーします（ファームだけ更新。S: とフォントは残ります）。
 3. **α1 や α2 から更新するとき**は、最新ファームウェアの UF2 をコピーしてください（S: とフォントはそのまま残ります）。
-4. ファームを書いたら、下の手順で **S: の更新**を入れます（新しいプレイヤー・訳の直しなど。入れなくても新しいファームは動きます）。
+4. **11.3 では S: の更新はありません。** 11.1 以前から上げるときは、下の手順で 11.2 の **S: の更新**を入れてください（11.2 から 11.3 では不要です）。
 5. 日本語の漢字変換には **IME の辞書**（`-ime-dict.zip`）が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
 6. フォント ROM はファームと同じ版を使ってください。v1 の ROM では文字が出ません。
 
 SHA-256 は各 Release の `SHA256SUMS` にあります。
 
-### S: の更新の入れ方（alpha2-2026.11.2）
+### S: の更新の入れ方（alpha2-2026.11.2。11.3 では不要）
 
 S:（内蔵フラッシュのシステムのドライブ、4MB）は空きが少ないので、**インストーラは USB メモリなどの外部のドライブに置いて使います**。
 上書きする前のファイルの控えも、外部のドライブに取ります。新しいプログラムは新しいファームでないと読み込めないので、**先にファームを書いてください**。
