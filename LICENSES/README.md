@@ -24,7 +24,8 @@ sgnano のファームウェアと、このリポジトリの SGX（外部実行
 | Tetorica OPNA rhythm sounds | YM2608 のリズムの代替 ROM | BSD-3-Clause | `opna-rhythm.txt` |
 | minimp3 | MP3 の解読 | CC0-1.0 | `minimp3.txt` |
 | stb_vorbis | OGG の解読 | MIT / Public Domain | `stb_vorbis.txt` |
-| stb_image | PNG・JPEG・GIF の解読 | MIT / Public Domain | `stb.txt` |
+| stb_image / stb_image_write / stb_truetype | PNG・JPEG・GIF・BMP の解読、PNG・JPEG・BMP の書き出し、TrueType / OpenType の字の形（α3） | MIT / Public Domain | `stb.txt` |
+| libwebp 1.5.0 | WebP の読みと書き出し（α3） | BSD-3-Clause（と Google の特許の許諾） | `libwebp.txt` |
 | miniz | gzip・zlib・deflate（VGZ・ZIP・tar.gz）の圧縮と展開 | MIT | `miniz.txt` |
 | libbzip2 1.0.8 | bzip2（.bz2・ZIP の方式 12） | bzip2 のライセンス（BSD 系） | `bzip2.txt` |
 | LZMA SDK 26.06 | LZMA・LZMA2・xz・7z | パブリックドメイン | `lzma-sdk.txt` |
@@ -32,6 +33,14 @@ sgnano のファームウェアと、このリポジトリの SGX（外部実行
 | Unicode Character Database（Unihan） | sgnanoime の倉頡の表 | Unicode License V3 | `unicode-unihan.txt` |
 | EmbUniFont | フォント ROM の形と道具 | MIT | `EmbUniFont.txt` |
 | GNU Unifont | フォント ROM の字形 | SIL OFL 1.1 | `GNU-Unifont-OFL-1.1.txt` |
+
+## S: に入っているプログラムのデータ
+
+| データ | 使うもの | ライセンス | ファイル |
+|---|---|---|---|
+| GJ 基底字の照合データ（行政事務標準文字 9,420 字の対応。MJ文字情報一覧表・登記統一文字縮退マップ・行政事務標準文字の文字図形一覧表などからの派生物） | `S:/bin/fumit.sgx`（文字一覧）・`S:/testapp/gjlist.sgx` | CC BY-SA 2.1 JP（出所と帰属はファイルに） | `gj-data.txt` |
+
+IPA フォント・行政事務標準明朝フォントなどのフォントそのものは配布物に入っていません。使うときは各フォントのライセンスに従ってください。
 
 ## SGX（別のリポジトリ）
 

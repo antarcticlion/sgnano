@@ -1,4 +1,4 @@
-10 REM Primitive drawing (2026-11-13, SPEC_gfx.md): the Machine drawing members checked with PGet.
+10 REM Primitive drawing (2026-11-13, ABI 5.3): the Machine drawing members checked with PGet.
 20 REM The same checks as samples/ruby/gfx.rb and samples/python/gfx.py (points through PtClear / PtAdd).
 30 NG = 0
 40 Machine.Mode = 2: Machine.FbClear 0
@@ -47,7 +47,20 @@
 770 N$ = "stretch_blt x2": C = (Machine.PGet(40, 350) = BL) AND (Machine.PGet(56, 366) = RD) AND (Machine.PGet(71, 381) = BL): GOSUB 9000
 780 Machine.Bitblt 80, 350, 16, 16, IM, 0, 0, Machine.SRCCOPY, BL
 790 N$ = "transparent key": C = (Machine.PGet(80, 350) = 0) AND (Machine.PGet(88, 358) = RD): GOSUB 9000
-800 Machine.ImgFree IM
+800 REM --- save / load back / transforms / EXIF (2026-12-05) ---
+801 FOR K = 1 TO 4: E$ = MID$("png bmp tif webp", K * 4 - 3, 4): IF RIGHT$(E$, 1) = " " THEN E$ = LEFT$(E$, 3)
+802 R = Machine.ImgSave(IM, "gfxsave." + E$, 101): B = Machine.ImgLoad("gfxsave." + E$)
+803 N$ = "save " + E$ + " and load back": C = (R = 0) AND (Machine.ImgWidth(B) = 16) AND (Machine.ImgPGet(B, 0, 0) = BL) AND (Machine.ImgPGet(B, 8, 8) = RD): GOSUB 9000
+804 Machine.ImgFree B: NEXT K
+805 R = Machine.ImgSave(IM, "gfxsave.jpg", 95): B = Machine.ImgLoad("gfxsave.jpg")
+806 N$ = "save jpg": C = (Machine.ImgWidth(B) = 16) AND (Machine.ImgHeight(B) = 16): GOSUB 9000: Machine.ImgFree B
+807 Machine.ImgPen IM, GR: Machine.ImgBrush IM, GR: Machine.ImgRectangle IM, 0, 0, 4, 2
+808 B = Machine.ImgRotate(IM, 90): N$ = "rotate 90": C = (Machine.ImgPGet(B, 15, 0) = GR) AND (Machine.ImgPGet(B, 14, 3) = GR) AND (Machine.ImgPGet(B, 0, 0) = BL): GOSUB 9000: Machine.ImgFree B
+809 B = Machine.ImgFlipH(IM): N$ = "flip_h": C = (Machine.ImgPGet(B, 15, 0) = GR) AND (Machine.ImgPGet(B, 0, 0) = BL): GOSUB 9000: Machine.ImgFree B
+810 B = Machine.ImgCrop(IM, 4, 4, 8, 8): N$ = "crop": C = (Machine.ImgWidth(B) = 8) AND (Machine.ImgPGet(B, 0, 0) = RD): GOSUB 9000: Machine.ImgFree B
+811 B = Machine.ImgResize(IM, 32, 8): N$ = "resize": C = (Machine.ImgWidth(B) = 32) AND (Machine.ImgHeight(B) = 8): GOSUB 9000: Machine.ImgFree B
+812 N$ = "exif of a PNG without EXIF": C = (Machine.ImgExif("gfxsave.png", "present") = 0): GOSUB 9000
+815 Machine.ImgFree IM
 900 REM --- CLUT8 (mode 3) and the bitmap (mode 7) ---
 905 REM a mode that cannot be opened (SRAM) is skipped: ON ERROR jumps to 9100 and goes on at the next step
 907 ON ERROR GOTO 9100: SK = 0: STP = 920

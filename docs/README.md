@@ -14,9 +14,20 @@
 | [`remote_commands.md`](remote_commands.md)（PDF も） | UART の遠隔コマンド（人・AI エージェント・道具が実機を操作するための参照） | 遠隔コマンドを足した・変えたとき |
 | [`TEST_PLAN_2026-10-31.md`](TEST_PLAN_2026-10-31.md) | 実機試験の計画 | 試験を足したとき |
 | [`../hardware/c_board/ASSEMBLY.md`](../hardware/c_board/ASSEMBLY.md) | C ボード Rev1.0 の組み立てガイド（PDF・BOM・配置つき） | 基板を変えたとき |
-| [`magazine/`](magazine/) | sgnano magazine（読み物。第 1 号・第 2 号） | 号を足したとき |
+| [`magazine/`](magazine/) | sgnano magazine（読み物。第 1 号〜第 3 号） | 号を足したとき |
 | `../PLAN_*.md` | lowres 2core・shell 言語統合の段取り | 計画を進めたとき |
 | `sgnano_ruby_guide.md` / `sgnano_python_guide.md` / `sgnano_basic_guide.md` | 書く人向けの言語ガイド（PDF あり） | 言語機能を変えたとき |
+| [`getting_started_filer_guide.md`](getting_started_filer_guide.md)（PDF も） | はじめての sgnano とファイラーの操作（書き込み・辞書とフォント・ドライブ文字・キー・設定ファイル・困ったとき）（α3） | 操作や設定を変えたとき |
+| [`apps_suite_guide.md`](apps_suite_guide.md)（PDF も） | 内蔵・同梱のアプリ（SGCALC・SGNO TRACKER・音楽・CD・SID・smf2vgm）（α3） | アプリを変えたとき |
+| [`fumit_pdfview_guide.md`](fumit_pdfview_guide.md)（PDF も） | 日本語ワープロ Fumit と PDF ビュアー（α3） | 2 つのアプリを変えたとき |
+| [`fonts_gfx_image_guide.md`](fonts_gfx_image_guide.md)（PDF も） | TrueType フォントの導入・文字の装飾・画像の読み書きと EXIF・変形（α3） | 描画・画像の API を変えたとき |
+| [`lowres_extended_guide.md`](lowres_extended_guide.md)（PDF も） | ローレゾの BG 4 面・Mode 7（画面モード 8・9）・オブジェクトの変形・256x224（α3） | ローレゾの API を変えたとき |
+| [`sgx_app_dev_guide.md`](sgx_app_dev_guide.md)（PDF も） | C / C++ の SGX アプリの作り方の入門（α3） | SDK を変えたとき |
+| [`sgx_ime_guide.md`](sgx_ime_guide.md)（PDF も） | SGX アプリに IME を組み込む（ABI 5.9 / 5.30 / 5.35）（α3） | IME の API を変えたとき |
+| [`hardware_io_guide.md`](hardware_io_guide.md)（PDF も） | GPIO・PIO2・ADC・MIDI（C ボード）（α3） | 入出力の API を変えたとき |
+| [`multitask_architecture.md`](multitask_architecture.md)（PDF も） | マルチタスク・RTOS・Core 0 サブタスク・メモリ管理・ジョブ制御の総合解説（α3） | 仕組みを変えたとき |
+| [`job_control.md`](job_control.md)（PDF も） | シェルのジョブ管理の詳しい仕様（α3） | ジョブ制御を変えたとき |
+| [`lesson_mruby_45min.md`](lesson_mruby_45min.md)（PDF も） | 小学生向けの mruby 45 分の授業の教材（α3） | 教材を直したとき |
 
 ## ソースの地図
 

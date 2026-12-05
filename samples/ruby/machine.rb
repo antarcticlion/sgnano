@@ -17,10 +17,10 @@ check "text_visible = false", !Machine.text_visible?
 Machine.text_visible = true
 check "text_visible = true", Machine.text_visible?
 begin
-  Machine.mode = 8
-  check "mode 8 refused", false
+  Machine.mode = 10
+  check "mode 10 refused", false
 rescue ArgumentError
-  check "mode 8 refused", true
+  check "mode 10 refused", true
 end
 Machine.vsync
 Machine.vsync(2)

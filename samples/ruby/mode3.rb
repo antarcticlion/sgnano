@@ -56,7 +56,7 @@ lr.obj_visible = true
 sprite = Array.new(16 * 16) { |i| x = i % 16; y = i / 16; (x - 7.5)**2 + (y - 7.5)**2 < 49 ? 1 : 128 }   # a round ball
 lr.pattern(10, sprite)
 lr.obj(0, 100, 50, 10, 16, 16, 1, 0, false, false)
-check "obj / obj_get", lr.obj_get(0) == [100, 50, 10, true]
+check "obj / obj_get", lr.obj_get(0)[0, 4] == [100, 50, 10, true]   # 2026-12-03 から 6 要素（rot, scale つき）
 lr.obj_move(0, 120, 60)
 check "obj_move", lr.obj_get(0)[0, 2] == [120, 60]
 lr.obj_hide(0)

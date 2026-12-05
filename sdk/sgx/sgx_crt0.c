@@ -12,24 +12,28 @@
 #define SGX_APP_STACK 0u
 #endif
 
-extern char __sgx_image_size[], __sgx_bss_size[];        // リンカの台本の値（番地として読む）
+extern char __sgx_image_size[],
+    __sgx_bss_size[]; // リンカの台本の値（番地として読む）
 extern void (*__sgx_init_array_start[])(void), (*__sgx_init_array_end[])(void);
-int sgx_main(const sgx_api_t *api, int argc, char **argv);   // プログラムが書く
-void sgx_libc_init(const sgx_api_t *api);               // sgx_libc.c
+int sgx_main(const sgx_api_t *api, int argc, char **argv); // プログラムが書く
+void sgx_libc_init(const sgx_api_t *api);                  // sgx_libc.c
 
-const sgx_api_t *sgx;                                   // どこからでも使える表（sgx_libc.c も使う）
+const sgx_api_t *sgx; // どこからでも使える表（sgx_libc.c も使う）
 
 int sgx_start(const sgx_api_t *api, int argc, char **argv);
 int sgx_start(const sgx_api_t *api, int argc, char **argv) {
     sgx = api;
     sgx_libc_init(api);
-    for (void (**f)(void) = __sgx_init_array_start; f < __sgx_init_array_end; f++) (*f)();
+    for (void (**f)(void) = __sgx_init_array_start; (f < __sgx_init_array_end);
+         (f++))
+        (*f)();
     return sgx_main(api, argc, argv);
 }
 
 __attribute__((section(".sgx_header"), used)) const sgx_header_t sgx_header = {
     .magic = SGX_MAGIC,
-    .abi_major = SGX_ABI_MAJOR, .abi_minor = SGX_ABI_MINOR,
+    .abi_major = SGX_ABI_MAJOR,
+    .abi_minor = SGX_ABI_MINOR,
     .header_size = sizeof(sgx_header_t),
     .link_base = SGX_LINK_BASE,
     .image_size = (uint32_t)__sgx_image_size,

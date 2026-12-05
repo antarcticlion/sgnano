@@ -1,7 +1,7 @@
 # sgnano の外部実行ファイル（SGX）の ABI と使い方
 
 sgnano のファームとは別に組み、USB ストレージなどに置いて走らせるプログラム（**外部実行ファイル、拡張子 `.sgx`**）の作り方と、
-ファームの機能を使うための口（ABI）の説明。版は **ABI 5.19**（2026-11-24。5.18・5.17 も 2026-11-24、5.16 は 2026-11-22、5.15・5.14・5.13 は 2026-11-20、5.12 は 2026-11-17、5.11 は 2026-11-16、5.10・5.9・5.8・5.7 は 2026-11-15、5.6 は 2026-11-14、5.5・5.4・5.3 は 2026-11-13、5.2 は 2026-11-11、5.1 は 2026-11-11、5.0 は 2026-11-11、4.2 は 2026-11-07、4.1 は 2026-11-06、4.0 は 2026-11-06、3.5 は 2026-11-06、3.4 は 2026-11-04、3.3 は 2026-11-04、3.2 は 2026-11-03、3.1 は 2026-11-02、3.0 は 2026-10-31、2.0 は 2026-10-31、1.8 は 2026-10-30、1.7 は 2026-10-30、1.6 は 2026-10-29、1.5 は 2026-10-29、1.4 は 2026-10-29、1.3 は 2026-10-28、1.2 は 2026-10-28、1.1 は 2026-10-25、1.0 は 2026-10-24）。
+ファームの機能を使うための口（ABI）の説明。版は **ABI 5.36**（2026-12-05。5.36 = 画像の書き出し・EXIF・変形 `gfx_image_save` / `gfx_image_exif` / `gfx_image_xform`、5.35 = IME の文節と候補の窓 `ime_bunsetsu_*` / `ime_view_*`、5.34 = Core 0 の取得の待ち `core_stat_wait`、5.33 = PDF のベクタ文字（`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` / `gfx_font_subset`）、5.32 = オブジェクトの回転・拡大縮小 `lr_obj_set_transform` / `lr_obj_get_transform`、5.31 = M7 のアフィン面を BG0〜3 から選ぶ `lr_m7_set_plane` / `lr_m7_get_plane`、5.30 = IME の候補をアプリが描く口、5.29 = `gfx_text_rotate`、5.28 = `gfx_text_texture`、5.27 = `gfx_text_shadow`、5.26 = `gfx_text_outline`、5.25 = `gfx_text_alpha`、5.24 = `gfx_font_file`、5.23 = 画面モード 8・9（ローレゾの SNES Mode 7 風アフィン面）と `lr_m7_*`、5.22 = モード 6 の 31kHz 256x224 表示、5.21 = ローレゾ BG 4 面・オブジェクト優先度 5 段階、5.20 = `SGX_MODE_LR_FIXED`、5.19・5.18・5.17 も 2026-11-24、5.16 は 2026-11-22、5.15・5.14・5.13 は 2026-11-20、5.12 は 2026-11-17、5.11 は 2026-11-16、5.10・5.9・5.8・5.7 は 2026-11-15、5.6 は 2026-11-14、5.5・5.4・5.3 は 2026-11-13、5.2 は 2026-11-11、5.1 は 2026-11-11、5.0 は 2026-11-11、4.2 は 2026-11-07、4.1 は 2026-11-06、4.0 は 2026-11-06、3.5 は 2026-11-06、3.4 は 2026-11-04、3.3 は 2026-11-04、3.2 は 2026-11-03、3.1 は 2026-11-02、3.0 は 2026-10-31、2.0 は 2026-10-31、1.8 は 2026-10-30、1.7 は 2026-10-30、1.6 は 2026-10-29、1.5 は 2026-10-29、1.4 は 2026-10-29、1.3 は 2026-10-28、1.2 は 2026-10-28、1.1 は 2026-10-25、1.0 は 2026-10-24）。
 
 - 見出し: `sdk/sgx/include/sgx_api.h`（口の定義はこれがすべて。この文書は使い方と決まりごと）
 - 組む道具: `sdk/sgx/`（リンカの台本 `sgx.ld`・始まり `sgx_crt0.c`・libc の口 `sgx_libc.c`・CMake の `sgx.cmake`・像を作る `sgx_link.py`）
@@ -163,14 +163,15 @@ C++ の静的な初期化（`.init_array`）は入口の前に呼ぶ。
 ### 5.3 画面
 
 画面モードは `SGX_MODE_*`（0 表示なし・1 テキスト・2 テキスト + RGB555 の FB・3 + ローレゾ + CLUT8・4 + ローレゾ + CLUT4・5 テキスト + ローレゾ・
-6 ローレゾだけ・7 テキスト（25 行）+ 320x200x8 のビットマップ）。`set_mode(m | SGX_MODE_NO_TEXT)` はテキスト面を閉じて SRAM を約 52KB 空ける。
+6 ローレゾだけ・7 テキスト（25 行）+ 320x200x8 のビットマップ・8 テキスト + ローレゾ + M7・9 ローレゾ + M7）。
+`set_mode(m | SGX_MODE_NO_TEXT)` はテキスト面を閉じて SRAM を約 52KB 空ける。モード 8・9 は **BG0 を SNES Mode 7 風のアフィン面**にする（§5.35）。
 
 | 群 | 関数 |
 |---|---|
 | 全体 | `mode` `set_mode` `fb_visible` `set_fb_visible` `text_visible` `set_text_visible` `wait_frames(n)` `frame_count` `video_info` `rgb(r, g, b)`（0〜255 → 画素の値） |
 | FB（640x480） | `fb_pages` `disp_page` `set_disp_page` `write_page` `set_write_page` `fb_page(p)` `fb_bits`（16・8・4）`fb_palette` `fb_palette_get` |
 | FB の描画（書き込みページへ） | `fb_clear` `fb_pset` `fb_pget` `fb_line` `fb_rect` `fb_fill_rect` `fb_triangle` `fb_fill_triangle` `fb_blit(元のページ, sx, sy, w, h, dx, dy, 透明色)` `fb_get_block` `fb_put_block` |
-| ローレゾ（320x240） | `lr_ready` `lr_pattern` `lr_map` `lr_palette` `lr_planes` `lr_palettes` `lr_oam` `lr_ctrl` `lr_commit`（オブジェクトとスクロール・表示は影に書いて `lr_commit`） |
+| ローレゾ（320x240） | `lr_ready` `lr_pattern` `lr_map` `lr_palette` `lr_planes` `lr_palettes` `lr_oam` `lr_ctrl` `lr_commit`（オブジェクトとスクロール・表示は影に書いて `lr_commit`）。BG0〜3 の表示とスクロールは `lr_bg_set` / `lr_bg_get`（**5.21**）。M7 は `lr_m7_*`（**5.23**、§5.35）。**【追記 2026-12-03】アフィン面は `lr_m7_set_plane` で BG0〜3 から選ぶ（**5.31**、§5.43）。オブジェクトの回転・拡大縮小は `lr_obj_set_transform` / `lr_obj_get_transform`（**5.32**、§5.44）** |
 | ビットマップ（モード 7） | `bm_vram`（表示の面、いつ書いてもすぐ出る）`bm_palette` `bm_palette_get` `bm_back`（後ろの面）`bm_present`（後ろの面をフレームの境目に表示の面へ写す。写すまで待つ）`bm_wrap_clear` / `bm_wrap_set`（**ABI 4.9**。横方向の循環。§5.21）`bm_page_back` / `bm_page_flip`（**ABI 4.10**。コピーしないページ切替。§5.22）`bm_flush`（**ABI 4.11**。キャッシュ付き PSRAM の書き戻し。`SGX_MODE_BM_CACHED`。§5.23） |
 | テキスト面 | `text_cols` `text_rows` `text_clear` `text_put(桁, 行, 字, 属性)` `text_puts` `text_get` `text_palette_get`、端末の `term_attr` `term_set_attr` `term_locate` `term_cursor` `term_clear`、フォント ROM の `font_glyph` |
 
@@ -471,8 +472,8 @@ PT8211 のポートごとに独立したリング（4KB = 44.1kHz で約23ms）�
   実装は `src/audio/music/vgm_rf5c.c`。
 - 鳴らしている間、使っているポートは `stream_open` が `-SGX_EBUSY` で断る。シーケンサーの BGM からも予約される。プログラムが終わると止まる。
 - 開くのも音楽のタスクの中（minimp3 は開くときに最初のフレームを解くので大きなスタックが要る）。呼び手のスタックは小さくてよい（MPLAY は 8KB）。`music_play` は開き終えるまで待つ（10 秒まで）。
-- **長さ**（2026-11-18）: MP3 は ID3v2 を飛ばして最初のフレームを探し、Xing / Info / VBRI があればフレーム数から、無ければ CBR は大きさとビットレートから、VBR は頭の 256KB の平均フレーム長から出す。OGG は最後のページの granule position（総標本数）から出す。どちらも読めなかったときだけ、これまでどおり読んだバイト数と経過から見積もる（`len_ms` が鳴らすほど変わる）。
-- **飛び先**（2026-11-18）: MP3 は Xing / Info の TOC（100 個）か CBR の時間とバイト数の比例で目標の近くのフレームへ飛び、フレームヘッダへそろえてから 1% 以内をデコードして捨てる。Xing / VBRI の無い VBR と OGG は頭から開き直してデコードして捨てる（正しいが、長い曲では時間がかかる）。`music_seek` は受け付けた時点で 0 を返し、実際に飛ぶのは音楽のタスクの次の塊の前。
+- **長さ**（2026-11-18、#75）: MP3 は ID3v2 を飛ばして最初のフレームを探し、Xing / Info / VBRI があればフレーム数から、無ければ CBR は大きさとビットレートから、VBR は頭の 256KB の平均フレーム長から出す。OGG は最後のページの granule position（総標本数）から出す。どちらも読めなかったときだけ、これまでどおり読んだバイト数と経過から見積もる（`len_ms` が鳴らすほど変わる）。
+- **飛び先**（2026-11-18、#75）: MP3 は Xing / Info の TOC（100 個）か CBR の時間とバイト数の比例で目標の近くのフレームへ飛び、フレームヘッダへそろえてから 1% 以内をデコードして捨てる。Xing / VBRI の無い VBR と OGG は頭から開き直してデコードして捨てる（正しいが、長い曲では時間がかかる）。`music_seek` は受け付けた時点で 0 を返し、実際に飛ぶのは音楽のタスクの次の塊の前。
 - 置き場: 作業場・デコーダの状態・タスクのスタックは PSRAM（キャッシュの窓）。VGM はチップの状態（YM2151 約 7KB・YM2203 約 3.4KB・
   YM2612 約 5.2KB・YM2610/B 約 5.8KB）・混ぜ場（5KB）・スタック（8KB）を SRAM から取り、取れなければ PSRAM。
   合成の熱い関数と正弦・指数・音程の表はファームの SRAM（`ld/placement.cmake`、約 15KB）。
@@ -538,10 +539,13 @@ PT8211 のポートごとに独立したリング（4KB = 44.1kHz で約23ms）�
 
 | 定数 | 中身 |
 |---|---|
-| `SGX_MODE_LR_SMALL`（0x800、5.4） | ローレゾ面（モード 3〜6）はパターン 16KB でよい。足さないとき、VGM の合成の区画（SRAM のオーバーレイ）を借りずに開く形は 32KB・16 本以上で、テキスト面のあるモード 3〜6 では区画を借りてしまい、`music_play` の VGM は `no SRAM for the VGM engine` で失敗する。VGM を同時に鳴らすなら足す |
+| `SGX_MODE_LR_SMALL`（0x800、5.4） | ローレゾ面（モード 3〜6・8・9）はパターン 16KB でよい。足さないとき、VGM の合成の区画（SRAM のオーバーレイ）を借りずに開く形は 32KB・16 本以上で、テキスト面のあるモード 3〜6 では区画を借りてしまい、`music_play` の VGM は `no SRAM for the VGM engine` で失敗する。VGM を同時に鳴らすなら足す |
 | `SGX_MODE_CLOSE_PLANES`（0x2000、5.14） | 替えたあと、新しいモードで使わない面（ローレゾ面・モード 7 のビットマップ）を閉じて SRAM を返す。足さないときは今までどおりプログラムの終わりまで開いたまま（モードを行き来しても絵が残る）。また開くと絵・マップ・パレットは消えている。いくつものモードを行き来するなら足す（返さないと、テキスト面の字の置き場が行ごとに取れず行が欠ける・VGM の合成の区画が取れない） |
 | `SGX_MODE_LR_ONE_BG`（0x4000、5.15） | ローレゾ面を BG 1 面（BG0 だけ）で開く。BG1 のマップの 8KB の SRAM が空く。`lr_planes()` は 1 を返し、`lr_map(1)` は使えない（`ctrl.bg[1]` は無視される）。CPU パワーの計測がローレゾ面とテキスト面を出したまま倍精度の配列 82KB を SRAM に取るために足した |
 | `SGX_MODE_LR_FIXED`（0x8000、5.20） | ローレゾ面をパターン 16KB（256 タイル）・パレット 8 本の決まった大きさで開く。印が無いとき（と `SGX_MODE_LR_SMALL`）は、SRAM が空いていれば大きく取る（パターン 128KB・パレット 64 本まで）。SRAM の空きに左右されない形で測りたいとき（CPU パワーの計測）や、SRAM をほかへ回したいときに。BG の面の数は `SGX_MODE_LR_ONE_BG` で決まる |
+| `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4`（0x40000 / 0x80000、5.21） | ローレゾ面を BG 3 面 / 4 面で開く（面ごとにマップが 8KB 増える）。`SGX_MODE_LR_ONE_BG` と同時なら 1 面。BG2・BG3 の表示とスクロールは `lr_bg_set` / `lr_bg_get`（`lr_ctrl()` の決まった形は BG0・BG1 だけ）。`lr_map(plane)`・`raster_lowres(y, plane, …)`・`raster_wave(plane, …)` は plane 0〜3。BG2・BG3 のラスタの表は使ったときだけ SRAM から取る（5.8KB） |
+| `SGX_MODE_LR_256`（0x100000、5.22） | モード 6 のローレゾ面を **256x224** にする（31kHz の 640x480 タイミングのまま HSYNC を止めずに中央 512x448 で表示。上下 16 ライン・左右 64 画素の黒枠。マップは 64x64 のまま `(0,0)` から 32x28 タイルが表示される）。15kHz では 256x224 ネイティブタイミング、24kHz は 224 行が入らないためエラーを返す。`video_info()` の `lr_w` / `lr_h` で現在のローレゾ面の見える大きさ（画素）を取得できる |
+| モード 8・9（5.23） | `SGX_MODE_TEXT_LR_M7`（8）・`SGX_MODE_LR_M7`（9）。BG0 を SNES Mode 7 風のアフィン面にする（§5.35）。BG1〜3 は通常のタイル面。`SGX_MODE_NO_TEXT` で 8 をテキストなしにできる。`SGX_MODE_LR_ONE_BG` / `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4` と組み合わせられる。テキスト面のある 8 は 31k/24k、テキストなしの 9 は 15kHz ネイティブも |
 | `SGX_MODE_FREQ_31K`（0x00000、5.17） | 31kHz タイミング（既定、640x480 / 320x240 等） |
 | `SGX_MODE_FREQ_24K`（0x10000、5.17） | 24kHz タイミング（PC-98 基準、640x400 / 320x200 等）。終了時は起動前のタイミングへ自動復帰 |
 | `SGX_MODE_FREQ_15K`（0x20000、5.17） | 15kHz タイミング（水平 15.75kHz、RGB モニタ向け、有効 240 / 200 ライン）。終了時は起動前のタイミングへ自動復帰 |
@@ -556,7 +560,7 @@ PT8211 のポートごとに独立したリング（4KB = 44.1kHz で約23ms）�
 ### 5.25 MIDI（4.13、2026-11-11）
 
 C ボードの UART1 GP42(TX)/GP43(RX)、31250 baud、8N1 の DIN MIDI と、USB MIDI ホスト。
-P ボードでは `midi_available()` が 0 で、読み書きは 0。使う前に `size` でこの欄があるか確かめる。
+**【訂正 2026-12-01】**F ボードでは `midi_available()` が 0 で、読み書きは 0（GP42/43 はユーザー GPIO）。C ボードは MIDI がある。使う前に `size` でこの欄があるか確かめる。
 
 | 関数 | 中身 |
 |---|---|
@@ -574,7 +578,7 @@ P ボードでは `midi_available()` が 0 で、読み書きは 0。使う前�
 
 ### 5.26 GPIO と PIO2（5.0、2026-11-11）
 
-C ボード・P ボードの GPIO をアプリから使い、**PIO2 をユーザーに開放**した。PIO0 は映像、PIO1 は音源
+C ボード・F ボードの GPIO をアプリから使い、**PIO2 をユーザーに開放**した。PIO0 は映像、PIO1 は音源
 （PT8211 の voice 0〜3）が使っている。PIO2 は音源が 4 声のとき空いている（5 声以上にすると音源が使うので
 `pio2_available()` が 0 になる）。PIO2 は **1 つのプログラムが占有**し、そのプログラムが終わるとファームが
 SM・命令メモリ・FIFO を片づける。
@@ -582,8 +586,8 @@ SM・命令メモリ・FIFO を片づける。
 #### GPIO（SIO）
 
 ピンは 0〜47。空きピンは基板で違う。**C ボードは GP34〜41**（GPIO A0〜A7。GP42/43 は MIDI、
-GP44/45 はコンソール、GP46/47 は ADC）。**P ボードは GP42/43・GP46/47**（GP44/45 はコンソール）。
-PSRAM（GP0）・VGA（GP1〜17）・音源（GP18〜41、P ボード）・基板判別（GP30/31）など、ファームが使っているピンは触らないこと。
+GP44/45 はコンソール、GP46/47 は ADC、GP32/33 はバックパック I2C）。**【訂正 2026-12-01】F ボードは GP18〜43**（GP44/45 はコンソール、GP46/47 はバックパック I2C1）。旧 P ボードは GP42/43・GP46/47（GP44/45 はコンソール）。
+PSRAM（GP0）・VGA（GP1〜17）・音源（GP18〜29、C ボード）・基板判別（GP30/31、C ボード）・バックパック I2C（F: GP46/47、C: GP32/33）など、ファームが使っているピンは触らないこと。
 
 | 関数 | 中身 |
 |---|---|
@@ -709,7 +713,7 @@ adc_capture(46, 47, buf, 4096);
 
 ### 5.28 FB のプリミティブ描画（5.3、2026-11-13）
 
-FB の描画（5.3）を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末尾）。描く先 `t` は `SGX_GFX_FB`（いまの書き込みページ）・
+FB のプリミティブ描画を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末尾）。描く先 `t` は `SGX_GFX_FB`（いまの書き込みページ）・
 `SGX_GFX_BITMAP`（モード 7）・`SGX_GFX_BITMAP_BACK`（後ろのページ）・`gfx_image_new` / `gfx_image_load` が返す番号（16 から）。
 状態（ペン・ブラシ・背景・ROP・塗りの規則・アンチエイリアス・切り抜き・行列・フォント・文字の色）は描く先ごとに持ち、プログラムが
 終わると既定へ戻り、画像は返す。色はその面の値（`gfx_rgb` で作れる）。点は `int32_t` の (x, y) の対。パスの座標は 24.8 の固定小数点、
@@ -718,9 +722,9 @@ FB の描画（5.3）を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末�
 
 ### 5.29 どこから走ったか・進み具合の窓（5.11、2026-11-16）
 
-- `run_context()` は `SGX_RUN_FILER`（ファイラーから、端末の画面）・`SGX_RUN_SHELL`（シェルの前景）・`SGX_RUN_PIPE`（シェルの背景・パイプの段）・`SGX_RUN_CHILD`（ほかのプログラムの spawn）・`SGX_RUN_POPUP`（ファイラーのコンテキストメニューの `!`）を返す。
+- `run_context()` は `SGX_RUN_FILER`（ファイラーから、端末の画面）・`SGX_RUN_SHELL`（シェルの前景）・`SGX_RUN_PIPE`（シェルの背景・パイプの段）・`SGX_RUN_CHILD`（ほかのプログラムの spawn）・`SGX_RUN_POPUP`（ファイラーのコンテキストメニューの `!`）を返す。【2026-11-22】`!` で走らせたプログラムが spawn したサブタスクも `SGX_RUN_POPUP` を返す（サブタスクの進み具合も窓に出す。例: sidplay が走らせる wav2mp3）。
 - `POPUP` のときは、ファイラーの画面が端末の写しに取り込まれた状態で始まる（画面モードもファイラーのまま、FB は隠す、29 行目の状態の行は出さない）。`term_write` は画面に出るので使わない。進み具合は `progress_box`、文は `log`（UART）へ。
-- `progress_box(const sgx_progress_t *p)` はテキスト面の真ん中（4, 9 から 72 x 10）に、ファイラーの WAV 書き出しと同じ形の窓を描く（表示の言語で）。`pct`（-1 = 分からない）・`elapsed_s`・`left_s`（-1 = 分からない）・`out_bytes` / `out_total`・`stage`、`flags` は `SGX_PB_DONE` / `FAILED` / `CANCELED` / `STOPPING` / `PREPARING`（5.16: バーの上に「準　備　中　．．．」をブリンクで。大きさの決まったファイルを作るなど、窓を描けない長い待ちの前に描いておく）。`NULL` なら窓の所を空ける。
+- `progress_box(const sgx_progress_t *p)` はテキスト面の真ん中（4, 9 から 72 x 10）に、ファイラーの WAV 書き出しと同じ形の窓を描く（表示の言語で）。`pct`（-1 = 分からない）・`elapsed_s`・`left_s`（-1 = 分からない）・`out_bytes` / `out_total`・`stage`、`flags` は `SGX_PB_DONE` / `FAILED` / `CANCELED` / `STOPPING` / `PREPARING`（5.16: バーの上に「準　備　中　．．．」をブリンクで。大きさの決まったファイルを作るなど、窓を描けない長い待ちの前に描いておく）。`out_total` だけを渡すと、書く前でも「出力 0 KB / 見込み」を出す。`NULL` なら窓の所を空ける。
 - SDK の部品 `sdk/sgx/include/sgx_progress.h`（ヘッダだけ）が両方をまとめる: シェルの前景とファイラーの端末では 1 行を `\r` で書き替え（`37%  1:23  left ~4:10  out 12.3 MB / 33.1 MB  (段)`）、背景・パイプの段では 10% ごとに 1 行、`POPUP` では窓。終わりの `sgxp_end` は窓なら結果を出して何かキーを待つ（止めたときは待たない）。5.10 以前のファームでは端末の形。使っているのは `wav2mp3`・`smf2vgm`。
 
 ### 5.30 圧縮と書庫（5.12、2026-11-17）
@@ -780,6 +784,10 @@ FB の描画（5.3）を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末�
 - `idle_us`: 直近 1 秒間の Core 0 アイドル待機時間（µs）。
 - `busy_us`: 直近 1 秒間の Core 0 描画処理時間（µs）。
 - `pair_max_us[2]`: ワーカーごと（Core 0 / Core 1）の最長ペア描画時間（µs）。
+- 【訂正 2026-12-04】`busy_*` と `pair_max_us` は**描く時間だけ**を数える（ペアの中で PSRAM の FB からの取得を待った
+  時間を除く）。FB のあるモード（2・3・4）では、フレームの最初のペアが帰線の間に取得を約 8 ライン待つので、以前は
+  ファイラーで稼働 91%・`pair_max` 288µs と出ていた（描く時間は約 43µs）。待ちを含むペアの時間は `video_info` の
+  `pair_us`、待ちの割合は遠隔コマンド `CORESTAT` の `wait_pct` / `wait_us`。構造体の形と ABI の版は変えていない。
 - `pairs[2]`: ワーカーごと（Core 0 / Core 1）の直近 1 秒間に描画したペア数。
 - `min_ready`: 直近 1 秒間の最小先読み完了ライン数（安全マージン、上限 25 前後。少なくなると underrun の危険）。
 
@@ -812,6 +820,239 @@ FB の描画（5.3）を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末�
 - **`task_info`（`ps` コマンド）および 3 言語連携**: `sgx_task_info_t` の予約領域に `uint8_t core`（0 = Core 0、1 = Core 1）を追加（構造体サイズ不変）。3 言語（Ruby / Python / BASIC）からも `core_id` / `tasks`（`TaskCount`・`TaskInfo`） / `core_stat`（`sub_pct`・`sub_us` 含む）を参照できる（`task_create` / `task_create_core0` は SGX ABI 専用）。
 - 5.18 以前のプログラムはそのまま動く。使う前に `size` でこの欄があるか確かめる（`offsetof(sgx_api_t, task_create_core0)`）。
 
+### 5.35 M7（5.23、2026-11-29）
+
+ローレゾ面の **BG0 を SNES Mode 7 風のアフィン面**にする。画面モード 8（テキスト + ローレゾ + M7）・9（ローレゾ + M7）で使う。詳しくは `lowres_extended_guide.md`。
+**【追記 2026-12-03】5.31 から BG0〜3 のうち 1 面を選べる（既定は BG0。§5.43）。**
+
+| 関数 | 中身 |
+|---|---|
+| `lr_m7_set_affine(a, b, c, d, tx, ty)` | 24.8（1.0 = 256）。`u = a*x + b*y + tx`, `v = c*x + d*y + ty` を全 240 行に。`u0 = b*L + tx`, `v0 = d*L + ty`, `du = a`, `dv = c` |
+| `lr_m7_set_matrix(a, b, c, d, cx, cy, shx, svy)` | SNES 式。中心 `(cx,cy)`・スクロール `(shx,svy)` は画素。`tx/ty` を作って `set_affine` を呼ぶ |
+| `lr_m7_set_line(L, u0, v0, du, dv)` | 1 ローレゾライン（0〜239）だけ直接置く |
+| `lr_m7_clear_lines()` | 全行を単位行列に |
+| `lr_m7_begin()` | 前フレームの表を裏面へ写す（一部だけ変えるとき。フレームの頭で） |
+| `lr_m7_commit()` | 裏面を次のフレームの頭に切り替える（1 フレーム遅れ） |
+| `lr_m7_set_over(mode)` / `lr_m7_get_over()` | 範囲外の扱い。`SGX_LR_M7_WRAP`（0）・`SGX_LR_M7_TRANSPARENT`（1） |
+| `lr_m7_set_plane(plane)` / `lr_m7_get_plane()` | **5.31**。アフィン変換する BG 面（0〜3）。既定 0。`commit` で切り替わる |
+
+- 表は 240 行 × 16B を 2 枚（7,680B）。モード 8/9 の間だけ SRAM から取る。モードを出ても表は残り、入り直したときの中身は前のまま（`lr_m7_clear_lines` + `lr_m7_commit` で戻す）。
+- M7 では BG0 の `lr_ctrl().sx/sy` と `raster_lowres(y, 0, …)` の `sx/sy` は使わない（表が正）。`clut` は足す。BG1〜3 は通常のタイル面。
+  **【追記 2026-12-03】`lr_m7_set_plane(n)` を選んだときは、その面の `sx/sy` を使わず `clut` を足す。ほかの面は通常どおり。**
+- `SGX_MODE_LR_ONE_BG` なら BG0 だけ。`SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4` と組み合わせられる。`SGX_MODE_NO_LR` では 8・9 は開けない（ローレゾ面が要る）。
+- 5.22 以前のプログラムはそのまま動く。
+
+### 5.36 TrueType / OpenType（5.24、2026-12-01）
+
+| 関数 | 中身 |
+|---|---|
+| `gfx_font_file(t, path, height, weight, flags, escapement)` | `t` の描く先のフォントを、ファイルの TrueType / OpenType にする。`path` はプログラムのフォルダから解く。`height` は画素、`weight` は `SGX_FW_*`、`flags` は `SGX_FF_*`、`escapement` は 0 / 900 / 1800 / 2700（0.1 度） |
+
+- 字の形は stb_truetype（`third_party/stb`）で輪郭を読み、gfx のパスで塗る。TrueType の 2 次ベジェと
+  CFF の 3 次ベジェの両方。**アンチエイリアスは RGB555 の面だけ**混ざり、CLUT8 / CLUT4 は半分より上の
+  覆いで塗る（`gfx_aa` の設定に従う）。
+- **大きいフォントはページ読み**: `head`・`hhea`・`maxp`・`cmap`・`hmtx`・`loca` などの小さい表だけを
+  PSRAM に写し、`glyf` は字ごと、CFF は charstring をページのキャッシュ越しにファイルから読む。
+  IPA ゴシック/明朝（約 6MB）や Noto CJK（CFF、約 20MB）を丸ごと載せない。
+- **名前と置き場**: `S:/SystemSettings/Fonts.cfg` の `名前=パス`（推奨: `ipa_gothic`・
+  `ipa_mincho`・`ipa_mj`）と `dir=` を読む。`path` は絶対パス → プログラムのフォルダ →
+  別名 → `dir=` の順に探す。
+- **異体字セレクタ（IVS）**: 基底字 + セレクタを 1 つの glyph にする。対応が無ければ基底字。
+  **【2026-12-02】フォントは「インストール」したものだけ使える**: ファイラーでフォントを選び、
+  メニューの「フォントをインストール」を実行すると、`Fonts.cfg` の `dir=`（既定 `A:/Fonts`）へ写し、
+  その隣に索引 `<フォント名>.ivs`（基底字 → 異体字。異体字が 0 件でも 40 B のファイル）を作る。
+  `gfx_font_file` は索引が無い・形が違う・フォントの大きさか日時が合わないとき
+  `-SGX_ENOENT` で断る。索引があるフォントは `cmap` 形式 14 ではなく索引から異体字を引く。
+- 0 に戻すには `gfx_font(t, SGX_FONT_ROM, ...)` を呼ぶ（ファイルと小さい表を返す）。プログラムが終わると
+  自動で返る。戻り値は 0 = できた、`-SGX_EINVAL`（パス・フォントが悪い）・`-SGX_ENOMEM`・
+  `-SGX_ENOENT`（インストールしていない）・`-SGX_EIO`。
+- 5.23 以前のプログラムはそのまま動く。
+
+### 5.37 文字の不透明度（5.25、2026-12-02）
+
+`gfx_text_alpha(t, body, aa)`。`body` は文字本体（芯）の不透明度、`aa` は AA の縁の強さ
+（**部分的な覆いだけ**に掛ける）。どちらも 0..255、255 = 不透明。**RGB555（モード 2）の面だけ**
+背景と混ざる。CLUT の面では半分より上の覆いを塗るだけで、不透明度は効かない。
+芯は `body`、AA のぼけの範囲は `aa` と覆いで決まる（`body=255` でも縁には覆いの α が付く）。
+
+### 5.38 文字の縁取り（5.26、2026-12-02）
+
+`gfx_text_outline(t, color, width)`。文字の周りに `color`・`width` 画素（0 = なし、上限 16）の
+縁を付ける。グリフの輪郭を幅 `2×width` の丸いペンで先に描き、その上に本体を塗る。
+縁にも AA と不透明度（`gfx_text_alpha`）が掛かる。
+
+### 5.39 文字の影（5.27、2026-12-02）
+
+`gfx_text_shadow(t, color, dx, dy, strength)`。文字の影を、`color`・
+`(dx, dy)`（向きと距離。画素、±64 まで）・`strength`（0..255、0 = なし）で付ける。
+グリフをずらして影の色と強さで先に塗り、その上に縁取りと本体を描く。
+影にも AA が掛かり、RGB555 の面では背景と混ざる。
+
+### 5.40 文字の本体を画像で塗る（5.28、2026-12-02）
+
+`gfx_text_texture(t, image, scale_pct, angle_deg)`。文字の**本体**を画像で塗る。
+`image` は `gfx_image_new` / `gfx_image_load` の番号、`scale_pct` は拡大率（100 = 1 倍、
+5..800）、`angle_deg` は向き（度）。文字の em の四角がテクスチャ 1 枚に対応し、回転は
+その中心、繰り返しあり。**RGB555 の面だけ**。縁取り・影・不透明度とは重ねて使える
+（影と縁取りはそれぞれの色、本体だけテクスチャ）。画像は文字を描く間、生かしておく。
+
+### 5.41 文字の回転（5.29、2026-12-02）
+
+`gfx_text_rotate(t, angle8)`。文字（並びごと）を 8 ビットの角度で回す。
+`0..239` が有効で **1 ステップ 1.5 度**、`240..255` は 0 と同じ。回転の中心は
+最初の字のベースライン。輪郭を回すので **モード 2・3・4・7 の全部**で効く
+（AA の混ざりは RGB555 だけ）。テクスチャにも同じ回転が掛かる。
+
+### 5.42 IME の候補をアプリが描く（5.30、2026-12-03）
+
+`ime_candidate_count()` / `ime_candidate(i)` / `ime_selected_candidate()` /
+`ime_select_candidate(i)` / `ime_converting()` / `ime_preedit()`。`ime_key` のあとに
+呼び、IME の候補（文全体）の数・文字・選択位置と、組成中の文字を読む。`ime_draw`
+はテキスト面に描くが、モード 2 の FB に自前の候補の箱を描きたいアプリ（Fumit）の
+ために足した。候補は UTF-8、`ime_candidate(i)` は IME が持つ文字列を指す（次の
+`ime_key` まで有効）。`ime_select_candidate` は選ぶだけで確定しない。
+
+### 5.43 M7 のアフィン面を選ぶ（5.31、2026-12-03）
+
+`lr_m7_set_plane(plane)` / `lr_m7_get_plane()`。画面モード 8・9 の M7 で、
+アフィン変換する BG 面を **BG0〜BG3 のうち 1 面**にする。`plane` は 0〜3、
+既定は 0（BG0）。範囲外は 0 に倒す。
+
+- `lr_m7_set_over` と同じく、`lr_m7_commit()` で次のフレームの頭に切り替わる
+  （1 フレーム遅れ）。`lr_m7_get_plane()` は設定した値（次のフレームの値）を返す。
+- 選んだ面の `sx/sy` は使わない（M7 の表が正）。ラスタの `clut` はその面のものを足す。
+- 選んだ面が開いていない（`lr_planes` 以上）なら、アフィン変換する面は無い。
+  ほかの面は従来どおりタイル面として描く。
+- 表は 1 組だけ（面ごとには持たない）。`lr_m7_open()` は開くときに面を 0 に戻す。
+  すでに開いていれば何もしないので、モード 8 ⇄ 9 では選んだ面が残る。
+- テストは `apps/testapp/m7plane.c`（4 面、キー 0〜3）と
+  `scripts/test_m7_c.py`（4 面すべてで不一致 0）。
+
+### 5.44 オブジェクトの回転・拡大縮小（5.32、2026-12-03）
+
+`lr_obj_set_transform(i, rot8, scale16)` / `lr_obj_get_transform(i, &rot8, &scale16)`。
+ローレゾ面のオブジェクト（OAM 0〜127）を、自分の中央を軸に回転・拡大縮小する。
+
+- `rot8` は 0..239 で一回転（1 段 1.5 度）。**240..255 は 0 と同じ**。画面では時計回り。
+- `scale16` は 16 ビット 2 の補数。0 = 1 倍、**-32768 = 1/512 倍**、**32767 = 512 倍**。
+  倍率は `2^(9 × scale16 / 32768)`。縦横同じ。
+- 中心はオブジェクトの中央。`HFLIP` / `VFLIP` は回転・拡大の前に掛かる。
+- 影の OAM（`lr_oam()` が返す所）の `attr2` の bit6-13 / bit14-29 に書く。
+  `lr_commit()` で次のフレームの頭に本物へ写る。**本物の OAM に直接書かない**。
+- `lr_obj_set()` のあとに呼ぶ（`lr_obj_set()` は `attr2` をパレットだけで作る）。
+- 変換しないオブジェクト（回転 0・拡大率 0）は従来と同じ道を通る。5.31 以前の
+  プログラムはそのまま動く（attr2 の上のビットは 0 のまま）。
+- 実装は `src/video/lowres.c` の `lr_obj_xf_update()`（アプリ時間にフレームの頭で
+  1 回）と `draw_obj_xf()`（コア 1 の描画）。倍率の表は 16 ビットの上位 8 ビット
+  （符号付き）を番号にし、下位 8 ビットで補間する。
+- 試験 `scripts/test_obj_xform.py`、実機 `apps/testapp/objxform.c`、ベンチマーク
+  `apps/testapp/xfbench.c`。詳しくは `lowres_extended_guide.md`。
+
+### 5.45 PDF のベクタ文字（5.33、2026-12-04）
+
+`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` / `gfx_font_subset`。
+`gfx_font_file(t, ...)` で読み込んだフォント（描く先 `t`）のグリフ番号・寸法・送り幅を読み、
+PDF に埋め込む**サブセット TTF**（使う字だけ）を作る。ABI 5.33。
+
+- `gfx_font_gids(t, utf8, len, gids, max)`: 文字列のグリフ番号（元のフォントの番号）を
+  `gids` に書く。戻り値は文字数（`max` を超えた分は切り捨て）。異体字セレクタ（VS）は飛ばす
+  （IVS には未対応。基底字の番号になる）。
+- `gfx_font_metrics(t, &m)`: `upem`（unitsPerEm）・`ascent` / `descent`（hhea）・
+  `xmin` / `ymin` / `xmax` / `ymax`（head の bbox）を font units で返す。
+- `gfx_font_advance(t, gid)`: グリフの送り幅（font units）。
+- `gfx_font_subset(t, gids, ngids, dst, cap)`: `gids`（使うグリフ番号）のサブセット TTF を
+  `dst` に書き、大きさを返す（0 = 失敗）。【訂正 2026-12-04】グリフ番号は**使う字だけを 0..N-1 に
+  振り直す**コンパクトな形（`ef70c9a7` から。番号は `gids` の重ならない並びの順、合成グリフの参照先は
+  後ろに足す。以前ここに「元のまま」と書いていた）。head/hhea/maxp/hmtx/loca/glyf/post を入れ、表は
+  4 バイト境界・検査和・SFNT の見出しつき。TrueType（glyf）のフォントだけ（CFF・使える字が 0・8192 を
+  越えるときは 0）。
+- PDF 側は Type0（Identity-H）+ CIDFontType2 でこのサブセットを埋め、`ToUnicode` で
+  グリフ番号→Unicode を持たせる（文字を選べる）。使う側は Fumit（`apps/fumit`）。
+
+### 5.46 Core 0 の取得の待ち（5.34、2026-12-04）
+
+| 関数 | 中身 |
+|---|---|
+| `void core_stat_wait(uint32_t *wait_pct_x10, uint32_t *wait_us)` | 直近 1 秒に Core 0 がペアの中で PSRAM の FB からの取得を待った割合（% x 10）と時間（µs） |
+
+- `core_stat`（§5.32）の `busy_*` は 2026-12-04 から描く時間だけなので、待ちはこちらで見る。FB を出していない
+  モード（0・1・5〜9）では 0。ファイラー（モード 2、RGB555）で約 63.6%（描く 27.7%・余裕 7.3%）。
+- 引数は NULL でよい（その値は書かない）。5.33 以前のファームでは表に無いので、`size` で確かめる
+  （`offsetof(sgx_api_t, core_stat_wait)`）。
+- 3 言語の `core_stat` にも `wait_pct` / `wait_us` を足した（`docs/machine_api.md`）。
+
+### 5.47 IME の文節と候補の窓（5.35、2026-12-04）
+
+`ime_key` はファイラーと同じ候補の窓の操作を先に通す（Space で文節に分けて先頭の文節を選ぶ・↑↓ で候補・Enter で次の文節
+（最後の文節で全体を確定）・Shift+← / → で選んでいる文節の右端をかな 1 字ずつ動かす・「→→→」から大きな窓）。5.30 の
+`ime_candidate_*` は文全体の候補なので、自分で窓を描くアプリはこちらを読む（使う側は Fumit）。
+
+| 関数 | 中身 |
+|---|---|
+| `int ime_bunsetsu_count(void)` | 変換中の文節の数（変換の前・予測は 0） |
+| `int ime_bunsetsu_selected(void)` | 選んでいる文節（-1 = 文全体） |
+| `const char *ime_bunsetsu_text(int i)` | 文節 i のいまの表記（UTF-8） |
+| `int ime_view_count(void)` | キーが動かしているのと同じ候補の並びの数（文節を選んでいればその文節の候補。変換した直後は先頭の文節を選ぶ） |
+| `const char *ime_view_item(int i)` / `int ime_view_selected(void)` / `int ime_view_select(int i)` | その並びの候補・選んでいる番号・番号で選ぶ |
+| `int ime_view_window(void)` | 窓の形: 0 = 無し、1 = ふだんの窓（`SGX_IME_SMALL_N` = 5 個ずつ、続きがあれば「→→→」）、2 = 「→→→」を選んでいる、3 = 大きな窓（`SGX_IME_BIG_N` = 16 個ずつ・2 列 x 8 行） |
+
+- Shift+← / → は SGX のキーには修飾の印が無いので、ファームが USB キーボードの Shift の押下を見て修飾つきの形にして渡す。
+- 描くときは先に `ime_view_count` を呼ぶ（候補の並びを作り、変換した直後に先頭の文節を選ばせる）。
+
+### 5.48 画像の書き出し・EXIF・変形（5.36、2026-12-05）
+
+読みは `gfx_image_load` のまま WebP も読める（非可逆・可逆・α・アニメは最初の 1 枚。libwebp 1.5.0、BSD 3 条項）。
+JPEG・TIFF・WebP・PNG の EXIF の向き（Orientation）は読むときに直す。直したくなければ `fmt` に
+`SGX_GFX_LOAD_NO_ORIENT`（0x100）を足す。
+
+| 関数 | 中身 |
+|---|---|
+| `int gfx_image_save(int src, const char *path, int kind, int quality)` | 描く先 `src`（画像の番号・FB・ビットマップ）をファイルへ。`kind` は `SGX_SAVE_PNG` / `JPEG` / `GIF` / `TIFF` / `WEBP` / `BMP`、負なら拡張子から（.png .jpg .jpeg .gif .tif .tiff .webp .bmp）。`quality` は JPEG・WebP の 1〜100（0 = 90）、WebP の 101 は可逆。戻り値 0 か負 |
+| `int gfx_image_exif(const char *path, sgx_exif_t *out)` | EXIF（JPEG の APP1・TIFF・WebP の EXIF・PNG の eXIf）。メーカー・機種・ソフト・日時（撮った日時も）・露出・F 値・焦点距離・ISO・フラッシュ・大きさ・GPS（1e-7 度・高さ cm）。無ければ 0 を返して `present` = 0 |
+| `int gfx_image_xform(int src, unsigned op, int32_t a, int32_t b, int32_t c, int32_t d)` | 変形した新しい画像の番号（元はそのまま）か負。`op` は `SGX_XF_ROT90` / `ROT180` / `ROT270`（時計回り）/ `FLIP_H` / `FLIP_V` / `CROP`（(a, b) から c x d）/ `RESIZE`（a x b、4096 まで）/ `ORIENT`（a = EXIF の向き 1〜8） |
+
+- 書き出しの α: PNG・TIFF・WebP は 8 ビットのまま、BMP は α があれば 32 ビット（V4 の頭）、GIF は 128 未満を透明に。JPEG は捨てる。
+- GIF は RGB555 ならメディアンカットで 256 色（透明があれば 255 色 + 透明）、CLUT の面は番号とパレットのまま。TIFF は無圧縮。
+- 変形の回転・反転・切り抜きは画素の値をそのまま写す（CLUT の番号も・α も）。拡大縮小は RGB555 なら縮小が面積平均・拡大が双線形、CLUT は最近傍。
+- 書き出しは PSRAM に組んでから 1 回で書く。作業場が取れなければ `-SGX_ENOMEM`。
+- 末尾に足しただけなので、5.35 以前のプログラムはそのまま動く。使う前に `size` でこの欄があるか確かめる。
+- 5.34 以前のファームでは表に無いので、`size` で確かめる（`offsetof(sgx_api_t, ime_view_window)`）。
+
+- 2026-12-04: **5.35**（α3）。`ime_bunsetsu_count` / `ime_bunsetsu_selected` / `ime_bunsetsu_text` / `ime_view_count` /
+  `ime_view_item` / `ime_view_selected` / `ime_view_select` / `ime_view_window` を表の末尾に追加（§5.47）。5.34 以前の
+  プログラムはそのまま動く。
+- 2026-12-04: **5.34**（α3）。`core_stat_wait` を表の末尾に追加（§5.46）。あわせて `core_stat` の
+  `busy_*` と `pair_max_us` を描く時間だけに（§5.32 の【訂正】。形は同じ）。5.33 以前のプログラムはそのまま動く。
+- 2026-12-04: **5.33**（α3）。`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` /
+  `gfx_font_subset` を表の末尾に追加（§5.45）。PDF のベクタ文字（サブセット TTF）。5.32 以前の
+  プログラムはそのまま動く。
+- 2026-12-03: **5.32**（α3）。`lr_obj_set_transform` / `lr_obj_get_transform` を表の
+  末尾に追加（§5.44）。オブジェクトの回転・拡大縮小。3 言語の `obj` は
+  `rot` / `scale` を省略できる（`obj_get` は 6 要素）。5.31 以前のプログラムは
+  そのまま動く（見た目も変わらない）。
+- 2026-12-03: **5.31**（α3）。`lr_m7_set_plane` / `lr_m7_get_plane` を表の末尾に
+  追加（§5.43）。M7 のアフィン面を BG0〜3 から選ぶ。5.30 以前のプログラムは
+  そのまま動く（既定は BG0 なので見た目も変わらない）。
+- 2026-12-03: **5.30**（α3）。`ime_candidate_count` / `ime_candidate` /
+  `ime_selected_candidate` / `ime_select_candidate` / `ime_converting` /
+  `ime_preedit` を表の末尾に追加（§5.42）。モード 2 の FB に IME の候補を描く。
+  5.29 以前のプログラムはそのまま動く。
+- 2026-12-02: **5.29**（α3）。`gfx_text_rotate` を表の末尾に追加（§5.41）。文字の回転
+  （8 ビット 0..239、1 ステップ 1.5 度。モード 2・3・4・7）。
+- 2026-12-02: **5.28**（α3）。`gfx_text_texture` を表の末尾に追加（§5.40）。文字の本体を画像で塗る
+  （RGB555 だけ）。
+- 2026-12-02: **5.27**（α3）。`gfx_text_shadow` を表の末尾に追加（§5.39）。文字の影（向き・距離・色・強さ）。
+- 2026-12-02: **5.26**（α3）。`gfx_text_outline` を表の末尾に追加（§5.38）。文字の縁取り（色と太さ）。
+- 2026-12-02: **5.25**（α3）。`gfx_text_alpha` を表の末尾に追加（§5.37）。文字の本体と AA の縁の
+  不透明度（RGB555 だけ）。
+- 2026-12-01: **5.24**（α3）。`gfx_font_file` を表の末尾に追加（§5.36）。TrueType / OpenType を
+  外部ファイルから読み、大きいフォントはページで読む。IVS（cmap 形式 14）と
+  `S:/SystemSettings/Fonts.cfg` の名前・フォルダも使う。**【追記 2026-12-02】使うには
+  ファイラーのメニュー「フォントをインストール」で索引 `<フォント名>.ivs` を作る**
+  （表と版は 5.24 のまま。索引が無いフォントは `-SGX_ENOENT`）。5.23 以前のプログラムはそのまま動く。
+- 2026-11-29: **5.23**（α3）。画面モード 8 `SGX_MODE_TEXT_LR_M7`・9 `SGX_MODE_LR_M7` と、BG0 の M7 `lr_m7_set_affine` / `lr_m7_set_matrix` / `lr_m7_set_line` / `lr_m7_clear_lines` / `lr_m7_begin` / `lr_m7_commit` / `lr_m7_set_over` / `lr_m7_get_over`、`SGX_LR_M7_WRAP` / `SGX_LR_M7_TRANSPARENT` を表の末尾に追加。5.22 以前のプログラムはそのまま動く。
+- 2026-11-29: **5.22**（α3）。モード 6 の 31kHz 256x224 表示（`set_mode` の印 `SGX_MODE_LR_256` 0x100000: 640x480 タイミングのまま HSYNC を止めずに中央 512x448 で表示。15kHz は 256x224 ネイティブ、24kHz はエラー）と、`sgx_video_info_t` 末尾の `lr_w` / `lr_h`（ローレゾ面の見える大きさ。5.21 以前のバイナリには従来通り 44 バイトのみ書き込むため後方互換）。テストは `apps/testapp/mode6_256.c`。5.21 以前のプログラムはそのまま動く。
+- 2026-11-29: **5.21**（α3）。ローレゾ面の BG を 4 面まで（`set_mode` の印 `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4`）、面ごとの表示とスクロール `lr_bg_set(plane, enable, sx, sy)` / `lr_bg_get(plane, &enable, &sx, &sy)` を表の末尾に、オブジェクトの優先度を 5 段階（`attr` の bit15 `SGX_LR_OBJ_PRI_EXT`: 立っていれば 3 + bit10-11、2・3 は描画しない）。重ねる順は T = max(面数, 2) として手前から「優先度 T 以上（大きい順）> BG0 > 優先度 T-1 > BG1 > … > BG(T-1) > 優先度 0」で、面数 2 以下は今までの並び（一番手前に 3・4 を足しただけ）。5.20 以前のプログラムはそのまま動く（bit15 を立てていなければ見た目も変わらない）。
 - 2026-11-28: **5.20**。`set_mode` の印 `SGX_MODE_LR_FIXED`（0x8000）: ローレゾ面をパターン 16KB・パレット 8 本の決まった大きさで開く。常駐コードの動的ロードで SRAM が空いたぶん、CPU パワーの計測のローレゾ面が 32KB から 64KB に大きくなり、計算の SRAM が減って測り比べがそろわなかった（ユーザー指示）。表は 5.19 と同じ。5.19 以前のプログラムはそのまま動く。
 - 2026-11-24: **5.19**。Core 1 タスクから Core 0 サブタスクを起動する `task_create_core0`、`core_id`、`core_stat_sub` を表の末尾に追加し、`sgx_task_info_t.core` を追加（§5.34）。3 言語クラスライブラリにも `core_id` / `tasks` / `core_stat` を追加。テストは `apps/abitest/c0test.c`・`apps/cpubench/cpubench.c`。5.18 以前のプログラムはそのまま動く。
 - 2026-11-24: **5.18**。モード 2 フレームバッファの動的解放・再確保 `fb_release()` / `fb_acquire(pages)` を表の末尾に追加（§5.33）。テストは `apps/abitest/fbreltest.c`。5.17 以前のプログラムはそのまま動く。
@@ -823,7 +1064,6 @@ FB の描画（5.3）を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末�
 - 2026-11-20: **5.15**。`set_mode` の印 `SGX_MODE_LR_ONE_BG`（0x4000）: ローレゾ面を BG 1 面で開く（マップの 8KB が空く）。CPU パワーの計測（`apps/cpubench`）のローレゾのモードで、ローレゾ面（BG 2 面）とテキスト面を開くと SRAM の最大の塊が 524 B しか残らず、倍精度の配列とスタックが SRAM に取れなかった。表は 5.14 と同じ。5.14 以前のプログラムはそのまま動く（基板を作った人がまだいないうちに入れる。ユーザー判断）。
 - 2026-11-24: **5.17**。コア稼働率・描画統計 `core_stat(sgx_core_stat_t *out)` を表の末尾に追加（§5.32）。Core 0 の描画アイドル余裕度（WFE スリープ時間）、稼働率、最長ペア描画時間、先読みライン余裕度を取得できる。また `set_mode` のフラグに `SGX_MODE_FREQ_31K`（0x00000）・`SGX_MODE_FREQ_24K`（0x10000）・`SGX_MODE_FREQ_15K`（0x20000）を追加（§5.24）。5.16 以前のプログラムはそのまま動く。
 - 2026-11-22: **5.16**。`progress_box` の印 `SGX_PB_PREPARING`（0x10）: 始める前の準備中（バーの上に「準　備　中　．．．」をブリンクで）。sidplay の書き出しで、一時の WAV を作る間（0 で埋める）に窓が動かなかった（ユーザー指示）。あわせて、`!` で走らせたプログラムが spawn したサブタスクも `run_context` が `SGX_RUN_POPUP` を返す。表は 5.15 と同じ。5.15 以前のプログラムはそのまま動く。
-- 2026-11-20: **5.15**。`set_mode` の印 `SGX_MODE_LR_ONE_BG`（0x4000）: ローレゾ面を BG 1 面で開く（マップの 8KB が空く）。CPU パワーの計測（`apps/cpubench`）のローレゾのモードで、ローレゾ面（BG 2 面）とテキスト面を開くと SRAM の最大の塊が 524 B しか残らず、倍精度の配列とスタックが SRAM に取れなかった。表は 5.14 と同じ。5.14 以前のプログラムはそのまま動く（基板を作った人がまだいないうちに入れる。ユーザー判断）。
 - 2026-11-15: **5.9**。IME を表の末尾に追加: `ime_key(key, commit, n)`（キーを先に渡す。1 = IME が使った、確定した UTF-8 は commit）・`ime_on`・`ime_composing`・`ime_draw(col, row, max, attr)`（未確定の字を文節ごとに置き、候補の窓を重ねる。窓は端末の写しに直接書くので、呼び手の画面の写しは次に全部を送り直す）・`ime_state`・`ime_cancel`。ファイラーと同じ IME（日本語・English・한국어、辞書・学習も同じ）で、Ctrl+Space（`SGX_KEY_IME` 0x99）でオン・オフ。キーの定数 `SGX_KEY_MENU`（0x9B、メニューキー）と `SGX_KEY_GUI_L` / `SGX_KEY_GUI_R`（0x9C / 0x9D、左右の GUI キーを押した瞬間に 1 回届く）も足した。SGCALC のセルの編集で使う。5.8 以前のプログラムはそのまま動く。
 - 2026-11-15: **5.8**。`set_mode` の印 `SGX_MODE_NO_LR`（0x1000）: モード 3〜5 でもローレゾ面を開かない（テキスト + FB だけ）。ローレゾ面の 50〜60KB の SRAM をテキスト面などに回す。SGCALC はローレゾ面を使わないのにモード 3 で 60KB を取られ、テキスト面の字の形が 17 行分しか取れず、メニューとファンクションキーが出なかった。表は 5.7 と同じ。
 - 2026-11-15: **5.7**。`music_pcm_open(path, &frames, &rate)` / `music_pcm_read(stereo, frames)` / `music_pcm_close()` を表の末尾に追加。VGM / VGZ をファームの合成で 44.1kHz・16 ビット・ステレオの PCM として渡す（WAV の書き出しと同じ合成。ファイルを 1 回とおし、ループの所も 1 回）。開いている間は `music_play` / `music_play_mem` / `music_render_wav` を断る。`wav2mp3.sgx` が LAME で MP3 にするため（LAME はファームに入れない）。5.6 以前のプログラムはそのまま動く。
@@ -873,7 +1113,7 @@ FB の描画（5.3）を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末�
 - 2026-10-31: **2.0**（ユーザー判断で 1.x を区切った）。表の並び・意味は 1.8 と同じで、`SGX_ABI_MAJOR` を 2、`SGX_ABI_MINOR` を 0 にした。
   ファームは major の違うプログラムを読み込まないので、**1.x で組んだ `.sgx` は 2.0 のファームでは動かない（組み直す）**。2.0 で組んだものも 1.x のファームでは動かない。
   `sgx_libc.c` は倍精度の表（`double_funcs`）を「major が 2 以上か minor が 1 以上」で使う（2.0 で minor が 0 に戻るため）。
-  `~/Project` の SGX アプリ（`apps/` のすべてと `sgnano_tracker`）を 2.0 で組み直した
+  手元の SGX アプリ（`apps/` のすべてと `sgnano_tracker`）を 2.0 で組み直した
 - 2026-10-30: 1.8。ローレゾのオブジェクトのアルファを削除。`attr` bit15 と `attr2` bit8-15 は予約（0 にすること）
 - 2026-10-30: 1.7。`sock_open` / `sock_open_tls` / `sock_start_tls` / `sock_write` / `sock_read` / `sock_close` / `sock_closed` / `sock_error` / `sock_available` / `sock_peer`（TCP / TLS 1.2）と、`fft` / `fft_real`（2〜4096 点）を表の末尾に追加。見本は `apps/abitest`。1.7 で組んだものは 1.6 以前のファームでは読み込まない（1.6 で組んだものは 1.7 のファームで動く）
 - 2026-10-29: 1.6。ローレゾのオブジェクトにアルファを追加（2026-10-30 の 1.8 で削除。いまは不透明のみ）

@@ -10,7 +10,7 @@
 **`Machine` のメソッドの細かい働き（引数の範囲・画面モードの組み合わせ・負荷の目安）は Ruby の仕様書の §7・§9 と同じ**なので、そちらも参照してください。
 この文書は Python で違うところを中心に書きます。
 
-【2026-11-24】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19）を反映した。シェル sgsh から **MicroPython を最大 4 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `M.core_stat()`・`M.core_id()`・`M.tasks()` を足した（§5）。
+【2026-11-24】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19、`docs/multitask_architecture.md`）を反映した。シェル sgsh から **MicroPython を最大 4 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `M.core_stat()`・`M.core_id()`・`M.tasks()` を足した（§5）。
 
 【2026-11-17】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送、§5）と**圧縮と書庫**（`machine.Archive`、§6）を足した（ABI 5.3・5.12）。
 
@@ -21,7 +21,7 @@
 | 項目 | 内容 |
 |---|---|
 | 処理系 | MicroPython v1.29.0（組み込み向けの Python 3）。ソースは本体の中でコンパイルする |
-| 画面 | Ruby と同じ: テキスト面（80 桁 x 30 行。上 28 行が出力の端末、最下行が状態の行）、フレームバッファ（FB、640x480、RGB555・CLUT8・CLUT4、4 ページ）、ローレゾ面（320x240、BG 2 面 + オブジェクト 128 個）、ビットマップ（320x200x8）。`M.mode` の画面モード 0〜7。始めはモード 1 |
+| 画面 | Ruby と同じ: テキスト面（80 桁 x 30 行。上 28 行が出力の端末、最下行が状態の行）、フレームバッファ（FB、640x480、RGB555・CLUT8・CLUT4、4 ページ）、ローレゾ面（320x240、BG 1〜4 面 + オブジェクト 128 個）、ビットマップ（320x200x8）。`M.mode` の画面モード 0〜9。始めはモード 1 |
 | メモリ | ヒープは初期 64KB から PSRAM へ自動拡張（最大 4MB、`machine.heap_reserve` / `heap_info` 対応）、スタック 64KB |
 | 整数 | **大きさの制限なし**（小さな数は 47 ビットのまま、大きな数は自動で多倍長。`2**100` も正しい） |
 | 浮動小数 | **倍精度**（CPython と同じ精度。`1/3` は `0.3333333333333333`） |
@@ -61,7 +61,7 @@ micropython -X compile-only file.py  # 文法だけ（何も走らせない）
   - 起動: `python a.py &`、`start [/f|/b] [/s] python a.py`、`detach python a.py`
   - 操作: `jobs`、`fg [id|%id]`、`bg` / `resume [id|%id]`、`suspend` / `stop [id|%id]`、`ends [-9|-f] id|%id`（終了要求／強制終了）、`wait [id|%id]`、`ps`（`C0`/`C1` 表示）
   - キー操作: 実行中に **Ctrl-Z** で一時停止してシェルへ戻る（画面モード 2〜4 の FB 内容も保持し、`fg` で元の画面モードに復元）、**Ctrl-C**（または Shift+ESC）で前面ジョブだけを止めてシェルへ戻る
-- **ファイラー起動との違い**: シェル起動中は使わないモード 2 の FB（約 2.4MB）を自動で PSRAM へ解放して空きを広げる。終了時は「press any key」を待たず `$status` を設定して即座にプロンプトへ戻り、画面モード 2〜7 を使った子はモード 1 へ戻して描き直す。
+- **ファイラー起動との違い**: シェル起動中は使わないモード 2 の FB（約 2.4MB）を自動で PSRAM へ解放して空きを広げる。終了時は「press any key」を待たず `$status` を設定して即座にプロンプトへ戻り、画面モード 2〜7 を使った子はモード 1 へ戻して描き直す。詳細は `docs/multitask_architecture.md` を参照
 - `mpy-cross` はこのファームではビルドしていない（`.mpy` は使えない。`mpy-cross` はその旨を出して終わる）
 
 ## 3. 言語として使える書き方
@@ -128,7 +128,7 @@ Ruby の Hash を返すもの（`video_info` など）は dict（鍵は文字列
 
 | 書き方 | 意味 |
 |---|---|
-| `M.mode = n` / `M.mode` | 画面モード 0〜7（0 なし・1 テキスト・2 + RGB555・3 + ローレゾ + CLUT8・4 + ローレゾ + CLUT4・5 テキスト + ローレゾ・6 ローレゾだけ・7 テキスト 25 行 + 320x200x8） |
+| `M.mode = n` / `M.mode` | 画面モード 0〜9（0 なし・1 テキスト・2 + RGB555・3 + ローレゾ + CLUT8・4 + ローレゾ + CLUT4・5 テキスト + ローレゾ・6 ローレゾだけ・7 テキスト 25 行 + 320x200x8・8 テキスト + ローレゾ + M7・9 ローレゾ + M7） |
 | `M.fb_visible = b` / `M.text_visible = b` | FB・テキスト面を見せる / 隠す |
 | `M.vsync(n=1)` | n フレーム待つ（パッドの状態もここで写す） |
 | `M.rgb(r, g, b)` | 0..255 から画素の値 |
@@ -139,7 +139,7 @@ Ruby の Hash を返すもの（`video_info` など）は dict（鍵は文字列
 | `M.fb_palette(i[, r, g, b])` | CLUT8・CLUT4 の色（読むと `[r, g, b]`） |
 | `M.clock_set()` | 時計を NTP で合わせたか |
 | `M.video_info()` `M.sys_info()` `M.mouse()` `M.tablet()` `M.pad(i)` `M.storage(i)` | 機械の状態（dict。つながっていない `pad` / `storage` は None） |
-| `M.core_stat()` | Core 0 の余裕度・描画負荷・サブタスク稼働率（dict、ABI 5.17/5.19: `idle_pct` `busy_pct` `sub_pct` `idle_us` `busy_us` `sub_us` `pair_max` `pairs` `min_ready`） |
+| `M.core_stat()` | Core 0 の余裕度・描画負荷・サブタスク稼働率（dict、ABI 5.17/5.19/5.34: `idle_pct` `busy_pct` `sub_pct` `wait_pct` `idle_us` `busy_us` `sub_us` `wait_us` `pair_max` `pairs` `min_ready`。`busy_*` は純描画のみ、FB 取得待ちは `wait_*`） |
 | `M.core_id()` | 実行中の CPU コア番号（`0` = Core 0、`1` = Core 1。Python スクリプトは常に `1`、ABI 5.19） |
 | `M.tasks()` | 全 RTOS・Core 0 タスク一覧（dict の list、ABI 5.19: `name` `state` `core` `prio` `base_prio` `current` `suspended` `qmi` `stack_size` `stack_unused` `run_us` `switches`）。`task_create` / `task_create_core0` は SGX 外部プログラム専用 |
 
@@ -154,9 +154,13 @@ Ruby の Hash を返すもの（`video_info` など）は dict（鍵は文字列
 
 **ローレゾ**（`lr = M.lowres`、モード 3〜6）: `lr.palette(pal, color, r, g, b)`、`lr.pattern(tile, data)`（bytes / bytearray）、
 `lr.map(plane, tx, ty, tile, pal=0, hflip=False, vflip=False)`（**タイル 0〜1023、パレット 0〜15**）、`lr.map_get(plane, tx, ty)` -> `(tile, pal, hflip, vflip)`、
-`lr.fill_map` `lr.scroll` `lr.bg_visible`、`lr.obj_visible = b`、`lr.obj(i, x, y, tile, w, h, pal=0, pri=0, hflip=False, vflip=False)` `lr.obj_move` `lr.obj_hide` `lr.obj_get`、
+`lr.fill_map` `lr.scroll` `lr.bg_visible`（【2026-11-29、α3】BG は `M.lowres_planes = n` で 1〜4 面、面の番号は 0〜n-1。`lr.obj` の `pri` は 0〜4）、`lr.obj_visible = b`、`lr.obj(i, x, y, tile, w, h, pal=0, pri=0, hflip=False, vflip=False, rot=0, scale=0)` `lr.obj_move` `lr.obj_hide` `lr.obj_get`（**rot** は 0〜239、**scale** は 16 ビット 2 の補数。中央が軸。2026-12-03）、
 `lr.clear` `lr.backdrop` `lr.raster` `lr.raster_wave(plane, table, phase)` `lr.raster_clear`、`lr.width` `lr.height` `lr.tiles` `lr.palettes` `lr.ready`。
 **Python ではローレゾ面を 32KB のパターン（512 タイル）・パレット 16 本で開く**（SRAM の都合）。
+**M7**（画面モード 8・9、2026-11-29）: `lr.m7_active`（property）、`lr.m7_affine(a,b,c,d,tx,ty)`、`lr.m7_set(a,b,c,d,cx,cy,shx,svy)`、
+`lr.m7_line(l,u0,v0,du,dv)`、`lr.m7_begin` / `lr.m7_commit` / `lr.m7_clear`、`lr.m7_over`（property、0 = wrap、1 = transparent）、
+`lr.m7_plane`（property、アフィン変換する BG 面 0〜3、既定 0。2026-12-03）。
+値は 24.8 固定小数点（1.0 = 256）。BG0〜3 のうち 1 面をアフィン変換する（既定 BG0）。見本は `samples/python/mode8.py`。
 
 **ビットマップ**（`bm = M.bitmap`、モード 7）: `bm.clear` `bm.pset` `bm.pget` `bm.line` `bm.rect` `bm.fill_rect` `bm.palette(i[, r, g, b])` `bm.write(off, data)` `bm.read(off, n)`、`bm.width` `bm.height` `bm.ready`。
 
@@ -216,13 +220,14 @@ pio.sm_unclaim(0)
 - パス: `begin_path` `end_path` `close_path` `path_move_to` `path_line_to` `path_quad_to` `path_cubic_to` `path_arc(cx, cy, r, a0, a1)`
   `fill_path` `stroke_path` `fill_stroke_path`
 - 転送: `bitblt(dx, dy, w, h, src[, sx, sy, rop, key])` `stretch_blt(...)` `draw_dib(..., bits, ...)`（bits は bytes）
-- 文字: `font([face, height, weight, flags, escapement])` `text_color(c[, align, extra])` `text_out(x, y, s)` `ext_text_out(...)`
+- 文字: `font([face, height, weight, flags, escapement])` `font_file(path[, height, weight, flags, escapement])`（TrueType / OpenType、TTC は `#N`、ABI 5.24）`text_alpha(body[, aa])` `text_outline(c[, w])` `text_shadow(c, dx, dy[, strength])` `text_texture(img[, scale, angle])`（`None` で解除）`text_rotate(angle8)`（0..239、1 段 1.5 度）（ABI 5.25〜5.29）`text_color(c[, align, extra])` `text_out(x, y, s)` `ext_text_out(...)`
   `draw_text(...)`（`DT_CALCRECT` で `(l, t, r, b)`）`text_extent(s)`（tuple）
 - `M.Image(w, h[, fmt])` / `M.Image.load(path[, fmt])`、`width` `height` `format` `pset` `pget` `clear([c])` `free`。
-  PNG・JPEG・GIF（1 枚目）・TIFF、`FMT_RGB555` / `FMT_CLUT8`
-- 見本: `samples/python/gfx.py`、デモ `samples/python/gfxdemo.py`。
-  **α1 の実機では、この 2 つは構文の誤り（`syntax error, unexpected ':'`）で止まる（既知の不具合）**。
-  口（`M.fb` などのメソッド）はファームに入っている。
+  PNG・JPEG・GIF（1 枚目）・TIFF・WebP・BMP（既定で EXIF の向きを自動補正、`LOAD_NO_ORIENT` で無効）、`FMT_RGB555` / `FMT_CLUT8`
+- 画像の書き出し・EXIF・変形（2026-12-05、ABI 5.36）: `save(path[, quality, kind])`（fb / bitmap / image、`SAVE_PNG`〜`SAVE_BMP`、WebP は quality 101 で可逆）、
+  `M.Image.exif(path)`（dict または None、向き・カメラ・露出・GPS 等）、
+  `rotate(90|180|270)` `flip_h()` `flip_v()` `crop(x, y, w, h)` `resize(w, h)` `orient(n)`（新しい Image を返す）
+- 見本: `samples/python/gfx.py`（実機で `gfx: all ok`）、`samples/python/gfxdemo.py`、`samples/python/ttfdemo.py`（詳細は `docs/fonts_gfx_image_guide.md`）。
 
 ## 6. ファイル（os）
 
@@ -313,7 +318,7 @@ Sound.stop()
 1. `import` は組み込みのモジュールだけ（自分のファイルは読まない）。f 文字列・`input`・`\u` のエスケープ・`re` は無い
 2. ヒープは初期 64KB から PSRAM へ自動拡張（最大 4MB、`machine.heap_reserve` で下限指定可）。640x480 の画素を list に持つと不足しやすい（bytearray で必要な分だけ）。Core 0 サブタスク生成は SGX 外部プログラム（C/C++）専用で、Python 本体は Core 1 で動作する
 3. 入力は `M.key()` / `M.wait_key()` / `M.key_down()`。ESC は実行を止める
-4. 画面モードは 0〜7。ローレゾ面は 512 タイル・16 パレットで開く
+4. 画面モードは 0〜9（8・9 は M7）。ローレゾ面は 512 タイル・16 パレットで開く
 5. 音はポート 4 つ（Ruby と同じ）
 
 ## 12. ひな形
@@ -364,4 +369,3 @@ while M.ms() - t0 < 10000:
 - 実機の `samples/python/bench.py`（速さ）、モジュールと書き方の確かめ（2026-11-01、import と `exec` を 1 つずつ）
 - `samples/machine_api/api.py`（`api.rb`・`api.bas` と同じ出力を出す。Machine の口の突き合わせ）
 - 見本: `samples/python/testapp/`（mode0〜7・`jumps.py`・`shogi.py`・`pad.py`・`raster.py`・`sound.py`・`tablet.py`・`hat.py`・`mandel.py`・`m640.py`）
-- 組み込みの仕組みは `docs/notes/micropython.md`

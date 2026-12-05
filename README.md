@@ -4,7 +4,8 @@
 アナログ RGB の画面、PT8211 の 4 声ウェーブテーブル音源「Zack」、USB キーボード・マウス・ストレージを備え、
 電源を入れるとファイラーが立ち上がり、その場で mruby・MicroPython・SG BASIC のプログラムを書いて走らせられます。
 
-> いまは **α版** です。ファームウェアはバイナリ（UF2）で配り、ソースは後のリリースで公開する予定です。
+> いまは **α版** です。最新は **α3 のリリース候補 `alpha3-2026.12-rc1`**（pre-release）で、全件の試しのあとに α3 の本番を出します。
+> ファームウェアはバイナリ（UF2）で配っています。**ソースは α3 の本番で公開する予定**です。
 > SGX の ABI は **5.x を凍結**しています（追加のみ）。文書も順次更新します。
 
 ![起動バナー](images/boot_banner.jpg)
@@ -15,7 +16,7 @@
 
 | フォルダ | 中身 |
 |---|---|
-| `docs/` | 3 言語のコーディングガイド、SGX の ABI、`Machine` の対応表、キー操作の早見表 |
+| `docs/` | 3 言語のコーディングガイド、SGX の ABI、`Machine` の対応表、キー操作の早見表、ジョブ管理の詳細（α3）、遠隔コマンド |
 | `samples/` | mruby・MicroPython・SG BASIC の見本（3 言語で同じものがそろったテスト用アプリ、ベンチマーク、デモ） |
 | `sdk/sgx/` | C で外部実行ファイル（`.sgx`）を組むための SDK（ABI はα版の間に変わることがあります） |
 | `apps/` | SGX の見本（`hello`）と CPU の計測 `cpubench`（α2 から。alpha2-2026.11.2 から 1 コア + 2 コア）。Doom と wav2mp3 のソースは別のリポジトリ（`sgnano_doomgeneric`・`sgnano_wav2mp3`） |
@@ -42,14 +43,10 @@
 
 ## ソフトウェア
 
-- **ファイラー**: PC-98 の FD に倣った 2 列の一覧。テキストエディタ、日本語 IME、ZMODEM、コピー・移動
-- **言語**: mruby 4.0.0、MicroPython 1.29.0、SG BASIC（3 言語の `Machine` は同じメソッドを持つ）
-- **シェル**: csh のサブセット sgsh（VT220 の上位互換の端末）。OS/2 に倣うジョブ制御（`start`・`fg`・`bg`・`suspend`・`ends`・Ctrl-Z）で、同じ言語のプログラムを何本も同時に走らせられる
-- **外部実行ファイル**: SGX（C で組み、PSRAM に読み込んで RTOS のタスクとして走らせる）。Core 0 にもサブタスクを起こせる（ABI 5.19）
-- **画面**: テキスト面（80x30、Unicode、32 ビットの属性）・フレームバッファ（RGB555 / CLUT8 / CLUT4）・ローレゾ面（BG 2 面 + オブジェクト 128 個）
-- **音**: 4 声のウェーブテーブル、SMF / SGT のシーケンサー、MP3 / OGG / WAV、VGM / VGZ（YM2151・YM2612・C352 など）
+電源を入れると起動バナーのあとファイラーが立ち上がります。そこから 3 つの言語（mruby・MicroPython・SG BASIC）のプログラム、シェル、
+C で組んだ外部実行ファイル（SGX）、PDF ビュアーやワープロなどのアプリを走らせます。全部の機能は下の「機能一覧」にあります。
 
-## 画面
+## 画面の写真
 
 実機の画面です（640x480。将棋・jumps・時計・CD は写真）。ほかにも `images/` にあります。
 
@@ -60,76 +57,132 @@
 | ![jumps](images/jumps.jpg)<br>**jumps**（SGX の見本）。横スクロールのゲーム。 | ![フォント](images/fontdemo.jpg)<br>**フォントは 57,404 字**。色・線・回転・倍角を 1 画面で。 |
 | ![将棋](images/shogi.jpg)<br>**将棋**（mruby の見本）。 | ![SGCALC](images/sgcalc.jpg)<br>**SGCALC**。mruby / MicroPython / SG BASIC のマクロ。 |
 | ![CD のスペクトログラム](images/cd.jpg)<br>**CD のスペクトログラム**。44.1kHz ステレオ、128x128 を 2 面。 | ![時計](images/clock.jpg)<br>**時計**（F11）。NTP で合わせた日本時間。 |
-| ![シェル](images/shell.jpg)<br>**シェル sgsh**。csh のサブセット、組み込みコマンド 70 個。 | ![About](images/about.jpg)<br>**About**（F1 → → → →）。ビルド ID・ABI・フォント・言語数。 |
+| ![シェル](images/shell.jpg)<br>**シェル sgsh**。csh のサブセット、組み込みコマンド 70 個。 | ![About](images/about.jpg)<br>**About**（F1 のあと → を 5 回）。ビルド ID・ABI・フォント・言語数。 |
 
-## パッチ 3（alpha2-2026.11.3）で変わったこと
+## α3 リリース候補（alpha3-2026.12-rc1）で変わったこと
 
-α2 の USB ホストを作り直し、深いハブの先の機器と USB-LAN の DHCP を直したパッチです。
-**ファームウェアだけの更新**で、S:・フォント ROM・IME の辞書は 11.2 と変わりません。
+α2（パッチ 3 まで）から約 230 のコミットです。**機能の追加はここで止め、これから全機能の試し（壊れた入力・境界・異常系の「意地悪テスト」を含む）を回します。**
+RC は試しの前に出すもので、見つかった不具合は RC2 か α3 の本番で直します。詳しくは Release のリリースノートを見てください。
 
-- **TinyUSB を上流のマスターへ**。深さ 2・3 のハブの先の Switch Pro 互換パッドが列挙し、
-  入力まで動きます。MIDI ホスト、CD の「no disc」、FDD、複数ファイルシステムの HDD、
-  MO（2048 バイトセクタ）も確認しました。
-- **USB-LAN（ASIX AX88179）の DHCP** が通るようになりました。マスターの HCD の端点の
-  回し方に合わせて、送信を TinyUSB の通常の転送に変えています。
-- **RBRUN**: S: のファイラーから、別のドライブの `.rb` / `.mrb` / `.sgx` を走らせられる
-  ようになりました。
-- **音楽 CD の再生**が、USB の機器が多い構成でも「メモリが足りません」で止まらなく
-  なりました（一覧を返す・コンパクションで受け場を確保）。
-- USB MIDI ホストは再開しましたが、実機の MIDI 機器での確認はこれからです。
+- **PDF ビュアー**（`S:/bin/pdfview.sgx`）: 暗号つき・埋め込みの TrueType / CFF / CID のフォント・画像・図形。718 頁の本を 0.39 秒で開きます。ファイラーで `.pdf` を Enter
+- **日本語ワープロ Fumit**（`S:/bin/fumit.sgx`）: Scrivener に倣う scene と binder、ルビ、**縦書き**、PDF の書き出し（選べるベクタの文字）
+- **TrueType / OpenType のフォント**: 外部のファイルから、IVS（異体字）・アンチエイリアス・縁取り・影・テクスチャ・回転。行政事務標準文字（GJ）
+- **画像**: WebP・BMP の読み、**EXIF**（向きの自動補正・GPS）、PNG / JPEG / GIF / TIFF / WebP / BMP の**書き出し**、回転・反転・切り抜き・拡大縮小
+- **画面**: ローレゾ面の **BG 4 面**、**SNES の Mode 7 風のアフィン面**（画面モード 8・9）、**オブジェクトの回転・拡大縮小**、モード 6 の 31kHz 256x224。起動バナーもモード 8 に
+- **USB**: TinyUSB を上流のマスターへ。深いハブの先のパッド、USB-LAN の DHCP、CD・FDD・MO・MIDI
+- 2 回のコードの監査で見つけた不具合の直し、コーディングルールの一括適用、cppcheck の警告 0
+- **SGX ABI は 5.20 → 5.36**。どれも表の末尾に足しただけで、**5.20 以前のプログラムはそのまま動きます**
+- 配布物は**全体の UF2**（ファーム + S: + フォント ROM）・ファームだけ・S: とフォントの 3 つです
 
-## パッチ 2（alpha2-2026.11.2）で変わったこと
+## 機能一覧（α3）
 
-前のパッチ（`alpha2-2026.11.1`、2026-11-23）から **92 のコミット**があり、内部の作りに大きく手が入っています。
-新しい機能の多くは、「同じ 1 チップで、より多くを同時に、より滑らかに動かす」ための土台です。詳しくは Release のリリースノートを見てください。
+RP2350B の 1 チップ（Cortex-M33 x 2、SRAM 520KB）に、PSRAM 8MB とフラッシュ 16MB を足しただけの機械に入っているものです。
+ファームウェアだけで、OS・画面・音・USB・ファイルシステム・ネットワーク・3 つの言語・シェル・アプリまでを持ちます。
 
-### メモリ: 常駐していたコードを、使うときだけ SRAM に載せる（SRAM +32KB）
+### 土台
 
-RP2350 の SRAM は 520KB しかなく、画面のライン、音、USB、言語の VM がそれを取り合います。これまでは、つながっていない機器のためのコードも
-いつも SRAM に置いていました。パッチ 2 では次のコードを **使う間だけ SRAM に写して**走らせ、使い終わったら下ろします。
-
-| まとまり | 載せるとき | 下ろすとき |
-|---|---|---|
-| ゲームパッド・マウス・ペンタブレット | 機器がつながったとき | 外れて 3 秒たったら |
-| 光学ドライブ / FDD・ISO9660 | 光学ドライブ / FDD がつながったとき | 外れて 3 秒たったら |
-| ファイラーの一部（一覧の受け口・読み込み・PNG の表示） | ファイラーが動いているとき | プログラムを走らせている間 |
-
-- 何もつないでいないときの SRAM の空きは **173,515 B → 205,671 B（+32KB）** になりました。
-- 光学ドライブ / FDD の受け場（4KB）と LAN の送受信の受け場（10.3KB）も、起動のときに取り置かず、機器がつながったときに取ります。
-- SRAM が足りないときは、**フラッシュのまま遅く動きます**（止まったり壊れたりはしません）。遠隔コマンド `DYN` で、いまどこにあるかを見られます。
-
-### 音: ドライバーも、鳴らすときだけ SRAM に
-
-FM 音源（YM2151・OPL 系・OPN 系）、MP3 の復号、PCM 系の音源を、**曲が使うものだけ**空いた SRAM に載せるモジュールにしました。
-固定の区画は 58KB → 15.9KB に縮み、音を鳴らしていないときの SRAM が大きく空きます。MP3 を鳴らしているときの負荷は **31% → 12%** になりました。
-置き場は遠隔コマンド `MODS` で見られます。
-
-### マルチタスク: Core 0 のサブタスクとジョブ制御
-
-- SGX のプログラムが **Core 0 にもタスクを起こせます**（`task_create_core0` / `core_id`、SGX ABI 5.19）。Core 0 は画面を描く合間の空き時間で走らせます。
-  3 言語にも `core_id` / `tasks` / `core_stat`。
-- シェル sgsh に OS/2 風の **ジョブ制御**（`start`・`detach`・`fg`・`bg`・`suspend`・`ends`、Ctrl-Z）。mruby・MicroPython・SG BASIC のプログラムを何本も同時に走らせられます。
+| 項目 | 中身 |
+|---|---|
+| CPU | Cortex-M33 x 2 を **302.4 MHz** で。倍精度は RP2350 の DCP |
+| 2 つのコアの分担 | **Core 0** = 画面のライン割り込みと描画・音の DMA（ベアメタル）。**Core 1** = 自作の RTOS **M33BEATOS**（32 段の優先度、ミューテックス・セマフォ・待ち行列、POSIX に倣うシグナル、タスクごとの浮動小数点と DCP の保存、スタックあふれの検出） |
+| Core 0 のサブタスク | 描画の合間の空き時間で、プログラムが Core 0 にも計算のタスクを起こせる（最大 4 本） |
+| メモリ | SRAM は 1 つのアリーナで開く・閉じる（テキスト面・ローレゾ面・音の受け場）。**常駐していたコードも使うときだけ SRAM に載せる**（パッド・マウス・光学ドライブ・ISO9660・音のドライバー）。PSRAM はキャッシュの窓とアリーナ、断片化を詰めるコンパクション |
+| システムのドライブ **S:** | 内蔵フラッシュの 4MB を FAT12 に。設定・プログラム・見本・言語の書庫。消せないシステムのフォルダ、デフラグ（Win95 風の画面つき）、エラー検査と修復 |
+| 時計 | NTP（LAN）で合わせ、15 分ごとに S: へ残す（電池の RTC が無いので）。フラッシュを消さずに書き足す |
+| 丈夫さ | ウォッチドッグ。止まったとき・panic・HardFault・RTOS の誤りの記録を次の起動で出す。USB の出来事の記録 |
 
 ### 画面
 
-- **起動バナー**を作り直しました。流れる星と回る「Ａ」を Core 0 のサブタスクで描くので、Core 1 が忙しくても止まりません。「Ａ」の 4 つのセルが別々のフレームで
-  替わるティアリングと、免責の文の後ろの行が欠ける件を直しました。
-- モード 2 の FB（2.4MB）を、要るときだけ取るようにしました（`fb_release` / `fb_acquire`、ABI 5.18）。シェルに入ると PSRAM へ返します。壁紙も出せます。
-- SGX から 15kHz / 24kHz の画面も開けます（ABI 5.17）。
-- ローレゾ面を決まった大きさ（パターン 16KB・パレット 8 本）で開く印 `SGX_MODE_LR_FIXED`（ABI 5.20）。
+| 項目 | 中身 |
+|---|---|
+| 出力 | R・G・B 各 5 ビットの R-2R ラダー DAC。**31kHz / 24kHz / 15kHz の 12 通りのタイミング**（640x480・640x400・320x240・320x200・256x224・256x192） |
+| 画面モード 0〜9 | 0 表示なし / 1 テキスト / 2 テキスト + RGB555 の FB / 3 テキスト + ローレゾ + CLUT8 の FB / 4 テキスト + ローレゾ + CLUT4 の FB / 5 テキスト + ローレゾ / 6 ローレゾだけ（320 幅・256 幅のネイティブ、31kHz の 256x224 も）/ 7 テキスト + 320x200x256 のビットマップ / **8・9 ローレゾ + SNES の Mode 7 風のアフィン面** |
+| テキスト面 | 80x30（24kHz は 80x25）、**Unicode 57,404 字**（EmbFont16）、PC-98 の 16 色。**32 ビットの属性**: 色反転・ブリンク・アンダー / 取り消し / アッパー / 左 / 右の線・ボールド・回転 0/90/180/270・縦倍角・横倍角 |
+| フレームバッファ | 640x480 を 4 ページ（PSRAM）。RGB555・CLUT8・CLUT4。表示と書き込みのページを別々に選べる。要らないときは PSRAM へ返す |
+| ローレゾ面 | 320x240、**BG 4 面** + **オブジェクト 128 個**（優先度 5 段、**中央を軸に回転・拡大縮小**）、16 ビットのマップ、パレット 16 本、ラスタオペレーションリスト（ラインごとの背景色・パレット・スクロール） |
+| Mode 7 風のアフィン面 | BG0〜3 のどれか 1 面を、走査線ごとの 2x2 の行列で回転・拡大・遠近にする。ラップ・透明・塗りつぶしの外側 |
+| 合成 | FB → ローレゾ → テキスト → マウスカーソルの順に、2 つのコアがラインのペアを取り合って描く。合成の熱い所は M33 のアセンブラ |
+| 画面の写し | Alt+PrintScreen で、合成した画面（FB・ローレゾ・テキスト・カーソル）をそのまま PNG に |
 
-### 音楽 CD とプレイヤー
+### 描画（GDI に倣う）
 
-- 音楽 CD の再生画面の**文字のちらつきを直しました**。スペクトログラムの範囲は `r` で 1/1 → 1/2 → 1/4。
-- `mplay` / `vgmplay` / ファイラーの VGM プレイヤーのスペクトログラムの直し・範囲の切り替え・周波数の目盛り・音量 200%。
-- **C64 の SID の曲のプレイヤー `sidplay.sgx`**（新しい。WAV / MP3 への書き出しも）。
+- 線・3 次ベジェ・弧・長方形・角丸・楕円・多角形（穴あき）・扇形・弓形。ペン（幅・破線・端・つなぎ目）・ブラシ（ハッチ）・ROP・切り抜き
+- **パス**: 2 次・3 次ベジェ、変換行列、nonzero / even-odd、アンチエイリアス
+- BitBlt・StretchBlt・DIB。描く先は FB・ビットマップ・PSRAM の画像
+- **TrueType / OpenType**（外部のファイルから。IPA 約 6MB・Noto CJK 約 20MB も字ごとに読む。TTC の書体の選択、**IVS**（異体字）、アンチエイリアス、
+  **不透明度・縁取り・影・テクスチャ・回転**）、フォント ROM と 8x8 の字、TextOut・ExtTextOut・DrawText
+- **画像**: 読み PNG・JPEG・GIF・TIFF・**WebP**・**BMP**（EXIF の向きを自動で直す）、**書き出し** PNG・JPEG・GIF・TIFF・WebP（可逆も）・BMP、
+  **EXIF**（撮影の情報と GPS）、**変形**（回転・反転・切り抜き・拡大縮小）
 
-### そのほか
+### 音
 
-- `adcrec.sgx` が止まらなかった件、シェルの前景のプログラムへのキーの渡し方、UART のコンソールの長い行の文字落ち、Ruby のバックグラウンドのジョブを止めたときの
-  HardFault などを直しました。JUMPS はパッドの上入力でもジャンプします。プログラムの実行中も画面の写し（Alt+PrintScreen）が撮れます。
-- 表示の言語 62 言語の訳を直しました（キーの名前の誤訳など）。
-- **SGX ABI は 5.16 → 5.20**。どれも表の末尾に足しただけで、**5.16 以前のプログラムはそのまま動きます**。
+| 項目 | 中身 |
+|---|---|
+| 音源「Zack」 | PT8211 x 4（1 チップに 1 声）。32 サンプルのウェーブテーブル・8 ビットの PCM・乱数のノイズ、SID の形のエンベロープ |
+| シーケンサー | SMF 0・1 と SGT（自前のトラッカーの形式）。BGM 1 本 + 効果音 2 本。GM の音色をウェーブテーブルに、ドラムはノイズで |
+| 音楽の再生 | **MP3・OGG・WAV**（96kHz / 24 ビットまで）、**VGM / VGZ**: YM2151・YM2203・YM2608・YM2610 / B・YM2612（2 台）・YM3526・YM3812・YMF262・AY-3-8910・YM2149・SN76489・NES APU・MSM5205・OKIM6258・OKIM6295・SegaPCM・C140・C352・K051649・K054539・HuC6280・FDS・RF5C68 / RF5C164 |
+| 音のドライバー | FM 音源・MP3 の復号・PCM の音源を、**曲が使うものだけ空いた SRAM に載せる**動的モジュール（足りなければフラッシュの版で鳴らす） |
+| 書き出し | VGM / VGZ → **96kHz / 24 ビットの WAV**、WAV / VGM → MP3（`wav2mp3`）、MIDI + サウンドフォント → VGM（`smf2vgm`）、C64 の SID → WAV / MP3 |
+| 音楽 CD | 44.1kHz で鳴らしながら、L / R の **スペクトログラム**（256 点 FFT）を流す |
+| 入力 | ADC の 96kHz の連続取り込み、内蔵の温度センサ |
+| MIDI | **DIN MIDI**（31250 baud）と **USB MIDI ホスト** |
+
+### USB・ストレージ・ネットワーク
+
+| 項目 | 中身 |
+|---|---|
+| USB ホスト | フルスピード、**ハブ 3 段・4 台まで**。キーボード（NKRO、21 通りの配列）・マウス・**ペンタブレット**（ワコム）・**ゲームパッド**（Switch Pro 互換・DS3・F310）・USB メモリ・HDD・**FDD**・**LS-120**・**MO**（2048 バイトのセクタ）・**光学ドライブ**（データ CD・音楽 CD）・SD カードリーダー・**LAN アダプタ**（RTL8153・ASIX AX88179）・**USB MIDI** |
+| ファイルシステム | **FAT12 / 16 / 32・exFAT・NTFS**（読み書き。フォルダの作成・名前の変更・属性と日時）・**ISO9660**（読み）。MBR / GPT の区画ごとにドライブ文字。**ドライブ文字の固定**（VID:PID とシリアルで） |
+| 圧縮と書庫 | **gzip・zlib・bzip2・xz・lzma・7z・zip・tar**（作る・中を見る・展開する。PC の 7-Zip の既定の形も） |
+| ネットワーク | lwIP の **DHCP・DNS・NTP・TCP**、**TLS 1.2**（Mbed TLS、証明書の確かめ）。mruby の `TCPSocket` / `SSLSocket`、MicroPython の `socket`、SGX から |
+| PC とのやりとり | **ZMODEM**（UART）、UART の**遠隔コマンド**（ファイル・実行・画面の写し・状態。PC の道具 [`sgnano_remote`](https://github.com/antarcticlion/sgnano_remote)） |
+
+### ファイラー
+
+- PC-98 の **FD** に倣った 2 列の一覧と、**FD の並びのファンクションキー**（修飾キーごとに 8 通り）
+- コピー・移動（**フォルダごと再帰的に**、行き先は木から選ぶ、プログレスバー）・削除・名前の変更・属性・新規作成・分割と結合（4MB ずつ）
+- ビュアー: **テキスト**（UTF-8 / Shift_JIS の自動判別、less 風）・**16 進**・PNG / JPEG などの**画像**・**PDF**・書庫の中身
+- **テキストエディタ**（MIFES 風、1MB まで、**C / Ruby / Python / BASIC の色分け**）
+- **コンテキストメニュー**（メニューキー。拡張子ごとに設定できる）、拡張子と起動するプログラムの対応表
+- 内蔵のプレイヤー（SMF / SGT・VGM / VGZ・音楽 CD）、**時計**（NTP、アナログ時計）、USB の端点の一覧、モニタの EDID、ライセンスとクレジット
+- **表示の言語 62**（欧州 34 言語を含む）、IME（日本語・English・한국어）、キーボードの配列 21 通り
+
+### 日本語
+
+- **IME**: ローマ字 → かな → **連文節のカナ漢字変換**（打ちながら文節に区切る・文節の伸び縮み・予測・学習・2 文節をつないだ語の学習・ユーザー辞書）、
+  候補は打った場所のすぐ下の窓。ファイラー・エディタ・シェル・REPL・アプリ（SGX）から同じ IME を使える
+- **フォント ROM** に 57,404 字。**行政事務標準文字（GJ）**の 9,420 字を TrueType の IPAmj明朝で（確定 716 字の一覧のアプリつき）
+- 半角ひらがな（私用領域）
+
+### 言語とシェル
+
+| 項目 | 中身 |
+|---|---|
+| **mruby 4.0.0** | 正規表現（Onigmo）・`Set`・`Method`・`ObjectSpace`・`eval`・`binding`・`Data`・`JSON`・`Enumerator::Lazy`・`Bigint`・`Rational`・`Complex`・`require`。CRuby に近い `File` / `Dir` / `IO`、`Time`、REPL、`.mrb` へのコンパイル |
+| **MicroPython 1.29.0** | 倍精度（DCP）、`json` `io` `os` `hashlib` `binascii` `heapq` `cmath` `random` `framebuf` `socket` `fft`、`open()`・`import`、REPL |
+| **SG BASIC** | Microsoft BASIC に倣う。字句は flex・構文は bison、`.sgb` へのコンパイル |
+| `Machine`（3 言語で同じ） | 画面モード・FB とビットマップの描画・ローレゾ（BG・オブジェクト・Mode 7・ラスタ）・テキストの属性と位置・キー・マウス・パッド・タブレット・音とシーケンサーと音楽・ファイル・画像・フォント・書庫・**GPIO**・**PIO2**（命令メモリと SM をユーザーに開放）・ADC・MIDI・時刻 |
+| **シェル sgsh** | **csh のサブセット**（変数・環境変数・`if` / `while` / `foreach` / `switch` / `goto`・別名・履歴・補完・`*?[]`）。**VT220 の上位互換の端末**、組み込みのコマンド 70 個（圧縮と書庫を含む）、リダイレクトとパイプ（**言語のプログラムを並列のパイプに**）、**OS/2 風のジョブ制御**（`start`・`detach`・`fg`・`bg`・`suspend`・`ends`・Ctrl-Z。同じ言語のプログラムを何本も同時に） |
+
+### 外部実行ファイル（SGX）
+
+- C（C++ も）で組んだ `.sgx` を PSRAM に読み込み、RTOS のタスクとして走らせる。**再配置できる**ので何本でも同時に（最大 8 本・24 タスク）
+- ファームの機能を関数の表で使う（**SGX ABI 5.36**。5.x は追加だけで、古いプログラムもそのまま動く）: 画面・描画・ローレゾ・テキスト・入力・音・音楽・
+  ファイル・好きな位置から読む口・ブロックストア・タスクと同期・**Core 0 のタスク**・ほかのプログラムの spawn・ソケットと TLS・FFT・圧縮・IME・フォント・画像・GPIO / PIO2 / ADC / MIDI
+- オーバーレイ、FB のページを作業場に借りる口、倍精度は DCP。**SDK は `sdk/sgx/`**（MIT）
+
+### アプリ
+
+| アプリ | 中身 |
+|---|---|
+| **PDF ビュアー** | 暗号（RC4・AES-128）・埋め込みの TrueType / CFF / CID のフォント・画像・図形。718 頁の本を 0.39 秒で開き、頁は要るときに読む |
+| **Fumit**（日本語ワープロ） | Scrivener に倣う。scene と binder、Markdown の簡易レイアウト、太字・斜体・コード・**ルビ**、**縦書き**（縦中横）、文字一覧、**PDF の書き出し**（選べるベクタの文字・フォントのサブセット） |
+| **SGCALC**（表計算） | 数式・書式・グラフ。**mruby / MicroPython / SG BASIC のマクロ** |
+| **SGNO TRACKER** | 4 トラックのトラッカー。SMF の読み込み |
+| プレイヤーと変換 | `mplay`（MP3 / OGG / WAV）・`vgmplay`・`sidplay`（C64 の SID）・`smf2vgm`・`wav2mp3` |
+| 道具 | `defrag`・`enfrag`（S:）・`mem`・`ps`・`more`・`cpubench`（Dhrystone・Linpack を画面と音の負荷の下で、1 コア / 2 コア） |
+| 見本 | 画面モード 0〜9 のテスト用アプリを **4 つの言語（Ruby・Python・BASIC・C）でそろえたもの**、jumps（横スクロールのゲーム）、将棋、TrueType のデモ、オブジェクトの回転のデモ、BG 4 面のデモ |
+| 別のリポジトリ | **Doom**（`DOOM.SGX`、Freedoom、BGM は OPL2）・**POV-Ray 3.7** |
 
 ## sgnano magazine
 
@@ -141,51 +194,32 @@ FM 音源（YM2151・OPL 系・OPN 系）、MP3 の復号、PCM 系の音源を�
 
 ## ダウンロードと書き込み
 
-**最新リリースは [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。**
+**最新は α3 のリリース候補 [alpha3-2026.12-rc1](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12-rc1)（pre-release）です。**
+α2 の最後の版は [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
 
 | 何を入れるか | ファイル |
 |---|---|
-| **最新ファームウェア**（S: とフォントを残して更新） | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) / [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11.3/sgnano-alpha2-2026.11.3-firmware.uf2) |
-| **S: の更新**（11.1 以前から上げるとき。11.2 → 11.3 では不要） | [S: の更新 zip（11.2）](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11.2/sgnano-alpha2-2026.11.2-s-update.zip) |
-| **α2 の一式**（初回。S: とフォントも入る） | [alpha2-2026.11 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11) / [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11/sgnano-alpha2-2026.11-full.uf2) / [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip)（α1 と同じ） |
-| **S: とフォント** | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha2-2026.11/sgnano-alpha2-2026.11-system-font.uf2) |
+| **α3 RC1 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-full.uf2) |
+| **α3 RC1 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-firmware.uf2) |
+| **α3 RC1 の S: とフォント**（後半 8MB。**S: は初期化されます**） | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-system-font.uf2) |
+| **IME の辞書**（α1 と同じ） | [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
+| α2 の最後の版 | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) |
 
-1. **初回**は α2 の全体 UF2 を、BOOTSEL で立ち上げた `RPI-RP2` へコピーします。**S: は初期化されます。**
-2. そのあと、**最新ファームウェアの UF2（`alpha2-2026.11.3`）** をコピーします（ファームだけ更新。S: とフォントは残ります）。
-3. **α1 や α2 から更新するとき**は、最新ファームウェアの UF2 をコピーしてください（S: とフォントはそのまま残ります）。
-4. **11.3 では S: の更新はありません。** 11.1 以前から上げるときは、下の手順で 11.2 の **S: の更新**を入れてください（11.2 から 11.3 では不要です）。
-5. 日本語の漢字変換には **IME の辞書**（`-ime-dict.zip`）が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
-6. フォント ROM はファームと同じ版を使ってください。v1 の ROM では文字が出ません。
+1. BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **全体 UF2** をコピーします。**S: は初期化されます。**
+   設定やファイルは先にファイラーで USB メモリへ控えてください。
+2. ファームだけを更新するときは **ファーム UF2** をコピーします（S: とフォントは残ります）。ただし α3 の新しいプログラム（PDF ビュアー・Fumit など）と見本は、
+   全体 UF2 か後半 UF2 で S: を新しくしないと入りません。
+3. 日本語の漢字変換には **IME の辞書**が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
+4. Fumit のレイアウト・PDF と TrueType の見本には **IPA のフォント**が要ります（配布物には入っていません）。USB メモリに置き、
+   ファイラーのコンテキストメニュー「フォントをインストール」で入れてください。
+5. フォント ROM は α1・α2 と同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
 
 SHA-256 は各 Release の `SHA256SUMS` にあります。
 
-### S: の更新の入れ方（alpha2-2026.11.2。11.3 では不要）
-
-S:（内蔵フラッシュのシステムのドライブ、4MB）は空きが少ないので、**インストーラは USB メモリなどの外部のドライブに置いて使います**。
-上書きする前のファイルの控えも、外部のドライブに取ります。新しいプログラムは新しいファームでないと読み込めないので、**先にファームを書いてください**。
-
-1. `sgnano-alpha2-2026.11.2-s-update.zip` を PC で展開し、出てきた `sgnano-alpha2-2026.11.2-s-update` フォルダを丸ごと USB メモリ（FAT32・exFAT）に写します。
-2. USB メモリを本体につなぎ、ファイラーでそのフォルダに入って **`install.rb` を Enter** で走らせます。
-3. インストーラは次の順に進めます。
-   1. 更新のファイル（S: のフォルダごとの ZIP）を USB メモリの作業フォルダへ一度展開し、大きさと CRC32 を確かめる。合わなければ何も書かずに止まる
-   2. S: の空きが足りるかを確かめる
-   3. **Y を押すと入れ始める**（ほかのキーでやめる）
-   4. 上書きする S: のファイルを、USB メモリのそのフォルダの `backup/` に控える。控えられなければ S: に触らずに止まる
-   5. S: へ入れ、入ったものの CRC32 を照らし合わせる。結果は画面と `S:/SystemLogs/install_alpha2-2026.11.2.txt` に残る
-4. 入れている間は ESC を押さないでください。終わったら本体を再起動します（Shift+F12）。
-
-**元に戻すとき**は、同じフォルダの **`restore.rb` を Enter** で走らせます。いちばん新しい控えから書き戻し、更新で新しく入ったファイルは消します。
-
-入るもの（29 本）:
-
-| S: のフォルダ | ファイル |
-|---|---|
-| `S:/bin/` | `mplay.sgx`・`vgmplay.sgx`（スペクトログラムの直しなど）、`sidplay.sgx`（新しい） |
-| `S:/sbin/` | `ps.sgx`（Core 0 のタスクとコアの列） |
-| `S:/SystemFiles/Locale/` | `locales.7z`（62 言語の訳の直し） |
-| `S:/testapp/` | `adcrec.sgx`・`jumps.*`（5 本）・`stress.sgx`・`mode0`〜`mode6.sgx`・`mode1_vgm`〜`mode6_vgm.sgx`・`mode6_15k.sgx`・`mode6_24k.sgx`（新しい） |
-
 ## CPU の計測（cpubench、alpha2-2026.11.2）
+
+α3 の値は全件の試しで取り直します。以下は α2 パッチ 2 の値です。
+
 
 [`apps/cpubench`](apps/cpubench/) で、画面モードと音楽の負荷の下で Dhrystone 2.1 と Linpack（n = 100）を測った結果です
 （clk_sys 302.4 MHz、1 つ 5 秒、データとスタックは SRAM。2026-11-28、alpha2-2026.11.2）。かっこの中は α2（2026-11-21）の値です。
@@ -254,7 +288,9 @@ USB メモリの `<ドライブ>:/SoundFonts/` に置いてください（S: の
 | ymfm | VGM の FM 音源 | BSD-3-Clause | <https://github.com/aaronsgiles/ymfm> |
 | libvgm | VGM の PCM 音源 | BSD-3-Clause | <https://github.com/ValleyBell/libvgm> |
 | minimp3 | MP3 の解読 | CC0-1.0 | <https://github.com/lieff/minimp3> |
-| stb_vorbis / stb_image | OGG の解読、PNG / JPEG / GIF の解読 | MIT / Public Domain | <https://github.com/nothings/stb> |
+| stb_vorbis / stb_image / stb_image_write / stb_truetype | OGG の解読、PNG / JPEG / GIF / BMP の解読と書き出し、TrueType | MIT / Public Domain | <https://github.com/nothings/stb> |
+| libwebp 1.5.0 | WebP の読みと書き出し | BSD-3-Clause（と特許の許諾） | <https://github.com/webmproject/libwebp> |
+| MJ文字情報一覧表・登記統一文字縮退マップ（IPA / 文字情報技術促進協議会）、行政事務標準文字の文字図形一覧表（デジタル庁）から作った GJ 基底字の照合データ | Fumit の文字一覧・`gjlist`（S: のプログラム） | CC BY-SA 2.1 JP | <https://moji.or.jp/mojikiban/> |
 | miniz | gzip（VGZ）の展開 | MIT | <https://github.com/richgel999/miniz> |
 | libbzip2 1.0.8 | bzip2 | BSD 系 | <https://sourceware.org/bzip2/> |
 | LZMA SDK 26.06 | LZMA・xz・7z | Public Domain | <https://7-zip.org/sdk.html> |
@@ -279,7 +315,7 @@ sgnano を使ったこと、または使えなかったことによって生じ�
 
 詳しくは [`LICENSE`](LICENSE) を見てください。本体のファイラーで表示しているライセンスとクレジットと同じ内容も、そこに載せています。
 
-- ファームウェアは**フリーソフトウェア**（無償で使える。バイナリの配布）として公開します。
+- ファームウェアは**フリーソフトウェア**（無償で使える。バイナリの配布）として公開します。ソースは α3 の本番で公開する予定です。
 - ファームウェアに入っている外部の部品のライセンス文は `LICENSES/` にあります。一覧は [`LICENSES/README.md`](LICENSES/README.md)。
 - Doom（GPL-2.0）と wav2mp3（LGPL-2.0-or-later、LAME）のソースとビルドの手順は、別のリポジトリ [`sgnano_doomgeneric`](https://github.com/antarcticlion/sgnano_doomgeneric) と [`sgnano_wav2mp3`](https://github.com/antarcticlion/sgnano_wav2mp3) にあります。
 - `samples/` の見本のプログラムは **MIT** です（`samples/LICENSE`。`neon_c/` も MIT）。`samples/sound/WTF4CH.mid` は **CC0** です（`samples/sound/LICENSE`）。

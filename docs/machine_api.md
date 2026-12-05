@@ -25,15 +25,16 @@ Status column: ✓ = present. Anything missing is a bug — add it.
 
 | Ruby | Python | BASIC | Notes |
 |---|---|---|---|
-| `mode` / `mode=` | `mode` (property), `set_mode` | `Mode` (`=`), `Screen` | 0..7 |
+| `mode` / `mode=` | `mode` (property), `set_mode` | `Mode` (`=`), `Screen` | 0..9 |
 | `fb_visible?` / `fb_visible=` | `fb_visible` (property) | `FbVisible` (`=`) | |
 | `text_visible?` / `text_visible=` | `text_visible` (property) | `TextVisible` (`=`) | |
 | `lowres_small?` / `lowres_small=` | `lowres_small` (property) | `LowresSmall` (`1` / `0`、引数なしで読む) | 2026-11-13: 次の画面モードの切り替えで、ローレゾ面はパターン 16KB でよい。立てないと借りずに開く形は 32KB・16 本以上で、テキスト面のあるモード 3〜6 では VGM の合成の区画を借り、VGM を鳴らせない。VGM を同時に鳴らすプログラム（jumps_vgm）は立てる。SGX は `SGX_MODE_LR_SMALL` |
+| `lowres_planes` / `lowres_planes=` | `lowres_planes` (property) | `LowresPlanes` (`1`〜`4`、引数なしで読む) | 2026-11-29（α3）: 次の画面モードの切り替えで、ローレゾ面の BG を何面で開くか（1〜4、既定 2）。3・4 面は面ごとにマップが 8KB 増える。面の番号（`scroll`・`bg_visible`・`map`・`raster` など）は 0〜面数-1。SGX は `SGX_MODE_LR_ONE_BG` / `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4` |
 | `vsync([n])` | `vsync([n])` | `VSync [n]` | also updates the pad snapshot |
 | `rgb(r,g,b)` | `rgb(r,g,b)` | `RGB(r,g,b)` | 0..255 each → pixel value |
 | `fb` | `fb` | (methods on `Machine`) | FrameBuffer |
 | `bitmap` | `bitmap` | (`Bm*`) | Bitmap (mode 7) |
-| `lowres` | `lowres` | (`Lr*`) | LowRes (modes 3..6) |
+| `lowres` | `lowres` | (`Lr*`) | LowRes (modes 3..6, 8..9) |
 | `ms` | `ms` | `Ms` | ms since boot |
 | `clock_set?` | `clock_set` | `ClockSet` | NTP has set the clock |
 | `key` | `key` | `Key` | nil / None / -1 when none |
@@ -43,7 +44,7 @@ Status column: ✓ = present. Anything missing is a bug — add it.
 | `key_down?(k)` | `key_down(k)` | `KeyDown(k)` | |
 | `key_name(k)` | `key_name(k)` | `KeyName(k)` | |
 | `video_info` | `video_info` | `VideoInfo(key)` | keys: timing mode_name fb line_hz frame_hz frames underrun fifo_stall recover late_start late_render pair_max (BASIC: pair_max0 / pair_max1) |
-| `core_stat` | `core_stat()` | `CoreStat(key)` | 2026-11-24 (ABI 5.17/5.19): Core 0 utilization & rendering stats. keys: `idle_pct` `busy_pct` `sub_pct` `idle_us` `busy_us` `sub_us` `pair_max` (`pair_max0`/`pair_max1`) `pairs` (`pairs0`/`pairs1`) `min_ready` |
+| `core_stat` | `core_stat()` | `CoreStat(key)` | 2026-11-24 (ABI 5.17/5.19): Core 0 utilization & rendering stats. keys: `idle_pct` `busy_pct` `sub_pct` `idle_us` `busy_us` `sub_us` `pair_max` (`pair_max0`/`pair_max1`) `pairs` (`pairs0`/`pairs1`) `min_ready` `wait_pct` `wait_us` (2026-12-04, ABI 5.34: time Core 0 waited for the FB fetch inside pairs). 2026-12-04: `busy_*` and `pair_max` count drawing only (the FB fetch wait is excluded; the wait-inclusive pair time is `video_info` `pair_max`) |
 | `core_id` | `core_id()` | `CoreId` | 2026-11-24 (ABI 5.19): current CPU core (`0` = Core 0, `1` = Core 1). Scripts always run on Core 1 |
 | `tasks` | `tasks()` | `TaskCount` / `TaskInfo(i, key)` | 2026-11-24 (ABI 5.19): list of all RTOS + Core 0 tasks. keys: `name` `state` `core` (`0`/`1`) `prio` `base_prio` `current` `suspended` `qmi` `stack_size` `stack_unused` `run_us` `switches`. (`task_create` / `task_create_core0` are SGX ABI only) |
 | `sys_info` | `sys_info` | `SysInfo(key)` | keys: uptime mem_free mem_largest usb_devices hubs pads usb_reinit usb_wedged keyboard kbd_vid kbd_pid kbd_leds mouse |
@@ -153,7 +154,7 @@ BASIC `Machine.MIDI_DIN` / `MIDI_USB`.
 
 ## GPIO (`Machine::GPIO` / `machine.GPIO` / `Machine.Gpio*`)
 
-SIO の入出力。ピンは 0〜47。空きピンは基板で違う（C ボードは GP34〜41、P ボードは GP42/43・GP46/47。
+SIO の入出力。ピンは 0〜47。空きピンは基板で違う（**【訂正 2026-12-01】**F ボードは GP18〜43、C ボードは GP34〜41。旧 P ボードは GP42/43・GP46/47。
 GP44/45 はコンソール、C の 42/43 は MIDI、46/47 は ADC）。PSRAM・VGA・音源・基板判別に使っているピンは触らないこと。
 
 | Ruby | Python | BASIC | Notes |
@@ -213,13 +214,13 @@ pio.sm_unclaim(0)
 
 ## ADC (`Machine::ADC` / `machine.ADC` / `Machine.Adc*`)
 
-P ボードは GP40/41（ADC0/1、L/R）。C ボードは GP46/47（ADC6/7、専用 L/R）と GP40/41（A6/A7、ADC0/1）を選べる。
+**【訂正 2026-12-01】**F ボードは GP40〜43（ADC0〜3）の単発 `read` だけで、連続取り込み `start` は `SGX_ENODEV`。C ボードは GP46/47（ADC6/7、専用 L/R）と GP40/41（A6/A7、ADC0/1）を選べる。旧 P ボードは GP40/41（ADC0/1、L/R）。
 単発の読み取りと、96kHz のステレオ入力をボイス 0 で鳴らす連続取り込みがある。ADC は 1 つなので、
 連続取り込みの間は `read` が `-EBUSY` になる。
 
 | Ruby | Python | BASIC | Notes |
 |---|---|---|---|
-| `Machine::ADC.pins` | `machine.ADC.pins()` | `Machine.AdcPins` / `AdcPin(i)` | 使えるピン（C: 40,41,46,47 / P: 40,41） |
+| `Machine::ADC.pins` | `machine.ADC.pins()` | `Machine.AdcPins` / `AdcPin(i)` | 使えるピン（C: 40,41,46,47 / F: 40,41,42,43（単発の読み取りだけ）。2026-12-04 訂正: 以前は P: 40,41 と書いていた） |
 | `Machine::ADC.can_read?(pin)` | `machine.ADC.can_read(pin)` | `Machine.AdcCanRead(pin)` | |
 | `Machine::ADC.read(pin)` | `machine.ADC.read(pin)` | `Machine.AdcRead(pin)` | 0〜4095、負 = エラー |
 | `Machine::ADC.start(l=0, r=0)` | `machine.ADC.start(l=0, r=0)` | `Machine.AdcStart [l, r]` | 0,0 = 基板の既定 L/R。C の A6/A7 は 40,41 |
@@ -252,6 +253,7 @@ ADC として使ったピンは `Machine::GPIO.init(pin)` で GPIO に戻せる�
 | Ruby | Python | BASIC |
 |---|---|---|
 | `ready?` / `width` / `height` / `tiles` / `palettes` | ✓ | `LrReady` / `LrWidth` / `LrHeight` / `LrTiles` / `LrPalettes` |
+| `planes`（開いた BG の面の数 0〜4、2026-11-29） | ✓ | `LrPlanes` |
 | `palette(pal,i,r,g,b)` | ✓ | `LrPalette pal,i,r,g,b` (or `LrPalette(pal,i[,rgb555])`) |
 | `pattern(tile,data)` | ✓ | `LrPattern tile,data$` (or per dot `LrPattern(tile,x,y[,c])`) |
 | `map(pl,tx,ty,tile[,pal,h,v])` / `map_get` | ✓ | `LrMap pl,tx,ty,tile[,pal,h,v]` / `LrMapGet(pl,tx,ty[,"tile"/"pal"/"hflip"/"vflip"])` (no key: the raw 16-bit cell) |
@@ -259,11 +261,25 @@ ADC として使ったピンは `Machine::GPIO.init(pin)` で GPIO に戻せる�
 | `scroll(pl,x,y)` | ✓ | `LrScroll` |
 | `bg_visible(pl,on)` | ✓ | `LrBgVisible` (`LrShow`) |
 | `obj_visible=` | ✓ (property) | `LrObjVisible on` (`LrObjShow`) |
-| `obj(i,x,y,tile,w,h[,pal,pri,h,v])` | ✓ | `LrObj` |
-| `obj_move` / `obj_hide` / `obj_get` | ✓ | `LrObjMove` / `LrObjHide` / `LrObjGet(i,key)` |
+| `obj(i,x,y,tile,w,h[,pal,pri,h,v,rot,scale])` | ✓ | `LrObj` |
+|  ↳ `pri` | 0〜4（2026-11-29 から。数が大きいほど手前。T = max(面数, 2) として、優先度 T 以上 > BG0 > 優先度 T-1 > BG1 > … > BG(T-1) > 優先度 0。面数 2 以下は今までと同じ並びの一番手前に 3・4） | | |
+|  ↳ `rot` / `scale` | 回転 0..239（1 段 1.5 度、240..255 は 0 と同じ）・拡大率 16 ビット 2 の補数（0 = 1 倍、-32768 = 1/512、32767 = 512）。中央が軸（2026-12-03） | | |
+| `obj_move` / `obj_hide` / `obj_get` | ✓ | `LrObjMove` / `LrObjHide` / `LrObjGet(i,key)`（`obj_get` は `[x,y,tile,shown,rot,scale]`、BASIC は `"rot"` / `"scale"`） | |
 | `clear` / `raster_clear` | ✓ | `LrClear` / `LrRasterClear` |
 | `backdrop(y,r,g,b)` / `raster(pl,y,clut,sx,sy)` | ✓ | `LrBackdrop` / `LrRaster` |
 | `raster_wave(pl,table,phase)` | ✓ | `LrRasterWave pl,table$,phase` |
+| `m7_active?` | `m7_active` (property) | `LrM7Active` |
+| `m7_affine(a,b,c,d,tx,ty)` | ✓ | `LrM7Affine a,b,c,d,tx,ty` |
+| `m7_set(a,b,c,d,cx,cy,shx,svy)` | ✓ | `LrM7Set a,b,c,d,cx,cy,shx,svy` |
+| `m7_line(l,u0,v0,du,dv)` | ✓ | `LrM7Line l,u0,v0,du,dv` |
+| `m7_begin` / `m7_commit` / `m7_clear` | ✓ | `LrM7Begin` / `LrM7Commit` / `LrM7Clear` |
+| `m7_over` / `m7_over=` | property | `LrM7Over [mode]` |
+| `m7_plane` / `m7_plane=` | property | `LrM7Plane [plane]` |
+
+M7（画面モード 8・9、2026-11-29）は BG0〜3 のうち 1 面のアフィン面（既定 BG0。2026-12-03）。値は 24.8 固定小数点（1.0 = 256）。
+`m7_affine` は `u = a*x + b*y + tx`, `v = c*x + d*y + ty`、`m7_set` は SNES 式の中心 `(cx,cy)` とスクロール `(shx,svy)`（画素）。
+`m7_over` は 0 = wrap、1 = transparent（`M7_WRAP` / `M7_TRANSPARENT` の定数もある）。
+`m7_plane` は 0〜3。`m7_commit` で次のフレームの頭に切り替わる。
 
 ## Bitmap (`Machine.bitmap`, mode 7)
 
@@ -304,13 +320,30 @@ point buffer (`PtClear`, `PtAdd x, y, ...`, `PtBreak` between the contours of `P
 | `stretch_blt(dx,dy,dw,dh,src,sx,sy,sw,sh[,rop,key])` | ✓ | `StretchBlt` | negative width / height mirrors |
 | `draw_dib(dx,dy,dw,dh,bits,fmt,w,h[,palette,rop])` | ✓ (bytes) | `DrawDib dx,dy,dw,dh,bits$,fmt,w,h` | `DIB_*` |
 | `font([face,height,weight,flags,escapement])` | ✓ | `Font` | `FONT_ROM` / `FONT_8X8`, `FW_*`, `FF_*`, escapement 0/900/1800/2700 |
+| `font_file(path[,height,weight,flags,escapement])` | ✓ | `FontFile path$[,height,weight,flags,escapement]` | TrueType / OpenType。大きいフォントはページ読み。**ファイラーのメニュー「フォントをインストール」で `Fonts.cfg` の `dir=` へ写し、索引 `<フォント名>.ivs` を作ったフォントだけ使える**（未インストールは `-SGX_ENOENT`）。`path` は絶対パス・プログラムのフォルダ・`S:/SystemSettings/Fonts.cfg` の `名前=` / `dir=` から探す（推奨: `ipa_gothic` / `ipa_mincho` / `ipa_mj`）。BASIC は戻り値（0 か負）。`font(ROM)` かプログラムの終わりで返す |
 | `text_color(c[,align,extra])` | ✓ | `FbTextColor` | `TA_*` |
+| `text_alpha(body[,aa])` | ✓ | `TextAlpha body[,aa]` | 0..255。`body` = 本体、`aa` = AA の縁の強さ。RGB555 だけ。芯は `body`、縁は覆い × `aa` |
+| `text_outline(c[,width])` | ✓ | `TextOutline c[,width]` | 縁の色と太さ（画素、0 = なし、上限 16） |
+| `text_shadow(c,dx,dy[,strength])` | ✓ | `TextShadow c,dx,dy[,strength]` | 影の色・向きと距離（画素、±64）・強さ（0..255、0 = なし） |
+| `text_texture(img[,scale,angle])` | ✓ | `TextTexture img[,scale,angle]` | 本体を画像で塗る。scale は %（100 = 1 倍）、angle は度。RGB555 だけ |
+| `text_rotate(a)` | ✓ | `TextRotate a` | 8 ビット（0..239、1 ステップ 1.5 度、240..255 は 0）。最初の字のベースラインの周り。モード 2・3・4・7 |
 | `text_out(x,y,s)` / `ext_text_out(x,y,opt,rect,s[,dx])` | ✓ | `TextOut` / `ExtTextOut x,y,opt,l,t,r,b,s$` | `ETO_OPAQUE`, `ETO_CLIPPED` |
 | `draw_text(s,l,t,r,b[,flags])` | ✓ | `DrawText(...)` | the height; with `DT_CALCRECT` Ruby / Python return `[l,t,r,b]` |
 | `text_extent(s)` | ✓ (tuple) | `TextExtentW(s$)` / `TextExtentH(s$)` | |
 
 `Machine::Image`: Ruby `Machine::Image.new(w,h[,fmt])` / `.load(path[,fmt])`, Python `M.Image(w,h[,fmt])` / `M.Image.load(...)`,
 BASIC `ImgNew(w,h[,fmt])` / `ImgLoad(path$[,fmt])` (a handle, negative on failure). `width` / `height` / `format`, `pset` / `pget`,
-`clear([c])`, `free` (BASIC `ImgWidth(h)` … `ImgFree h`). Files: PNG, JPEG, GIF (the first picture), TIFF; `fmt` is `FMT_RGB555`
-or `FMT_CLUT8` (the nearest colours of the FB palette). Images are freed when the program ends.
+`clear([c])`, `free` (BASIC `ImgWidth(h)` … `ImgFree h`). Files: PNG, JPEG, GIF (the first picture), TIFF, WebP (2026-12-05;
+lossy / lossless / alpha, the first frame of an animation), BMP; `fmt` is `FMT_RGB555` or `FMT_CLUT8` (the nearest colours of the
+FB palette), plus `LOAD_NO_ORIENT` to keep the EXIF orientation as it is (by default it is applied). Images are freed when the program ends.
+
+Save, EXIF and transforms (2026-12-05, SGX ABI 5.36):
+
+| Ruby | Python | BASIC | Notes |
+|---|---|---|---|
+| `save(path[,quality,kind])` (fb / bitmap / image) | ✓ | `Save path$[,q,kind]` / `BmSave` / `ImgSave(h,path$[,q,kind])` (0 or negative) | kind `SAVE_PNG` / `SAVE_JPEG` / `SAVE_GIF` / `SAVE_TIFF` / `SAVE_WEBP` / `SAVE_BMP`, or from the extension. quality 1..100 for JPEG / WebP (0 = 90), 101 = lossless WebP. The image's alpha is kept in PNG / TIFF / WebP / BMP; GIF makes alpha < 128 transparent |
+| `Machine::Image.exif(path)` → Hash or nil | `M.Image.exif(path)` → dict or None | `ImgExif(path$, key$)` | keys: `orientation`, `make`, `model`, `software`, `datetime`, `datetime_original`, `exposure`, `fnumber`, `focal` (Float), `iso`, `flash`, `width`, `height`, and with GPS `latitude` / `longitude` (degrees) / `altitude` (m). BASIC: the text keys give text, the others numbers; `present` and `gps` are 0 / 1 |
+| `rotate(90\|180\|270)` / `flip_h` / `flip_v` | ✓ | `ImgRotate(h,deg)` / `ImgFlipH(h)` / `ImgFlipV(h)` | a new image (clockwise); the old one stays |
+| `crop(x,y,w,h)` / `resize(w,h)` / `orient(n)` | ✓ | `ImgCrop(h,x,y,w,hh)` / `ImgResize(h,w,hh)` / `ImgOrient(h,n)` | resize: area average down / bilinear up (RGB555), nearest for CLUT. orient: turn an EXIF orientation 1..8 upright |
 Checks: `samples/ruby/gfx.rb` / `samples/python/gfx.py` / `samples/basic/gfx.bas`; demos `gfxdemo.*` and `apps/gfxdemo`.
+TrueType の見本: `samples/ruby/ttfdemo.rb` / `samples/python/ttfdemo.py` / `samples/basic/ttfdemo.bas` と `apps/ttfdemo`（同じ絵。フォントはファイラーのメニューでインストールしたもの）。

@@ -5,7 +5,7 @@
 この文書は、sgnano で動く Ruby のプログラムを**ほかの人や AI が書く**ための仕様書です。使える書き方・クラス・メソッドは、
 実機と同じ処理系をホストで動かして**一つずつ確かめたもの**です（推測ではありません）。ここに無いメソッドは「無い」と考えてください。
 
-【2026-11-24 の変更】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19）を反映した。シェル sgsh から **mruby を最大 4 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `Machine.core_stat`（Core 0 余裕度・サブタスク稼働率）・`Machine.core_id`・`Machine.tasks`（全タスク一覧）を足した（§7）。
+【2026-11-24 の変更】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19、`docs/multitask_architecture.md`）を反映した。シェル sgsh から **mruby を最大 4 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `Machine.core_stat`（Core 0 余裕度・サブタスク稼働率）・`Machine.core_id`・`Machine.tasks`（全タスク一覧）を足した（§7）。
 
 【2026-11-17 の変更】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送）と**圧縮と書庫**（`Machine::Archive`）を足した（§7・§6。ABI 5.3・5.12）。描画は `Machine.fb`・`Machine.bitmap`・`Machine::Image` が同じメソッドを持ち、状態と描画のメソッドは自分を返すので続けて書ける。
 
@@ -36,7 +36,7 @@ C で書くプログラム（外部実行ファイル `.sgx`）は別の文書 `
 | 項目 | 内容 |
 |---|---|
 | 処理系 | mruby 4.0.0（組み込み向けの Ruby）。ソースは本体の中でコンパイルする |
-| 画面 | 640x480（31kHz）。重ねる面は 3 つ: **テキスト面**（80 桁 x 30 行。上 28 行がプログラムの出力の端末、最下行が状態の行）、**フレームバッファ（FB）**（640x480、形式は RGB555・CLUT8（256 色）・CLUT4（16 色）、4 ページ）、**ローレゾ面**（320x240、BG 2 面 + オブジェクト 128 個）。`Machine.mode` の**画面モード 0〜6** で組み合わせを選ぶ（0 なし / 1 テキスト / 2 + RGB555 / 3 + ローレゾ + CLUT8 / 4 + ローレゾ + CLUT4 / 5 テキスト + ローレゾ / 6 ローレゾだけ。§7）。始めはモード 1 |
+| 画面 | 640x480（31kHz）。重ねる面は 3 つ: **テキスト面**（80 桁 x 30 行。上 28 行がプログラムの出力の端末、最下行が状態の行）、**フレームバッファ（FB）**（640x480、形式は RGB555・CLUT8（256 色）・CLUT4（16 色）、4 ページ）、**ローレゾ面**（320x240、BG 1〜4 面 + オブジェクト 128 個）。`Machine.mode` の**画面モード 0〜9** で組み合わせを選ぶ（0 なし / 1 テキスト / 2 + RGB555 / 3 + ローレゾ + CLUT8 / 4 + ローレゾ + CLUT4 / 5 テキスト + ローレゾ / 6 ローレゾだけ / 7 320x200x8 のビットマップ / 8 テキスト + ローレゾ + M7 / 9 ローレゾ + M7。§7）。始めはモード 1 |
 | メモリ | ヒープは初期 64KB から PSRAM へ自動拡張（最大 4MB、`Machine.heap_reserve` / `heap_info` 対応）、スタック 32KB。ソースは 1MB まで |
 | 整数 | 32 ビットの Fixnum（-2147483648〜2147483647）。あふれると **Bigint** に昇格する（`2 ** 100` も扱える） |
 | 浮動小数 | 倍精度（double）。`p` / `to_s` の表示は**有効 15 桁**（`1.0/3` は `0.333333333333333`、`1e20` は `1.0e+20`） |
@@ -80,7 +80,7 @@ mruby file.mrb                      # バイトコードを走らせる
   - 起動: `mruby a.rb &`（背景実行）、`start [/f|/b] [/s] mruby a.rb`（OS/2 風の前面・背景・一時停止起動）、`detach mruby a.rb`（出力を捨てて背景実行）
   - 操作: `jobs`（一覧）、`fg [id|%id]`（前面へ復帰）、`bg` / `resume [id|%id]`（背景で再開）、`suspend` / `stop [id|%id]`（一時停止）、`ends [-9|-f] id|%id`（終了要求／`-9`・`-f` で強制終了。穏当な表現および csh ブロック終端 `end` との衝突回避のため `ends` を用いる）、`wait [id|%id]`（終了待ち）、`ps`（全タスクの `C0`/`C1` 状態表示）
   - キー操作: 実行中に **Ctrl-Z** で一時停止してシェルへ戻る（画面モード 2〜4 の FB 内容も保持し、`fg` で元の画面モードに復元）、**Ctrl-C**（または Shift+ESC）で前面ジョブだけを止めてシェルへ戻る
-- **ファイラー起動との違い**: シェル起動中は使わないモード 2 の FB（約 2.4MB）を自動で PSRAM へ解放して空きを広げる（必要なときだけ再確保）。終了時に「press any key」を待たず `$status` を設定して即座にプロンプトへ戻る。画面モード 2〜7 を使った子は、終わりにモード 1 へ戻して描き直す。
+- **ファイラー起動との違い**: シェル起動中は使わないモード 2 の FB（約 2.4MB）を自動で PSRAM へ解放して空きを広げる（必要なときだけ再確保）。終了時に「press any key」を待たず `$status` を設定して即座にプロンプトへ戻る。画面モード 2〜7 を使った子は、終わりにモード 1 へ戻して描き直す。仕組みの全体像は `docs/multitask_architecture.md` を参照
 
 ## 3. 言語として使える書き方
 
@@ -232,11 +232,9 @@ S: の空きとデフラグ。USB のドライブの空きは扱わない（`fs_
 
 ## 7. 画面: Machine と Machine::FrameBuffer
 
-詳しくは `docs/machine_api.md` と本節。
-
 | 書き方 | 意味 |
 |---|---|
-| `Machine.mode = 2` | テキスト + FB（RGB555、640x480）。0 = 表示なし、1 = テキストだけ、**3 = テキスト + ローレゾ + FB（CLUT8）**、**4 = テキスト + ローレゾ + FB（CLUT4）**、**5 = テキスト + ローレゾ**、**6 = ローレゾだけ**（2026-10-17、下の節）、**7 = テキスト（25 行）+ 320x200x8 のビットマップ**（2026-10-23、下の節）。8 以上は ArgumentError |
+| `Machine.mode = 2` | テキスト + FB（RGB555、640x480）。0 = 表示なし、1 = テキストだけ、**3 = テキスト + ローレゾ + FB（CLUT8）**、**4 = テキスト + ローレゾ + FB（CLUT4）**、**5 = テキスト + ローレゾ**、**6 = ローレゾだけ**（2026-10-17、下の節）、**7 = テキスト（25 行）+ 320x200x8 のビットマップ**（2026-10-23、下の節）、**8 = テキスト + ローレゾ + M7**、**9 = ローレゾ + M7**（2026-11-29、下の節）。10 以上は ArgumentError |
 | `Machine.mode` | いまのモード |
 | `Machine.fb_visible = true` | FB を見せる・隠す（モード 2 にすると見せる）。`Machine.fb_visible?` で読む |
 | `Machine.text_visible = false` | テキスト面（端末）を隠す・見せる。`Machine.text_visible?` で読む |
@@ -339,8 +337,9 @@ BG 2 面 + オブジェクト 128 個）、いちばん上にテキスト面が�
 | `lr.map(plane, tx, ty, tile, pal = 0, hflip = false, vflip = false)` | 面 plane のます (tx, ty)（0〜63）にタイルを置く。**tile は 0〜1023（パターンの先頭 64KB）、pal は 0〜15**。反転もできる |
 | `lr.map_get(plane, tx, ty)` / `lr.fill_map(plane, tile, pal = 0)` | `[tile, pal, hflip, vflip]` / 全部のますを同じタイルに |
 | `lr.scroll(plane, x, y)` | 面の左上に見せるマップの位置（0〜511） |
+| `Machine.lowres_planes = n` | 【2026-11-29、α3】次に画面モードを替えるとき、BG を n 面（1〜4、既定 2）で開く。面の番号は 0〜n-1（0 がいちばん手前）。`lr.obj` の優先度 `pri` は 0〜4（大きいほど手前。n が 2 以下なら 3・4 は 2 と同じく BG0 の手前、3・4 面なら「優先度 n 以上 > BG0 > 優先度 n-1 > BG1 > …」） |
 | `lr.bg_visible(plane, on)` / `lr.obj_visible = on` | 面 / オブジェクト全体を出す・隠す（`lr.obj_visible` で読める） |
-| `lr.obj(i, x, y, tile, w, h, pal = 0, pri = 0, hflip = false, vflip = false)` | オブジェクト i（0〜127）を (x, y) に出す。w は 8・16・32・64、h は 1〜256。絵はタイル tile から **w x h バイトを行の順に**（16x16 なら 256 バイト = 4 タイルぶん）。pri（0〜2）は BG との前後 |
+| `lr.obj(i, x, y, tile, w, h, pal = 0, pri = 0, hflip = false, vflip = false, rot = 0, scale = 0)` | オブジェクト i（0〜127）を (x, y) に出す。w は 8・16・32・64、h は 1〜256。絵はタイル tile から **w x h バイトを行の順に**（16x16 なら 256 バイト = 4 タイルぶん）。pri（0〜4）は BG との前後。**rot は 0〜239（1 段 1.5 度、240〜255 は 0 と同じ）、scale は 16 ビット 2 の補数（0 = 1 倍、-32768 = 1/512、32767 = 512）。中央が軸（2026-12-03）** |
 | `lr.obj_move(i, x, y)` / `lr.obj_hide(i)` / `lr.obj_get(i)` | 位置だけ変える / 隠す / `[x, y, tile, shown]` |
 | `lr.clear` | マップを 0 番のタイルに、オブジェクトを全部隠し、スクロールとラスタリストを 0 に（パターンとパレットは残る） |
 | `lr.backdrop(y, r, g, b)` | 表示ライン y（0〜479）の背景色。テキスト・ローレゾ・FB の奥に出る |
@@ -394,7 +393,7 @@ BG 2 面 + オブジェクト 128 個）、いちばん上にテキスト面が�
 | `Machine.mouse` | `:connected` `:buttons`（bit0 左・bit1 右・bit2 中）`:x` `:y` `:wheel`（起動からの累計） |
 | `Machine.pad(i)` | i = 0〜3。つながっていなければ nil。`:vid` `:pid` `:hat`（0〜7 = 上から時計回り、8 = 中立）`:buttons`（bit0 = 1 番）`:buttons_n` `:axes`（6 個、無い軸は nil） |
 | `Machine.storage(i)` | i = 0〜3（USB ストレージ）。nil か `:vendor` `:product` `:mb` |
-| `Machine.core_stat` | Core 0 の余裕度・描画負荷・サブタスク稼働率（2026-11-24、ABI 5.17/5.19）。`:idle_pct` `:busy_pct` `:sub_pct`（Float、%）、`:idle_us` `:busy_us` `:sub_us`（直近 1 秒の µs）、`:pair_max`（`[c0, c1]` µs）、`:pairs`（`[c0, c1]`）、`:min_ready` |
+| `Machine.core_stat` | Core 0 の余裕度・描画負荷・サブタスク稼働率（ABI 5.17/5.19/5.34）。`:idle_pct` `:busy_pct` `:sub_pct` `:wait_pct`（Float、%）、`:idle_us` `:busy_us` `:sub_us` `:wait_us`（直近 1 秒の µs）、`:pair_max`（`[c0, c1]` µs、純描画）、`:pairs`（`[c0, c1]`）、`:min_ready`（2026-12-04: `busy_*` は純描画のみ、FB 取得待ちは `wait_*`） |
 | `Machine.core_id` | 実行中の CPU コア番号（`0` = Core 0、`1` = Core 1。Ruby スクリプトは常に `1`、2026-11-24、ABI 5.19） |
 | `Machine.tasks` | M33BEATOS および Core 0 サブタスクの一覧（Hash の Array。2026-11-24、ABI 5.19）。各要素は `:name` `:state`（`"RUN"`/`"RDY"`/`"SLP"`/`"SUS"` 等）`:core`（`0`/`1`）`:prio` `:base_prio` `:current` `:suspended` `:qmi` `:stack_size` `:stack_unused` `:run_us` `:switches` |
 
@@ -472,6 +471,23 @@ bm.palette(15, 255, 255, 0)            # color 15 = yellow
 bm.line(0, 0, 319, 199, 15)
 ```
 
+### 画面モード 8・9: M7（2026-11-29）
+`Machine.mode = 8`（テキスト + ローレゾ + M7）または `9`（ローレゾ + M7）。ローレゾ面の **BG0 を SNES Mode 7 風のアフィン面**にする。BG1〜3 は通常のタイル面、OBJ とテキストは今までどおり。値は **24.8 固定小数点**（1.0 = 256）。
+
+| 書き方 | 中身 |
+|---|---|
+| `lr.m7_active?` | M7 のモード（8・9）で動いている |
+| `lr.m7_affine(a,b,c,d,tx,ty)` | `u = a*x + b*y + tx`, `v = c*x + d*y + ty` を全 240 行に |
+| `lr.m7_set(a,b,c,d,cx,cy,shx,svy)` | SNES 式。中心 `(cx,cy)`・スクロール `(shx,svy)` は画素 |
+| `lr.m7_line(l,u0,v0,du,dv)` | 1 ローレゾラインだけ直接 |
+| `lr.m7_begin` / `lr.m7_commit` | 前の表を写す / 次のフレームの頭に切り替える（1 フレーム遅れ） |
+| `lr.m7_clear` | 全行を単位行列に |
+| `lr.m7_over` / `lr.m7_over =` | 範囲外。0 = wrap、1 = transparent |
+| `lr.m7_plane` / `lr.m7_plane =` | アフィン変換する BG 面（0〜3、既定 0）。`m7_commit` で切り替わる（2026-12-03） |
+
+- 見本: `samples/ruby/mode8.rb`（回転する格子）。`Machine.mode = 9` はテキスト面を出さない。15kHz では 9 だけが使える
+- モード 8・9 以外で `m7_*` を呼ぶと RuntimeError
+
 ### ペンタブレット（2026-10-23）
 `Machine.tablet` がいまの様子を Hash（鍵は記号）で返す。つながっていなくても Hash を返し、`:connected` が false。
 対応する機種はワコムの Graphire 系（`056A:0010`〜`0016`、Graphire4 = Bamboo。ハブ越しのロースピードでも）。
@@ -516,7 +532,7 @@ C ボードでは GPIO と PIO2、DIN MIDI と USB MIDI ホストが使える（
 - `Machine::GPIO.init(pin)` / `set_dir(pin, out)` / `set_pull(pin, pull)` /
   `set_function(pin, func)` / `put(pin, v)` / `get(pin)`。ピンは 0〜47。
   C ボードで空いているのは GP34〜41（GP44/45 はコンソール、42/43 は MIDI、46/47 は ADC）。
-  P ボードは GP42/43・GP46/47。
+  **【訂正 2026-12-01】**F ボードは GP18〜43（44/45 はコンソール、46/47 はバックパック I2C）。C ボードは GP34〜41。旧 P ボードは GP42/43・GP46/47。
 - `Machine::PIO2.available?`。`load([語, ...])` は pioasm（RP2350、絶対ピン番号）の
   16 ビット語を載せ、置いた位置を返す。`sm_claim(sm)` / `sm_unclaim(sm)`（sm = 0〜3）、
   `sm_config(sm, offset, div_int = 1, frac8 = 0, wrap_top = 31, wrap_bottom = 0, fifo_join = 0)`、
@@ -566,12 +582,17 @@ pio.sm_unclaim(0)
 - 転送: `bitblt(dx, dy, w, h, src[, sx, sy, rop, key])` / `stretch_blt(dx, dy, dw, dh, src, sx, sy, sw, sh[, rop, key])`
   （負の幅・高さで反転）/ `draw_dib(dx, dy, dw, dh, bits, fmt, w, h[, palette, rop])`
 - 文字: `font([face, height, weight, flags, escapement])`（`FONT_ROM` / `FONT_8X8`、`FW_*`、`FF_*`、0 / 900 / 1800 / 2700）/
+  `font_file(path[, height, weight, flags, escapement])`（TrueType / OpenType、TTC は `#N`、ABI 5.24）/
+  `text_alpha(body[, aa])` `text_outline(c[, w])` `text_shadow(c, dx, dy[, strength])` `text_texture(img[, scale, angle])` `text_rotate(angle8)`（0..239、1 段 1.5 度）（ABI 5.25〜5.29）/
   `text_color(c[, align, extra])` `text_out(x, y, s)` `ext_text_out(x, y, opt, rect, s[, dx])` /
   `draw_text(s, l, t, r, b[, flags])`（`DT_CALCRECT` で `[l, t, r, b]` を返す）`text_extent(s)`
-- 定数: `PS_*` `CAP_*` `JOIN_*` `BS_*` `BK_*` `R2_*` `FILL_NONZERO` / `FILL_EVENODD` `SRCCOPY`〜`WHITENESS` `DIB_*` `TA_*` `ETO_*` `DT_*`
+- 定数: `PS_*` `CAP_*` `JOIN_*` `BS_*` `BK_*` `R2_*` `FILL_NONZERO` / `FILL_EVENODD` `SRCCOPY`〜`WHITENESS` `DIB_*` `TA_*` `ETO_*` `DT_*` `SAVE_*` `LOAD_NO_ORIENT`
 - `Machine::Image`: `Machine::Image.new(w, h[, fmt])` / `.load(path[, fmt])`、`width` `height` `format` `pset` `pget`
-  `clear([c])` `free`。PNG・JPEG・GIF（1 枚目）・TIFF。`fmt` は `FMT_RGB555` / `FMT_CLUT8`
-- 見本: `samples/ruby/gfx.rb`（実機で `gfx: all ok`）、デモ `samples/ruby/gfxdemo.rb`
+  `clear([c])` `free`。PNG・JPEG・GIF（1 枚目）・TIFF・WebP・BMP（既定で EXIF の向きを自動補正、`LOAD_NO_ORIENT` で無効）。`fmt` は `FMT_RGB555` / `FMT_CLUT8`
+- 画像の書き出し・EXIF・変形（2026-12-05、ABI 5.36）: `save(path[, quality, kind])`（fb / bitmap / image、`SAVE_PNG`〜`SAVE_BMP`、WebP は quality 101 で可逆）、
+  `Machine::Image.exif(path)`（Hash または nil。キーは文字列 `"model"` など、向き・カメラ・露出・GPS 等）、
+  `rotate(90|180|270)` `flip_h` `flip_v` `crop(x, y, w, h)` `resize(w, h)` `orient(n)`（新しい Image を返す）
+- 見本: `samples/ruby/gfx.rb`（実機で `gfx: all ok`）、`samples/ruby/gfxdemo.rb`、`samples/ruby/ttfdemo.rb`（詳細は `docs/fonts_gfx_image_guide.md`）
 
 ## 8. 乱数と時間
 
@@ -695,7 +716,7 @@ BASIC（`samples/basic/bench.bas`）でも同じ項目を測り、右に並べ�
 1. 整数は 32 ビットの Fixnum。21 億を超える計算は Bigint に昇格する（メモリを使う。`2 ** 100` も可）。速さ優先なら Float を使う（`2.0 ** 40`）
 2. `require` / `load` / `require_relative` がある（`$LOAD_PATH` は既定で `.` と `S:/SystemFiles/ruby`。見つからなければ `LoadError`）。`Time` は日本時間だけ。`$!` はいつも nil（`rescue => e` で受ける）
 3. 入力は `gets`（行）と `Machine.key`（1 つずつ）。ESC はプログラムに届かない（実行を止める）。日本語の入力は無い
-4. 画面モードは 0〜7（3〜6 でローレゾ面、7 で 320x200x8 のビットマップ）。USB 機器を直接扱う口はまだ無い。モード 6 ではテキスト面が出ない
+4. 画面モードは 0〜9（3〜6 でローレゾ面、7 で 320x200x8 のビットマップ、8・9 で BG0 を M7 のアフィン面）。USB 機器を直接扱う口はまだ無い。モード 6 ではテキスト面が出ない
 5. 音はポート 4 つ。SGT（4 トラック）・ノイズ（`Sound::NOISE_MODE`）・SMF のチャンネル 10 のドラム・パン（CC10）・PCM（32 サンプル）が使える。ローレゾのオブジェクトは不透明のみ
 6. ヒープは初期 64KB から PSRAM へ自動拡張し最大 4MB（`Machine.heap_reserve` で下限指定可）。ただし 640x480 の画素を配列に持つような巨大なオブジェクト群は避ける。Core 0 サブタスクの起動は SGX 外部プログラム（C/C++）専用で、Ruby 本体は Core 1 で動作する
 

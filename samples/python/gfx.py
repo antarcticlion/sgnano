@@ -1,4 +1,4 @@
-# Primitive drawing (2026-11-13, SPEC_gfx.md): the Machine drawing methods checked with pget.
+# Primitive drawing (2026-11-13, ABI 5.3): the Machine drawing methods checked with pget.
 # FrameBuffer (mode 2 = RGB555, mode 3 = CLUT8), Bitmap (mode 7) and Machine.Image.
 # The same checks are in samples/ruby/gfx.rb and samples/basic/gfx.bas.
 import math
@@ -88,6 +88,30 @@ fb.bitblt(80, 350, 16, 16, im, 0, 0, M.SRCCOPY, blue)
 check("transparent key", fb.pget(80, 350) == 0 and fb.pget(88, 358) == red)
 fb.draw_dib(100, 350, 4, 1, b"\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\xff", M.DIB_RGB888, 4, 1)
 check("draw_dib RGB888", fb.pget(100, 350) == fb.rgb(31, 0, 0) and fb.pget(103, 350) == fb.rgb(31, 31, 31))
+# --- save / load back / transforms / EXIF (2026-12-05) ---
+for ext in ("png", "bmp", "tif", "webp"):
+    im.save("gfxsave." + ext, 101)
+    b = M.Image.load("gfxsave." + ext)
+    check("save %s and load back" % ext, b.width == 16 and b.pget(0, 0) == blue and b.pget(8, 8) == red)
+    b.free()
+im.save("gfxsave.jpg", 95)
+b = M.Image.load("gfxsave.jpg")
+check("save jpg", b.width == 16 and b.height == 16)
+b.free()
+im.pen(green).brush(green).rectangle(0, 0, 4, 2)
+r = im.rotate(90)
+check("rotate 90", r.pget(15, 0) == green and r.pget(14, 3) == green and r.pget(0, 0) == blue)
+r.free()
+r = im.flip_h()
+check("flip_h", r.pget(15, 0) == green and r.pget(0, 0) == blue)
+r.free()
+r = im.crop(4, 4, 8, 8)
+check("crop", r.width == 8 and r.pget(0, 0) == red)
+r.free()
+r = im.resize(32, 8)
+check("resize", r.width == 32 and r.height == 8)
+r.free()
+check("exif of a PNG without EXIF is None", M.Image.exif("gfxsave.png") is None)
 im.free()
 
 # --- CLUT8 (mode 3) and the bitmap (mode 7): skipped when the mode cannot be opened (SRAM) ---

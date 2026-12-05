@@ -9,7 +9,7 @@ SG BASIC は Microsoft BASIC（6502 版）を C に移したもので、GW-BASIC
 画面・音・パッドの口（`Machine`・`Sound`）は Ruby・Python と同じ名前・同じ働きにそろえてあります（対応表 `docs/machine_api.md`、
 細かい働きは `docs/sgnano_ruby_guide.md` の §7・§9）。
 
-【2026-11-24】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19）を反映した。シェル sgsh から **SG BASIC を最大 7 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `Machine.CoreStat(key$)`・`Machine.CoreId`・`Machine.TaskCount`・`Machine.TaskInfo(i, key$)` を足した（§5）。
+【2026-11-24】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19、`docs/multitask_architecture.md`）を反映した。シェル sgsh から **SG BASIC を最大 7 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `Machine.CoreStat(key$)`・`Machine.CoreId`・`Machine.TaskCount`・`Machine.TaskInfo(i, key$)` を足した（§5）。
 
 【2026-11-17】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送、§5）と**圧縮と書庫**（`Machine.Arc*`、§6）を足した（ABI 5.3・5.12）。
 
@@ -20,7 +20,7 @@ SG BASIC は Microsoft BASIC（6502 版）を C に移したもので、GW-BASIC
 | 項目 | 内容 |
 |---|---|
 | 処理系 | SG BASIC Rev03.001。字句は flex、構文は bison。プログラムはその場でバイトコードにコンパイルして走らせる |
-| 画面 | Ruby と同じ: テキスト面（80 x 30、上 28 行が端末）・FB（640x480、4 ページ）・ローレゾ面・ビットマップ。`Machine.Mode` / `SCREEN n` の画面モード 0〜7。始めはモード 1 |
+| 画面 | Ruby と同じ: テキスト面（80 x 30、上 28 行が端末）・FB（640x480、4 ページ）・ローレゾ面・ビットマップ。`Machine.Mode` / `SCREEN n` の画面モード 0〜9。始めはモード 1 |
 | メモリ | ヒープ・スタック（256KB）は PSRAM |
 | 数 | **SINGLE**（既定、有効 7 桁）・**DOUBLE**（`#`、有効 16 桁）・**INTEGER**（`%`、**16 ビット: -32768〜32767**）・文字列（`$`、**255 バイトまで**）・Variant |
 | 入力 | `INPUT` / `LINE INPUT`（行）、`INKEY$`・`Machine.Key`（1 つずつ。無ければ `""` / -1）、`Machine.KeyDown(k)`。**ESC は実行を止める** |
@@ -61,7 +61,7 @@ sgbasic file.sgb                       # バイトコードを走らせる
   - 起動: `sgbasic a.bas &`、`start [/f|/b] [/s] sgbasic a.bas`、`detach sgbasic a.bas`
   - 操作: `jobs`、`fg [id|%id]`、`bg` / `resume [id|%id]`、`suspend` / `stop [id|%id]`、`ends [-9|-f] id|%id`（終了要求／強制終了）、`wait [id|%id]`、`ps`（`C0`/`C1` 表示）
   - キー操作: 実行中に **Ctrl-Z** で一時停止してシェルへ戻る（画面モード 2〜4 の FB 内容も保持し、`fg` で元の画面モードに復元）、**Ctrl-C**（または Shift+ESC）で前面ジョブだけを止めてシェルへ戻る
-- **ファイラー起動との違い**: シェル起動中は使わないモード 2 の FB（約 2.4MB）を自動で PSRAM へ解放して空きを広げる。終了時は「press any key」を待たず `$status` を設定して即座にプロンプトへ戻り、画面モード 2〜7 を使った子はモード 1 へ戻して描き直す。
+- **ファイラー起動との違い**: シェル起動中は使わないモード 2 の FB（約 2.4MB）を自動で PSRAM へ解放して空きを広げる。終了時は「press any key」を待たず `$status` を設定して即座にプロンプトへ戻り、画面モード 2〜7 を使った子はモード 1 へ戻して描き直す。詳細は `docs/multitask_architecture.md` を参照
 
 ## 3. 書き方の決まり（R03）
 
@@ -136,7 +136,7 @@ Ruby の書き込み（`x=`）は代入（`Machine.Mode = 3`）。Ruby の Hash 
 
 | 書き方 | 意味 |
 |---|---|
-| `Machine.Mode = n` / `SCREEN n` | 画面モード 0〜7（Ruby と同じ組み合わせ） |
+| `Machine.Mode = n` / `SCREEN n` | 画面モード 0〜9（Ruby と同じ組み合わせ。8・9 は M7） |
 | `Machine.FbVisible = b` / `Machine.TextVisible = b` | FB・テキスト面を見せる / 隠す（`-1` / `0`） |
 | `Machine.VSync [n]` | n フレーム待つ（パッドの写しもここで） |
 | `Machine.RGB(r, g, b)` | 0..255 から画素の値（RGB555）。CLUT8・CLUT4 では色の番号を直に |
@@ -153,7 +153,7 @@ Ruby の書き込み（`x=`）は代入（`Machine.Mode = 3`）。Ruby の Hash 
 | `Machine.TAttr(fg [, bg [, flags]])` / `Machine.TextAttr = a` / `Machine.TextColor fg [, bg]` | 文字の属性 |
 | `Machine.Locate x, y` / `Machine.TextPut x, y, s$ [, attr]` / `Machine.TextAttrAt x, y, attr` / `Machine.TextGet(x, y)` / `Machine.TextClear [attr]` | 文字の位置・置き方 |
 | `Machine.VideoInfo(鍵)` `Machine.SysInfo(鍵)` `Machine.Mouse(鍵)` `Machine.Tablet(鍵)` `Machine.Pad(i, 鍵)` `Machine.Storage(i, 鍵)` | 機械の状態を 1 つずつ（鍵は Ruby の Hash と同じ名前の文字列。`Pad(i, "connected")`・軸は `"axis0"`〜`"axis5"`） |
-| `Machine.CoreStat(鍵)` | Core 0 の余裕度・描画負荷・サブタスク稼働率（ABI 5.17/5.19。鍵: `"idle_pct"` `"busy_pct"` `"sub_pct"` `"idle_us"` `"busy_us"` `"sub_us"` `"pair_max0"` `"pair_max1"` `"pairs0"` `"pairs1"` `"min_ready"`） |
+| `Machine.CoreStat(鍵)` | Core 0 の余裕度・描画負荷・サブタスク稼働率（ABI 5.17/5.19/5.34。鍵: `"idle_pct"` `"busy_pct"` `"sub_pct"` `"wait_pct"` `"idle_us"` `"busy_us"` `"sub_us"` `"wait_us"` `"pair_max0"` `"pair_max1"` `"pairs0"` `"pairs1"` `"min_ready"`） |
 | `Machine.CoreId` | 実行中の CPU コア番号（`0` = Core 0、`1` = Core 1。BASIC スクリプトは常に `1`、ABI 5.19） |
 | `Machine.TaskCount` / `Machine.TaskInfo(i, 鍵)` | 全 RTOS・Core 0 タスクの総数と i 番目（0 始まり）の情報（ABI 5.19。鍵: `"name"` `"state"` `"core"` `"prio"` `"base_prio"` `"current"` `"suspended"` `"qmi"` `"stack_size"` `"stack_unused"` `"run_us"` `"switches"`）。`task_create` / `task_create_core0` は SGX 外部プログラム専用 |
 | `Machine.HeapReserve n` / `Machine.HeapInfo(鍵)` | ヒープの最小値を n バイトに（64KB〜4MB）。鍵は `"min"` `"total"` `"free"` `"peak"` |
@@ -163,9 +163,14 @@ Ruby の書き込み（`x=`）は代入（`Machine.Mode = 3`）。Ruby の Hash 
 
 **ローレゾ**（モード 3〜6）: `Machine.LrPalette pal, i, r, g, b`、`Machine.LrPattern tile, data$`（1 バイト 1 画素の文字列。**255 バイトまでなので、
 大きな絵は 128 バイト = 2 タイルずつ** `tile`・`tile + 2`…に分けて書く）、`Machine.LrMap pl, tx, ty, tile [, pal [, hflip [, vflip]]]`（**タイル 0〜1023、パレット 0〜15**）、
-`Machine.LrMapGet(pl, tx, ty, "tile")`、`Machine.LrFillMap` `Machine.LrScroll` `Machine.LrBgVisible`、`Machine.LrObj i, x, y, tile, w, h [, pal, pri]`
+`Machine.LrMapGet(pl, tx, ty, "tile")`、`Machine.LrFillMap` `Machine.LrScroll` `Machine.LrBgVisible`、`Machine.LrObj i, x, y, tile, w, h [, pal, pri [, hflip, vflip [, rot, scale]]]`（【2026-11-29、α3】`pri` は 0〜4、BG は `Machine.LowresPlanes n` で 1〜4 面。面の番号は 0〜n-1。【2026-12-03】`rot` は 0〜239（1 段 1.5 度、240〜255 は 0 と同じ）、`scale` は 16 ビット 2 の補数（0 = 1 倍、-32768 = 1/512、32767 = 512）。中央が軸）
 `Machine.LrObjMove` `Machine.LrObjHide` `Machine.LrObjVisible b`、`Machine.LrClear` `Machine.LrBackdrop` `Machine.LrRaster` `Machine.LrRasterWave pl, table$, phase`
 （表は 255 段まで）`Machine.LrRasterClear`、`Machine.LrTiles` `Machine.LrPalettes`。ファイラーから走らせると 32KB のパターン（512 タイル）・パレット 32 本で開く。
+
+**M7**（画面モード 8・9、2026-11-29）: `Machine.LrM7Active`、`Machine.LrM7Affine a,b,c,d,tx,ty`、`Machine.LrM7Set a,b,c,d,cx,cy,shx,svy`、
+`Machine.LrM7Line l,u0,v0,du,dv`、`Machine.LrM7Begin` / `Machine.LrM7Commit` / `Machine.LrM7Clear`、`Machine.LrM7Over [mode]`（0 = wrap、1 = transparent）、
+`Machine.LrM7Plane [plane]`（アフィン変換する BG 面 0〜3、既定 0。2026-12-03）。
+値は 24.8 固定小数点（1.0 = 256）。BG0〜3 のうち 1 面をアフィン変換する（既定 BG0）。見本は `samples/basic/mode8.bas`。
 
 **ビットマップ**（モード 7）: `Machine.BmClear` `Machine.BmPSet` `Machine.BmPGet`（外は -1）`Machine.BmLine` `Machine.BmRect` `Machine.BmFillRect`
 `Machine.BmPalette i, r, g, b` `Machine.BmWrite(off, s$)`（書いた数。末尾をはみ出した分は切る）`Machine.BmRead(off, n)`。
@@ -225,12 +230,15 @@ Ruby・Python と同じ描画のメソッドを、BASIC の名前にしてある
 - パス: `Machine.BeginPath` `EndPath` `ClosePath` `PathMoveTo` `PathLineTo` `PathQuadTo` `PathCubicTo` `PathArc`
   `Machine.FillPath` `StrokePath` `FillStrokePath`
 - 転送: `Machine.Bitblt`（元は 0 = FB、1 = ビットマップ、または画像の取っ手）`Machine.StretchBlt` `Machine.DrawDib`
-- 文字: `Machine.Font` `Machine.FbTextColor` `Machine.TextOut` `Machine.ExtTextOut` `Machine.DrawText`（`Machine.TextExtentW` / `TextExtentH`）
+- 文字: `Machine.Font` `Machine.FontFile`（TrueType / OpenType、TTC は `#N`、ABI 5.24）`Machine.TextAlpha` `Machine.TextOutline` `Machine.TextShadow` `Machine.TextTexture` `Machine.TextRotate`（ABI 5.25〜5.29）`Machine.FbTextColor` `Machine.TextOut` `Machine.ExtTextOut` `Machine.DrawText`（`Machine.TextExtentW` / `TextExtentH`）
 - ビットマップ（モード 7）: 同じ名前に `Bm` を付ける（`Machine.BmPen` `Machine.BmRectangle` `Machine.BmTextOut` …）。
   色は `Machine.BmRgb`、文字の色は `Machine.BmTextColor`
-- 画像: `ImgNew(w, h[, fmt])` / `ImgLoad(path$[, fmt])`（取っ手。負なら失敗）、`ImgWidth(h)` `ImgHeight(h)` `ImgFormat(h)`
+- 画像: `ImgNew(w, h[, fmt])` / `ImgLoad(path$[, fmt])`（取っ手。負なら失敗。PNG・JPEG・GIF・TIFF・WebP・BMP、既定で EXIF 自動補正、`LOAD_NO_ORIENT` で無効）、`ImgWidth(h)` `ImgHeight(h)` `ImgFormat(h)`
   `ImgPSet h, x, y, c` `ImgPGet(h, x, y)` `ImgClear h[, c]` `ImgFree h`、描画は `Machine.ImgEllipse h, ...` のように取っ手を先頭に
-- 見本: `samples/basic/gfx.bas`、デモ `samples/basic/gfxdemo.bas`
+- 画像の書き出し・EXIF・変形（2026-12-05、ABI 5.36）: `Machine.Save path$[, q, kind]` / `Machine.BmSave` / `Machine.ImgSave(h, path$[, q, kind])`（`SAVE_PNG`〜`SAVE_BMP`、WebP は q=101 で可逆）、
+  `Machine.ImgExif(path$, key$)`（`"present"` `"gps"` `"orientation"` `"make"` `"model"` `"datetime"` `"latitude"` `"longitude"` `"altitude"` 等）、
+  `Machine.ImgRotate(h, deg)` `ImgFlipH(h)` `ImgFlipV(h)` `ImgCrop(h, x, y, w, hh)` `ImgResize(h, w, hh)` `ImgOrient(h, n)`（新しい取っ手を返す）
+- 見本: `samples/basic/gfx.bas`（実機で `gfx: all ok`）、`samples/basic/gfxdemo.bas`、`samples/basic/ttfdemo.bas`（詳細は `docs/fonts_gfx_image_guide.md`）
 
 ## 6. ファイル
 

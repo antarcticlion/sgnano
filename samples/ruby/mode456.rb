@@ -57,7 +57,7 @@ lr.pattern(1, Array.new(64, 1))
 lr.map(0, 1, 1, 1)
 check "mode 5: map", lr.map_get(0, 1, 1)[0] == 1
 lr.obj(3, 50, 60, 1, 8, 8, 0, 0, false, false)
-check "mode 5: obj", lr.obj_get(3) == [50, 60, 1, true]
+check "mode 5: obj", lr.obj_get(3)[0, 4] == [50, 60, 1, true]   # 2026-12-03 から 6 要素（rot, scale つき）
 
 # ---- mode 6: lowres only ----
 M.mode = 6

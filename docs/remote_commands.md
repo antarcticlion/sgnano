@@ -3,9 +3,9 @@
 この文書は、PC やほかのプログラム（人・AI エージェント・試験の道具）が、sgnano の実機を **UART の遠隔コマンド** で
 操作するための参照です。ファームウェアの `src/input/sgremote.c`（受け取り）と `src/filer/sgremote_work.c`（実行）が元です。
 
-- 対象: α2（`alpha2-2026.11` 以降。いまの版は `alpha2-2026.11.2`、ABI 5.20）のファームウェア
-- 更新日: 2026-11-28（初版 2026-11-21）
-- 道具の見本: `scripts/zm.py`（ZMODEM の転送）、`scripts/console.sh`（ログとキー）
+- 対象: α2（`alpha2-2026.11` 以降、ABI 5.19）のファームウェア。【追記 2026-12-04】α3（ABI 5.35）でも使える。α3 で足したコマンド（`CORESTAT` など）も載せている
+- 更新日: 2026-12-04（初版 2026-11-21）
+- 道具の見本: `scripts/zm.py`（ZMODEM の転送）、`scripts/test_device.py`（実機の試し）、`scripts/test_launch.py`（起動の試し）
 
 ---
 
@@ -69,6 +69,7 @@
 | 11 | パスがおかしい（`EINVAL`） |
 | 12 | PSRAM が足りない（`ENOMEM`） |
 | 13 | ドライブが無い・媒体が無い（`ENODEV`、`no such drive`） |
+| 16 | プログラムが走っている（`busy: a program is running`。`PYTHON`・`PYRUN` など、走らせるコマンドが断るとき）【追記 2026-12-04】 |
 
 **理由の文（4 つ目の欄）を正として読んでください。** 番号はいくつかの場面で使い回しています（上の表の「もこの番号」）。
 
@@ -103,7 +104,7 @@
 | コマンド | 区分 | 返事 | 説明 |
 |---|---|---|---|
 | `PING` | 基本 | `@SG\tPONG\tSGNANO` | 受け付けられるかの確かめ |
-| `BOARD` | 基本 | `@SG\tBOARD\t<名前>` | 基板の種類（P / C） |
+| `BOARD` | 基本 | `@SG\tBOARD\t<名前>` | 基板の種類（F / C。【訂正 2026-12-04】以前は P / C と書いていた。P ボードは解体） |
 | `CWD` | 基本 | `@SG\tCWD\t<パス>` | ファイラーのいまのフォルダ |
 | `DRIVES` | 基本 | 下を参照 | ドライブの一覧 |
 | `FSTATE` | 試し | `@SG\tFSTATE\t<状態>` | ファイラーの画面の状態（試し用の要約） |
@@ -112,14 +113,17 @@
 | `COUNTS` | 診断 | 下を参照 | 表示経路のカウンタ（`underrun`・`fifo_stall`・`recover`・`late_lines`・`min_ready`、2026-11-24） |
 | `MEM` | 診断 | `@SG\tOK\tMEM` | SRAM・PSRAM のアリーナの一覧を **ログ** へ |
 | `MUSICINFO` | 診断 | `@SG\tOK\tMUSICINFO` | 音楽の様子をログへ |
-| `DYN` | 診断 | `@SG\tDYN\t...` の後に `@SG\tOK\tDYN\t<件数>` | 常駐コードの動的ロードの区画（2026-11-28）: 名前・`sram`/`flash`・SRAM の番地・コードの大きさ・区画の中を指す番地の置き場の数・跳び台の数・載せた / 下ろした / SRAM が足りず載せなかった回数。`DYN HOLD` で全部下ろして載せない（フラッシュのままの道の試し）、`DYN FREE` で戻す |
+| `DYN` | 診断 | `@SG\tDYN\t...` の後に `@SG\tOK\tDYN\t<件数>` | 常駐コードの区画（2026-11-28）: 名前・`sram`/`flash`・SRAM の番地・コードの大きさ・区画の中を指す番地の置き場の数・跳び台の数・載せた / 下ろした / SRAM が足りず載せなかった回数。`DYN HOLD` で全部下ろして載せない（フラッシュのままの道の試し）、`DYN FREE` で戻す |
 | `MODS` | 診断 | `@SG\tMOD\t...` の後に `@SG\tOK\tMODS\t<件数>` | 音のドライバーの動的モジュールの目録（名前・種別・状態 `idle`/`sram`/`flash`・参照数・SRAM 番地・イメージ長・BSS 長、2026-11-27） |
-| `USBINFO` | 診断 | `@SG\tOK\tUSBINFO` | USB の状態と数をログへ（`U` キー相当） |
+| `USBINFO [ALL]` | 診断 | `@SG\tOK\tUSBINFO` | USB の状態と数をログへ（`U` キー相当）。`ALL` で機器の木と HID の様子も |
 | `MSCINFO` | 診断 | `@SG\tOK\tMSCINFO` | USB ストレージの台と番地をログへ（同じ機器の別の区画かの見分け） |
 | `USBDEV` | 診断 | `@SG\tOK\tUSBDEV` | 引き受け手のいない機器の構成をログへ |
-| `USBHW` | 診断 | `@SG\tOK\tUSBHW` | 割り込みエンドポイントのハードの状態をログへ |
-| `MIDISTAT` | 診断 | `@SG\tOK\tMIDISTAT\t<数>` | USB MIDI の受け口の数 |
+| `USBHW` | 診断 | `@SG\tOK\tUSBHW` | SIE の状態と、HCD の端点プールの一覧をログへ |
+| `MIDISTAT` | 診断 | `@SG\tOK\tMIDISTAT\tmounted=.. addr=.. in=.. out=.. rx_cb=.. rx_bytes=.. rearm=.. rx_err=.. busy=.. zero=.. msg=.. last=..` | USB MIDI の受け口の様子（受けの完了・バイト・0 の小包・メッセージの数と最後の 4 つ） |
 | `PADSTAT [i]` | 診断 | `@SG\tOK\tPADSTAT ...` | パッドの親ハブのポートの状態 |
+| `HUBSTAT <hub> <port>` | 診断 | `@SG\tOK\tHUBSTAT <hub> <port> started`（状態はログ） | ハブのポートの状態（接続・enable・電源・速度）を番号で直接読む（2026-11-29） |
+| `HUBRESET <hub> <port>` | 診断 | `@SG\tOK\tHUBRESET <hub> <port> started` | そのポートだけをリセットして列挙をやり直す（2026-11-29） |
+| `HUBPOWER <hub> <port>` | 診断 | `@SG\tOK\tHUBPOWER <hub> <port> started` | そのポートの電源を落として入れ直し、リセットして列挙をやり直す（2026-11-30） |
 | `MOUSEDUMP` | 診断 | `@SG\tOK\tMOUSEDUMP` | マウスの生のレポートをログへ |
 | `KBDTRACE` | 診断 | `@SG\tOK\tKBDTRACE` | キーボードのレポートの記録をログへ |
 
@@ -140,12 +144,16 @@
 **`CORESTAT` の返事**（直近 1 秒の Core 0 統計、2026-11-24 追加）:
 
 ```
-@SG	CORESTAT	idle_pct=88.5	busy_pct=11.3	sub_pct=0.0	idle_us=885000	busy_us=113000	sub_us=0	pair_max=22	pairs0=14400	pairs1=0	min_ready=28	mode=TEXT+FB
+@SG	CORESTAT	idle_pct=88.5	busy_pct=11.3	sub_pct=0.0	idle_us=885000	busy_us=113000	sub_us=0	pair_max=22	pairs0=14400	pairs1=0	min_ready=28	mode=TEXT+FB	draw_max=21/0	wait_pct=0.0	wait_us=0
 ```
 
 - `idle_pct` / `busy_pct` / `sub_pct`: Core 0 の WFE 待機・描画処理・Core 0 サブタスク（`c0task`）の稼働割合（%）
 - `idle_us` / `busy_us` / `sub_us`: 直近 1 秒の各累積時間（µs）
 - `pair_max` / `pairs0` / `pairs1` / `min_ready` / `mode`: Core 0 最長ペア描画時間（µs）、Core 0・Core 1 の描画ペア数、最小先読みライン余裕度、画面モード名
+- `draw_max`（2026-12-04 追加、末尾）: Core 0 / Core 1 の 1 ペアの**描く時間**の最大（µs）。`pair_max` から FB の取得の待ちを引いたもの。
+  FB のあるモード（2・3・4）では、フレームの最初のペアが帰線の間に取得を約 8 ライン待つので、`pair_max` は待ちに埋もれる（ファイラーで約 287µs）。描画の重さはこちらで見る
+- `wait_pct` / `wait_us`（2026-12-04 追加、末尾）: 直近 1 秒に Core 0 がペアの中で FB の取得を待った割合・時間。
+  **`busy_pct` / `busy_us` は描く時間だけ**（2026-12-04 から。以前は待ちを含み、ファイラーで busy 91% と出ていた）
 
 **`COUNTS` の返事**（表示経路カウンタの累計と最小先読みライン、2026-11-24 追加）:
 
@@ -163,7 +171,7 @@
 | `DEL <パス>` | 基本 | `@SG\tOK\tDEL\t<パス>` | ファイルか **空の** フォルダを消す |
 | `REN <元><TAB><新しい名前>` | 基本 | `@SG\tOK\tREN\t<パス>` | 名前を変える（名前だけなら同じフォルダの中） |
 | `COPY <元><TAB><先>` | 基本 | `@SG\tOK\tCOPY\t<先>` | ファイル 1 つを写す（先はファイルのパス）。**終わるまで返事が来ない**（490MB で 40〜60 分） |
-| `SPLIT <パス>[<TAB><大きさ>]` | 基本 | `@SG\tOK\t...` | 7-Zip の無圧縮の分割の形（`.001`・`.002` …）に分ける。大きさを省くと 4MB |
+| `SPLIT <パス>[<TAB><大きさ>]` | 基本 | `@SG\tOK\tSPLIT\t<パス>\t<部品の数>` | 7-Zip の無圧縮の分割の形（`.001`・`.002` …）に分ける。大きさを省くと 4MB |
 | `JOIN <パス>.001` | 基本 | `@SG\tOK\tJOIN\t<パス>\t<部品の数>` | `.001` から順につなぐ（999 個まで）。FAT では写さずにクラスタの鎖をつなぎ、**部品は消える** |
 | `ZPUT <フォルダ>` | 基本 | ZMODEM を始める | PC → 実機（下の 3.6） |
 | `ZGET <パス>` | 基本 | ZMODEM を始める | 実機 → PC（下の 3.6） |
@@ -236,16 +244,14 @@
 |---|---|
 | `USBRESTART` | USB のホストを作り直す（キーボードが戻らないとき）。一度答えなくなった機器は電源を入れ直すまで引き受けない |
 | `USBRESET <ドライブ>` / `USBSYNC <ドライブ>` / `USBREAD ...` | USB ストレージの BOT の立て直し・書き込みの確定・セクタの直読み（先頭 16 バイト・CRC32・時間を返す） |
-| `USBBG 0\|1` | USB ストレージのデータ段の裏読み（epx）を切り替える |
-| `USBKICK` | HID の張り直し（ハブ越しで止まったキーボードの試し） |
 | `KBDPOLL ON\|OFF` | ハブ越しのロースピードのキーボードを GET_REPORT で読むか |
-| `PADPORT [i]` / `PADIDLE [i] <n>` / `PADPROTO [i]` / `PADREARM [i]` / `PADGET [i]` | パッドの親ハブのポートのリセット・SET_IDLE・SET_PROTOCOL・張り直し・GET_REPORT |
+| `PADPORT [i]` / `PADIDLE [i] <n>` / `PADPROTO [i]` / `PADGET [i]` | パッドの親ハブのポートのリセット・SET_IDLE・SET_PROTOCOL・GET_REPORT |
 | `PADRUMBLE [i] <弱 0/1> <強 0..255>` | DS3 の振動 |
-| `USBHUBREARMTEST` | ハブの見張りの張り直しを試す |
+| `USBHUBREARMTEST <ハブの番地>` | ハブの見張りの張り直しを試す（ハブでない番地は `ERR 2`） |
 | `COPYGAP <ms>` | 書き込みの確定から次のファイルまでの間（切り分け用） |
 | `GPIOTEST <ピン>[ 0\|1]` | 画面をモード 0 にしてピンを SIO で駆動し、パッドの入力と状態を返す（**ファームの使うピンに当てない**） |
 | `AUDCAP ...` | 音の出力のピンの取り込み |
-| `COMPACT [バイト]` | SRAM のコンパクション |
+| `COMPACT [バイト]` | SRAM のコンパクション（既定 96KB。画面をモード 0 にする）。返事は `@SG\tCOMPACT\t<1/0>\t<最大の空き>\t<空きの合計>` |
 
 ### 3.8 危険（わざと壊す・止める）
 
@@ -262,7 +268,7 @@
 ## 4. キーを送る（コマンドではない普通の入力）
 
 `0x1E` で始まらないバイトは、キー入力としてファイラーや走っているプログラムに届きます。特殊キーは ANSI のエスケープ列です
-（`scripts/console.sh` の `{名前}` と同じ）。
+（`scripts/console.sh` の `{名前}`、`scripts/test_device.py` の `key_bytes()` と同じ）。
 
 | キー | 送るバイト |
 |---|---|
@@ -326,7 +332,7 @@ print(remote('LIST S:/', until=('ERR',), timeout=5))   # read LIST until its END
 
 ### 5.3 画面を確かめる
 
-遠隔コマンドには画面を読む口がありません。開発の試験の道具は、デバッグプローブの SWD で **テキスト面を止めずに** 読んでいます
+遠隔コマンドには画面を読む口がありません。試験の道具（`scripts/test_device.py`）は、デバッグプローブの SWD で **テキスト面を止めずに** 読んでいます
 （`tm` の指す文字の並び、80 桁 x 30 行）。プローブが無いときは、`SHOT` で画面を PNG にするか、返事とログで確かめてください。
 
 ---
