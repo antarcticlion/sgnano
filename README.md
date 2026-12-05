@@ -12,6 +12,48 @@
 
 *起動バナー。星は [`sgnano_remote`](https://github.com/antarcticlion/sgnano_remote) のアイコンです。*
 
+## ダウンロードと書き込み
+
+**最新は α3 のリリース候補 [alpha3-2026.12-rc1](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12-rc1)（pre-release）です。**
+α2 の最後の版は [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
+
+| 何を入れるか | ファイル |
+|---|---|
+| **α3 RC1 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-full.uf2) |
+| **α3 RC1 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-firmware.uf2) |
+| **α3 RC1 の S: とフォント**（後半 8MB。**S: は初期化されます**） | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-system-font.uf2) |
+| **IME の辞書**（α1 と同じ） | [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
+| 文書・SDK・見本（zip） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-sdk.zip)・[見本](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-samples.zip) |
+| α2 の最後の版 | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) |
+
+1. BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **全体 UF2** をコピーします。**S: は初期化されます。**
+   設定やファイルは先にファイラーで USB メモリへ控えてください。
+2. ファームだけを更新するときは **ファーム UF2** をコピーします（S: とフォントは残ります）。ただし α3 の新しいプログラム（PDF ビュアー・Fumit など）と見本は、
+   全体 UF2 か後半 UF2 で S: を新しくしないと入りません。
+3. 日本語の漢字変換には **IME の辞書**が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
+4. Fumit のレイアウト・PDF と TrueType の見本には **IPA のフォント**が要ります（配布物には入っていません）。USB メモリに置き、
+   ファイラーのコンテキストメニュー「フォントをインストール」で入れてください。
+5. フォント ROM は α1・α2 と同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
+
+SHA-256 は各 Release の `SHA256SUMS` にあります。
+
+### 外部から取ってくるファイル
+
+配布物には入れていない（ライセンスや大きさのため）ファイルです。使う機能に合わせて、各自で入手して USB メモリに置いてください。
+
+| ファイル | 使うもの | 入手先 |
+|---|---|---|
+| **IPA フォント**（`ipag.ttf`・`ipam.ttf`） | Fumit のコード部分、TrueType の見本（`Fonts.cfg` の `ipa_gothic` / `ipa_mincho`） | [IPA フォントのダウンロード](https://moji.or.jp/ipafont/ipafontdownload/)（文字情報技術促進協議会） |
+| **IPAmj明朝**（`ipamjm.ttf`） | Fumit の本文・PDF 書き出し（`ipa_mj`） | [IPAmj明朝フォント](https://moji.or.jp/mojikiban/font/)（文字情報技術促進協議会） |
+| **追加文字行政事務標準明朝**（`acgjm.ttf`、任意） | Fumit の文字一覧で GJ の字を描く予備フォント（`fallback=`） | [デジタル庁「地方公共団体情報システムにおける文字の標準化」](https://www.digital.go.jp/policies/local_governments/character-specification) |
+| **Noto Sans JP など**（任意） | TrueType / OpenType の見本を別のフォントで試すとき | [Google Fonts](https://fonts.google.com/noto/specimen/Noto+Sans+JP) |
+| **MuseScore_General.sf2** | MIDI → VGM の変換 `smf2vgm`（各ドライブの `SoundFonts/`） | [MuseScore のサウンドフォント](https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/)（MIT） |
+| **HVSC の `Songlengths.md5`**（任意） | SID プレイヤーの曲の長さ | [High Voltage SID Collection](https://www.hvsc.c64.org/) |
+| **Freedoom の WAD** | Doom（別リポジトリ [`sgnano_doomgeneric`](https://github.com/antarcticlion/sgnano_doomgeneric)） | [Freedoom](https://freedoom.github.io/) |
+
+フォントはファイラーのコンテキストメニュー「フォントをインストール」で入れます（詳しくは [`docs/fonts_gfx_image_guide.md`](docs/fonts_gfx_image_guide.md)）。
+
+
 ## このリポジトリにあるもの
 
 | フォルダ | 中身 |
@@ -191,30 +233,6 @@ RP2350B の 1 チップ（Cortex-M33 x 2、SRAM 520KB）に、PSRAM 8MB とフ�
 - [第 1 号　ワンチップに「パソコン」を取り戻せ](docs/magazine/01_alpha_review.md)（2026-11-14、[誌面の PDF](docs/magazine/01_alpha_review.pdf)）
 - [第 2 号　α版、出荷前夜](docs/magazine/02_alpha1_preview.md)（2026-11-17、[誌面の PDF](docs/magazine/02_alpha1_preview.pdf)）
 - [第 3 号　α2、使ってみた](docs/magazine/03_alpha2_review.md)（2026-11-21、[誌面の PDF](docs/magazine/03_alpha2_review.pdf)）
-
-## ダウンロードと書き込み
-
-**最新は α3 のリリース候補 [alpha3-2026.12-rc1](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12-rc1)（pre-release）です。**
-α2 の最後の版は [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
-
-| 何を入れるか | ファイル |
-|---|---|
-| **α3 RC1 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-full.uf2) |
-| **α3 RC1 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-firmware.uf2) |
-| **α3 RC1 の S: とフォント**（後半 8MB。**S: は初期化されます**） | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-system-font.uf2) |
-| **IME の辞書**（α1 と同じ） | [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
-| α2 の最後の版 | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) |
-
-1. BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **全体 UF2** をコピーします。**S: は初期化されます。**
-   設定やファイルは先にファイラーで USB メモリへ控えてください。
-2. ファームだけを更新するときは **ファーム UF2** をコピーします（S: とフォントは残ります）。ただし α3 の新しいプログラム（PDF ビュアー・Fumit など）と見本は、
-   全体 UF2 か後半 UF2 で S: を新しくしないと入りません。
-3. 日本語の漢字変換には **IME の辞書**が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
-4. Fumit のレイアウト・PDF と TrueType の見本には **IPA のフォント**が要ります（配布物には入っていません）。USB メモリに置き、
-   ファイラーのコンテキストメニュー「フォントをインストール」で入れてください。
-5. フォント ROM は α1・α2 と同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
-
-SHA-256 は各 Release の `SHA256SUMS` にあります。
 
 ## CPU の計測（cpubench、alpha2-2026.11.2）
 
