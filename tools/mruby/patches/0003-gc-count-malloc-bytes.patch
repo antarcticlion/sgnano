@@ -1,0 +1,33 @@
+diff --git a/src/gc.c b/src/gc.c
+--- a/src/gc.c
++++ b/src/gc.c
+@@ -208,11 +208,29 @@ mrb_static_assert(MRB_GC_RED <= GC_COLOR_MASK);
+ 
+ mrb_noreturn void mrb_raise_nomemory(mrb_state *mrb);
+ 
++/* sgnano: mruby's GC is driven by the number of objects, so a script that makes many large Strings or
++   Arrays (File#read, unpack, FrameBuffer#get_block ...) ran the heap dry with few objects alive and
++   failed with "Out of memory". Also count the bytes asked from the allocator, and run a full GC
++   every SGNANO_GC_MALLOC_LIMIT bytes (at the same place where mruby itself runs one when an
++   allocation fails). */
++#ifndef SGNANO_GC_MALLOC_LIMIT
++#define SGNANO_GC_MALLOC_LIMIT (256 * 1024)
++#endif
++static size_t sgnano_malloc_since;
++
+ MRB_API void*
+ mrb_realloc_simple(mrb_state *mrb, void *p,  size_t len)
+ {
+   void *p2;
+ 
++  if (len > 0 && mrb->gc.heaps && mrb->gc.state != MRB_GC_STATE_SWEEP) {
++    sgnano_malloc_since += len;
++    if (sgnano_malloc_since >= SGNANO_GC_MALLOC_LIMIT) {
++      sgnano_malloc_since = 0;
++      mrb_full_gc(mrb);
++    }
++  }
++
+ #if defined(MRB_GC_STRESS) && defined(MRB_DEBUG)
+   if (mrb->gc.state != MRB_GC_STATE_SWEEP) {
+     mrb_full_gc(mrb);

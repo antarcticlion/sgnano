@@ -1,0 +1,85 @@
+; sgnano PT8211 ステレオ16bit DAC 出力（標準I2S形式、1チップ = 1 SM）
+;
+; ピン（チップ k: DIN=GP(18+3k), BCK=GP(19+3k), WS=GP(20+3k)）:
+;   out pins  = DIN（1ピン）
+;   side-set  = 2ピン（ベースは BCK）。bit0 = BCK, bit1 = WS
+;
+; 1サンプル(フレーム) = 32 BCK = 64 PIO サイクル。PIO クロック = 64 x サンプルレート。
+;   左チャネル: WS=0、右チャネル: WS=1（要実機確認。モノラルの試験音では影響しない）
+;   FIFO の1ワード(32bit) = 上位16bit が左、下位16bit が右。左シフト（MSB先頭）、autopull 閾値32。
+;   1BCK = 2サイクル: 前半(BCK=0)で DIN を更新し、後半(BCK=1)で DAC に取り込ませる。
+;   WS の切り替えは、各チャネルの最終ビット(LSB)と同時に行う。つまり新チャネルの先頭ビット(MSB)は
+;   WS切替の1BCK後に出る（標準I2S = Philips形式の1BCK遅延）。2026-09-22: 遅延なし版(LSB詰め)で
+;   実機の音が正しくならなかったため、こちらを既定にした（実機での解決は未確認。下の pt8211_lsj は
+;   比較用に残す。audio_set_format() / audiotest の i キーで切替可能）。
+;
+;   x には初期化時に 14 を設定する（ライン中の残りビット数-2）。
+;   1チャネル = 15組(out+jmp) + 最後の1組(out+set) = 16BCK = 32サイクル。
+
+.program pt8211
+; 標準 I2S 形式（Philips形式、1BCK遅延）。WS が切り替わってから 1BCK 後に新チャンネルの MSB が始まる。
+.side_set 2
+
+.wrap_target
+lp_l:
+    out pins, 1         side 0b00       ; 左: BCK=0, WS=0
+    jmp x--, lp_l       side 0b01       ;     BCK=1
+    out pins, 1         side 0b10       ; 左の最終ビット(LSB)。ここで WS を1へ切替（I2Sの1BCK先行）
+    set x, 14           side 0b11       ; x を再設定（BCK=1 のまま）
+lp_r:
+    out pins, 1         side 0b10       ; 右: BCK=0, WS=1（WS切替から1BCK後 = 右のMSB）
+    jmp x--, lp_r       side 0b11       ;     BCK=1
+    out pins, 1         side 0b00       ; 右の最終ビット(LSB)。ここで WS を0へ切替
+    set x, 14           side 0b01
+.wrap
+
+.program pt8211_lsj
+; 参考/切り分け用: LSB詰め形式（遅延なし）。WS が切り替わった瞬間に新チャンネルの MSB が始まる。
+; PT8211 の実機で音が正しくならない場合の比較用に残している（audio_set_format() で切替）。
+.side_set 2
+
+.wrap_target
+lp_l:
+    out pins, 1         side 0b00       ; 左: BCK=0, WS=0
+    jmp x--, lp_l       side 0b01       ;     BCK=1
+    out pins, 1         side 0b00       ; 左の最終ビット(LSB)
+    set x, 14           side 0b01       ; x を再設定（BCK=1 の半周期に含める）
+lp_r:
+    out pins, 1         side 0b10       ; 右: BCK=0, WS=1
+    jmp x--, lp_r       side 0b11       ;     BCK=1
+    out pins, 1         side 0b10       ; 右の最終ビット(LSB)
+    set x, 14           side 0b11
+.wrap
+
+; ---- 自己診断用: 出力ピンを PIO で連続サンプリングする（1サイクル = 1サンプル、8ピン分）----
+; bit0=DIN, bit1=BCK, bit2=WS（ボイスの先頭ピンから並ぶ）、bit3 以降は次のボイスのピン。
+.program pin_capture
+.wrap_target
+    in pins, 8
+.wrap
+
+% c-sdk {
+static inline pio_sm_config pt8211_config_common(pio_sm_config c, uint din_pin, uint bck_pin) {
+    sm_config_set_out_pins(&c, din_pin, 1);
+    sm_config_set_sideset_pins(&c, bck_pin);
+    sm_config_set_out_shift(&c, false, true, 32);   // 左シフト(MSB先頭)、autopull、閾値32
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    return c;
+}
+
+static inline pio_sm_config pt8211_program_get_config_ex(uint offset, uint din_pin, uint bck_pin) {
+    return pt8211_config_common(pt8211_program_get_default_config(offset), din_pin, bck_pin);
+}
+
+static inline pio_sm_config pt8211_lsj_program_get_config_ex(uint offset, uint din_pin, uint bck_pin) {
+    return pt8211_config_common(pt8211_lsj_program_get_default_config(offset), din_pin, bck_pin);
+}
+
+static inline pio_sm_config pin_capture_program_get_config_ex(uint offset, uint base_pin) {
+    pio_sm_config c = pin_capture_program_get_default_config(offset);
+    sm_config_set_in_pins(&c, base_pin);
+    sm_config_set_in_shift(&c, true, true, 32);     // 右シフト、autopush、閾値32（4サンプル/ワード。先頭サンプルが bit7:0）
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    return c;
+}
+%}

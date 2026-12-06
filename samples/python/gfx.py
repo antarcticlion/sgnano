@@ -1,4 +1,4 @@
-# Primitive drawing (2026-11-13, ABI 5.3): the Machine drawing methods checked with pget.
+# Primitive drawing (2026-11-13, SPEC_gfx.md): the Machine drawing methods checked with pget.
 # FrameBuffer (mode 2 = RGB555, mode 3 = CLUT8), Bitmap (mode 7) and Machine.Image.
 # The same checks are in samples/ruby/gfx.rb and samples/basic/gfx.bas.
 import math

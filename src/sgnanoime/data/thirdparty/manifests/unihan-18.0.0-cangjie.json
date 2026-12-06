@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "date": "2026-11-03",
+  "source": {
+    "name": "Unihan",
+    "version": "2026-07-31 (Unicode 18.0.0)",
+    "url": "https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip",
+    "sha256": "4c93ea9c1f636451729a840978f1667a53886af37ba854fdcce109721c63d43e"
+  },
+  "license": {
+    "name": "Unicode License V3",
+    "file": "license/UNICODE-LICENSE.txt"
+  },
+  "tool": {
+    "name": "tools/gen_cangjie.py",
+    "version": "R01.033"
+  },
+  "transformations": [
+    {
+      "step": "extract",
+      "file": "Unihan_DictionaryLikeData.txt",
+      "field": "kCangjie"
+    },
+    {
+      "step": "filter",
+      "rule": "U+4E00..U+9FFF",
+      "kept": 20943
+    },
+    {
+      "step": "sort",
+      "rule": "code, common-word priority, codepoint"
+    }
+  ],
+  "output": {
+    "path": "src/cangjie.inc",
+    "entries": 20943
+  }
+}

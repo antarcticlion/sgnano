@@ -1221,7 +1221,7 @@ _hw_endpoint_init(ep, dev_addr, 0x00, ep->wMaxPacketSize, 0, 0);
 ## 2026-10-23: USB をタスクにしてから見つけたこと（tuh_task が抜けない・ハブに機器用の番地・LAN・SD カード・ペンタブレット）
 
 ### USB のタスクと usb_lock
-- TinyUSB とその上の層を、core1 の M33BEATOS の USB のタスク（優先度 7）で回すようにした（`usbhost.c` の `usb_task`、仕様メモ（内部））。USB の割り込みと 1ms ごとに起きる。
+- TinyUSB とその上の層を、core1 の M33BEATOS の USB のタスク（優先度 7）で回すようにした（`usbhost.c` の `usb_task`、`SPEC_m33beatos.md`）。USB の割り込みと 1ms ごとに起きる。
   アプリ・LAN・Ruby とは `usb_lock` で交互に動く。スタックは 4KB -> 2KB（実測の最高 792 B。4KB だと LAN をつないだとき PNG の解読の 64KB がアリーナから取れなかった）
 - TinyUSB の待ち（`tusb_time_delay_ms_api`、列挙の 450ms など）は、USB のタスクの中なら眠る（`usb_lock` は持ったまま。その間アプリは待つ）
 
@@ -1255,7 +1255,7 @@ _hw_endpoint_init(ep, dev_addr, 0x00, ep->wMaxPacketSize, 0, 0);
   初期化（PHY の電源・時計・MAC・受信のまとめ方 1KB・フロー制御・チェックサムの肩代わりは切る・受信の始動・媒体のモード・自動ネゴシエーション）。リンクは割り込みの
   知らせ（最初の 32 ビットの bit16）、上がったら PHY の状態（0x11）を読んで媒体のモードを合わせる。受信は 1 回の転送にまとめて入るので末尾の頭で切り分け、送信は 8 バイトの頭。
   実機: 1000M 全二重、DHCP・NTP、ping 20/20、TCP の echo 一致、片道 21 KB/s（RTL8153 も 21 KB/s）
-- LAN の処理は LAN のタスク（優先度 5、アプリ時間の中だけ）で（仕様メモ（内部））。制御転送の受け場と転送の中身は SRAM の静的な変数（以前は送信の 1 本目と兼ねていた）。
+- LAN の処理は LAN のタスク（優先度 5、アプリ時間の中だけ）で（`SPEC_m33beatos.md`）。制御転送の受け場と転送の中身は SRAM の静的な変数（以前は送信の 1 本目と兼ねていた）。
   手順の途中の失敗は 3 回まで初めからやり直す（LAN の線をつないだまま起動すると構成記述子が「成功・0 バイト」で返ることがあった）
 - ドックの RTL8153 は、PC に USB 3 でつないだあと、ドックの電源を入れ直すまで USB 2.0 の側に出てこなかった（ドックの中のハブ `1A40` のどのポートにもつながりの印が立たない）
 - 別のドック（`2109:2817` + Billboard の `2109:8888`）の LAN は USB 3 の側だけにつながっていて、RP2350（フルスピード）からは見えない。Billboard しか載らないので、
@@ -1729,3 +1729,930 @@ Elecom ハブに USB メモリ・LAN・キーボード・セカンドハブ（`0
 - **教訓**: 毎フレーム回る処理（ファイラーの `scan_drives` など）に足すものは、キャッシュを通らない PSRAM を何度も引かないこと。足したらアプリ時間の残りを測る（`KBDTRACE` の draw-mods の 2 つ目の値が残り / 10us）。
 - **【追記 2026-11-17】GET_REPORT で読む作りは既定で切った**（`SGNANO_KBD_CTRL_POLL 0`）。exFAT の A:（320GB）から 96kHz/24bit の WAV（1 秒に約 576KB）を鳴らすと、8ms ごとの読み取りで負荷が上がって途切れた（ユーザーの実機では負荷 500%）。0.5 秒に 1 回の「割り込み転送が止まったときだけ速く読む」見張りにしても、12〜15 秒で途切れが 7〜10 回増え、切ると増えなかった（同じ曲・同じ時間で並べて測った）。ハブ越しのロースピードの制御転送は USB の口を 1 回ごとに長く占め、USB メモリの裏読みが中断される。FAT32 の B: で目立たないのは、FAT32 が大きな塊を一度に読み、割り込まれる回数が少ないためと見ている。この 109 キーボードは割り込み転送で届いていたので困らない。止まるキーボードに出会ったら、遠隔コマンド `KBDPOLL ON`（見張りの形で入る）で試す。マウスの GET_REPORT（`SGNANO_MOUSE_CTRL_POLL`、8ms ごと）も同じ取り合いを起こしうる（ハブ越しのロースピードのマウスをつないで大きい WAV を鳴らすときは注意）
 
+## 2026-11-18 USB MIDI の app driver 登録が UFI / ECM を押し出していた（USB-LAN が載らない）
+
+- **症状**: USB-LAN（ASIX `0B95:1790`）が `USBINFO ALL` の機器一覧には `addr=4` で出るのに、F8 の EP 一覧に LAN の行が無く、EP が 3〜5 本空いたまま。ハブを挿し直しても、本体に直結しても同じ。`NET` は「lwIP: not started」。
+- **原因**: `src/midi/midi_usb_host.c` と `src/input/usbufi.c` が同じ `usbh_app_driver_get_cb()` を定義していた。TinyUSB の宣言が `TU_ATTR_WEAK` なのでリンカはエラーにせず、リンク順で MIDI 側の 1 本だけを採用。`app_drivers[]` が MIDI だけになり、**UFI（USB フロッピー）と ECM（USB-LAN）が TinyUSB に登録されていなかった**。EP の不足ではない。
+- **直し**: 登録は `usbufi.c` の 1 か所にまとめ、MIDI のコールバック（`midih_init/open/set_config/xfer_cb/close/deinit`）を `midi_usb_host.h` で公開して `app_drivers[]` に並べる。TinyUSB に渡る app driver は UFI / ECM / MIDI の 3 本になる。
+- **見分け方**: `usbh_app_driver_get_cb` の実体が `count=1` を返していたら、この取り違え。ビルド後に `arm-none-eabi-objdump -d build/sgnano.elf` で `movs r2,#3`（3 本）を確かめる。
+- **確認**: 修正後、直結の ASIX が `[ecm] ... claimed` になり、EP を 3 本使い、`NET` が lwIP を開始する。MIDI 機器も同じ配列から登録される。実機（2026-11-18、2 段目のハブ `05E3:0606` の port 3）でも `0B95:1790 claimed`・`link up (1000M)`・`192.168.1.30/24`・NTP 同期まで確認。
+
+## 2026-11-18 ハブが戻っているのに親ポートをリセットしていた（積み残し 51 / α2 #6）
+
+- **症状**: 2 段構成の 2 つ目のハブ（`05E3:0606`）から LAN を抜くと、ハブ自身と MIDI もいっしょに外れる。ハブは数秒で戻り、LAN と MIDI も列挙し直すのに、その**接続の 10 秒後**に `resetting hub 12 port 3 (try 1/3)` が始まり、3 回失敗して `restarting the USB host stack`。**戻ってきたハブを自分で落として**、全機器が列挙し直しになった。
+- **原因**: `usbwatch.c` の `mounted_device_on_port()` が `1..CFG_TUH_DEVICE_MAX`（11）だけを見ていた。ハブのアドレスは `CFG_TUH_DEVICE_MAX+1..+CFG_TUH_HUB`（12〜15）なので、2 段目のハブが戻っていても「そのポートは空」と判定していた。さらに、戻った機器が HID でないときの判定がハブを「HID の無い機器」として扱い、ポートリセットを取りやめなかった。
+- **直し**: 探索をハブのアドレスまで広げ、戻っているのがハブなら HID の有無に関係なくポートリセットを取りやめる。
+- **別のポートへ挿し直した場合**（2026-11-18）: 予約は古いポートのままなので、機器が別のポートに戻っても「戻っていない」と判定し、空の古いポートを 3 回リセットしてホスト全体を作り直していた。予約のきっかけになった機器の VID:PID を覚え、**別のハブ・ポートに載っていれば取りやめる**（`reset_vp` / `device_mounted_elsewhere()`）。
+- **あわせて**: ポートリセットを予約している間（`reset_pending`）は生存確認を止めていたが、**制御転送が詰まったまま**だとリセットの SET_FEATURE も出せず、永久に始まらない。詰まった転送だけを打ち切る（`usbfix_ctrl_busy && !msc_in_flight()` のとき `ctrl_abort()`）。5 回続けてリセットを始められなければ `could not start the reset ...` を出す。
+- **確認**: 修正後、同じ「LAN を抜いて 5 秒後に挿す」で `already has a device -- not resetting it` になり、ハブの下の機器が落ちないこと（実機で確認中）。
+
+
+
+## 2026-11-18〜19 LAN と USB-HDD の同時使用でウォッチドッグ再起動（原因判明・修正）
+
+- **症状**: USB-LAN（ASIX `0B95:1790`、2 段目のハブ）と USB-HDD をつないだ状態で、**約 40 秒ごとにウォッチドッグ再起動**。コピーをしていない待機中にも起きる。LAN を抜くと止まる。
+- **ウォッチドッグの長さではない**: 2 秒・5 秒・10 秒のいずれでも再起動する。5 秒ではコピーが約 34 秒まで進んでから、10 秒でも待機中に約 40 秒で再起動した。単純な「2 秒が短い」問題ではない。
+- **LAN を切った状態**: C: exFAT → D: NTFS の 8.4MB は成功（CRC32 `f0d93f56`、約 217 KB/s）。別の HDD の C: → H: 8.4MB も成功（同じ CRC）。
+- **試したこと**:
+  - アプリのタスクのスタックを 4KB → PSRAM 16KB: NTFS の `nw_insert` の STKOF は解消（`docs/notes/storage.md`）。LAN の再起動には効かず。
+  - 冷たい 7 関数（`usbpad_mount`・`usbmouse_mount`・`inquiry_done`・`w_dir_scanned`・`done_read_format_cap`・`done_read_toc`・`hcd_device_close`）をフラッシュへ移し、SRAM を約 11.7KB 空けた。`check_sram_funcs.py` は OK。
+  - 起動時に LAN の RX 4KB + TX 1.5KB x 4 を SRAM へ予約（`ecm_reserve()`）。予約が早すぎると `fs volume` 1,960B と `copy` 2,656B が取れず `no memory` になったため、冷たい関数の移動とセットにした。
+  - LAN のバッファを PSRAM（キャッシュの窓）へ回す案: キャッシュ付きでも再起動。キャッシュを通さない版はさらに悪化。
+  - `usb_lock()` の待ちループで `watchdog_update()`、`msc512` の完了で `watchdog_update()`: 再起動は止まらない。
+- **いまの診断**: `ecm.c` / `ftask.c` に足あと（`crumb`）を入れ、再起動後の `[boot] the stopped boot was at: loop stage ...` を読む。
+  - `loop stage 0x30` LAN タスクのロック待ち / `0x31` `ecm_app_time` の中 / `0x33`〜`0x3B` の各段
+  - `0x40` / `0x41` ファイラーのアプリ時間
+  - 最初の版は `usb stage` が USB タスクに 0 へ戻されるため、LAN の段階が読めなかった。`scratch0` に移して再測定した。**原因判明後に撤去済み**。
+- **結果（2026-11-19）**: 足あとは毎回 `loop stage 3`（アプリのアプリ時間）で、LAN の段階（0x30〜0x3B）は残らなかった。再起動の前後には `[wdt] slow loop: 455000〜550000 us`。LAN タスクが 1 か所で固まっているのではなく、**アプリのループ全体が 450〜550ms に遅くなり、ときどき 2 秒を超えていた**。
+- **原因**: **アプリのタスクのスタックを PSRAM のキャッシュ窓 16KB にしたこと**。PSRAM のヒープ・USB・表示と同じキャッシュを毎周回触るため。4KB の SRAM に戻すと LAN + HDD で **90 秒間再起動なし**、`NET 192.168.1.30/24` を確認。
+- **修正**: アプリのスタックは 4KB の SRAM のまま。NTFS のローカル配列を `nw_t` へ移し、`nw_insert` は 1,800 → 128B、書き込み経路の最大は `nt_write_step` の 152B（`docs/notes/storage.md`）。`fs_poll()` をファイラーのタスクに限る版は、遠隔の `LIST` / `STAT` が exFAT / NTFS で `Input/output error` になったため撤回し、アプリのタスクで回す。
+- **実機確認（2026-11-19）**: 4KB アプリスタック + `fs_poll()` をアプリのタスクで回すビルドで、LAN + HDD の 60 秒待機と、C:→D:・C:→H:・D:→C:・H:→D: の 8.4MB コピー（CRC32 `f0d93f56`）を通して再起動なし。速度は 200〜219 KB/s で、LAN なしのときとほぼ同じ（`docs/notes/storage.md`）。**診断の足あとを撤去した最終ビルドでも、60 秒待機と C:→D: の 256KB・8.4MB を再確認**（`e1ccfcea` / `f0d93f56`、再起動なし）。
+- **残り**: `fix/audioasm` / `fix/ymfm76` の実機確認。フォルダ単位のコピーと 8.4MB の連続 10 回は 2026-11-19 に確認済み（`docs/notes/storage.md`）。
+
+## 2026-11-19 相性の悪い USB メモリ（#22、東芝 0930:6544）
+
+- **機器**: TOSHIBA TransMemory `0930:6544`、14.8GB、FAT32、512B セクタ、Full Speed。東芝のこの 1 台だけを実機に持っている（`ABCD:1234` は過去の記録だけで実機なし）。
+- **読み出し**: 列挙、`LIST`、1/8/16/32/64 セクタの `USBREAD`、東芝 → C: のファイルコピーは安定。
+- **書き込み**: 8KB（1 クラスタ）は成功（約 19 秒）。`SYNCHRONIZE CACHE` はこの機器が返さず、`USBSYNC` / `could not flush the destination` の警告が出るが、読み戻しの CRC は一致する。
+- **2段目ハブ（`05E3:0606`）に LAN などと同じに挿したとき**: 32KB・256KB の書き込みが 60 秒で停止する。`[fatwr] ... FAILED -- I/O error`、`[fatrd] the drive did not answer in 60 s`、ドライブが固まる。`USBRESET` では戻らず、`USBRESTART`（USB ホスト作り直し）で復旧する。
+- **東芝だけを2段目ハブに挿したとき**: port 2・3・4 のいずれでも 256KB の書き込み・読み戻しが CRC32 `e1ccfcea` で一致（22〜26 秒、約 10KB/s）。
+- **ルート側の hub 12（HDD・キーボード同居）**: 256KB・512KB の書き込み・読み戻しが一致（26 秒 / 45 秒、CRC32 `e1ccfcea` / `b083a884`）。
+- **最終構成（2026-11-19）**: hub 12 にキーボードと HDD 2 台、hub 13 に LAN（port 1）・東芝（port 2）・USB-MIDI キーボード（`0944:010D`、port 4）。`MIDISTAT` は `mounted=1 in=1 out=1`、キー入力で `rx_cb` / `rx_bytes` が増加。この状態で東芝への 256KB 書き込み・読み戻しが CRC32 `e1ccfcea` で成功（25.5 秒 / 40 KB/s）。
+- **以前の停止**: LAN を port 3、MIDI を port 1 に置いていた配置で、HDD 2 台 + LAN + MIDI + 東芝のときに 32KB 以上の書き込みが 60 秒で止まった。**同じ配置に戻して再試行すると再現せず**、256KB の書き込み・読み戻しが CRC32 `e1ccfcea` で成功した（25.9 秒 / 40 KB/s）。
+- **結論**: ファームの処理ではなく、そのときの**一時的な USB の状態**（再列挙の途中など）だった可能性が高い。現在のフル構成は LAN=port 1/MIDI=port 4 でも LAN=port 3/MIDI=port 1 でも通る。再発したら `USBRESTART` で復旧し、ケーブル・接触・ハブを見る。専用の quirk は入れない。
+- **2026-11-19 ユーザー判断**: 一旦完了。再発したら新しい番号で追う（#22 は監視）。
+
+## 2026-11-19 SPLIT/JOIN の負荷で USB ホストが固まった件
+
+- フル構成（HDD 2 台 + LAN + MIDI + 東芝）で SPLIT/JOIN と後始末の `DEL` を続けると、`MSCINFO` が**全ドライブ 0 ブロック**、`USBINFO` が `wedged=1` になった。
+- `USBRESET`（BOT リセット）では戻らず、**SWD のコールドリセット**で全ドライブ復旧。C: のファイルは無事だった。
+- HDD 2 台 + S: の最小構成では、同じ SPLIT/JOIN（新規名・既存名）と後始末が通り、`host_restart=0`・`wedged=0`。
+- **見当**: フル構成の電力・ハブの取り合い。SPLIT/JOIN 自体の処理ではなく、USB の負荷が高いときに起きる。必要ならセルフパワーのハブを使う。
+
+## 2026-11-19 F310（046D:C216、D モード）が `reports=0` のまま
+
+- **症状**: EP 一覧と `[pad] 0: VID=046D PID=C216 ... reports=0` には出る。挿した直後はモードボタンで LED が切り替わるが、約 10 秒で LED が消えて無反応になり、A ボタンでも `reports` が増えない。ゲーム（`A:/shooter/SHOOTER.RB`）でも反応なし。
+- **見立て**: `hid_kick_check` が、パッドが黙っている間（何も押していない間は `reports=0` が正常）も 20ms ごとに PID を反転し続けていた。F310 は最初の数回は受け付けるが、そのまま約 10 秒で止まる。手動の `usbpad_rearm_short` は LEN=8 で 1 回張り直す形で、これとは条件が違う。
+- **直し（α2 / 11.4）**: 強制張り直しに **パッドの入力レポート長**（F310 は 8 バイト）を渡す。PID の反転は **12 回（約 3 秒）で打ち切り**、そのあとはエンドポイントを polling に任せる。
+- **切り分け**: 遠隔コマンド `PADIDLE <n>`（SET_IDLE、単位 4ms）、`PADPROTO`（SET_PROTOCOL(report)）、`PADREARM`（同じ PID で LEN=8 に張り直す）、`PADGET`（GET_REPORT を 1 回）。`USBINFO` に `kick=`（張り直した回数）を足した。
+- **実機（2026-11-20）**: F310 を**本体に直結**すると `pad.rb` で入力が取れた。ハブ 12 の port 1 では `reports=0` のまま、`PADGET` は `control busy`、しばらくして `GET_REPORT` が stall、LED は約 10 秒で消えた。パッド本体は PC で「Logicool Dual Action」として正常に見える。**ハブ経由の電力・相性**が疑わしい。直結またはセルフパワーのハブを使う。α2 のレポート長 8B＋12 回上限は入れたが、ハブ経由のこの症状は直らない。
+
+## 2026-11-20 Elecom ハブ `1A40:0101` と F310
+
+- **F310 を本体に直結**: `pad.rb` で入力が取れる。
+- **Elecom ハブ `1A40:0101`（hub 12）**: パッドは `046D:C216` として列挙され、レポート記述子も読めるが、`reports=0` のまま。`PADGET` は `control busy`、しばらくして `GET_REPORT` が stall。LED は約 10 秒で消える。キーボードを抜いても、パッドだけにしても同じ。
+- **KORG ハブ `05E3:0606`**: 同じ F310 が `reports=144` で動き、モード LED も点いたまま。コールドリセット後は `host_restart=0`・`wedged=0`。
+- **電力ではない**: HDD 2 台はセルフパワーで、キーボード＋パッドで足りなくなる構成ではない。ハブの TT／制御転送の相性と見る。
+- **推奨**: F310 は直結、または `05E3:0606` のようなハブ。`1A40:0101` は F310 に使わない。11.4 では、パッドのハブポートだけをリセットして再列挙する fallback を検討する。
+- **2026-11-20 追記（Windows では動く）**: 同じ Elecom ハブに挿した F310 が **Windows では普通に使える**（ユーザー）。Windows は High Speed ホストなので、ハブは HS で動き、FS のパッドへは TT の split transaction で届く。こちらは Full Speed 専用ホストなので、このハブは FS に落ちて動く。**FS 側の経路が違う**。
+- **Linux の quirk**: `drivers/usb/core/quirks.c` に `{ USB_DEVICE(0x1a40, 0x0101), .driver_info = USB_QUIRK_HUB_SLOW_RESET }` がある。`hub.c` はこの印のハブで、ポートのリセット後の待ちに **+100ms** を足す（TRSTRCY 10ms + 40ms + 100ms）。Fedora の報告では、このハブ越しの FS の機器が新しいカーネル（ehci-pci）で列挙できなくなった例もある。FS 側が弱いハブと見る。
+- **対策（2026-11-20）**: TinyUSB はハブのポートリセット後に 50ms しか待たない。`src/input/usbfix.c` の `__wrap_hcd_event_handler` で、`1a40:0101` のハブからの attach に **100ms の待ち**を足した（`usbfix_slow_reset_waits`）。実機で確認中。
+- **2026-11-20 続き**: KORG ハブで、ボタンを押し続けている間はレポートが流れるが、数秒あけて押すと 1 レポート目が落ちて止まる。パッドだけ **20ms ごとの PID 反転を止めずに続ける**（`HID_KICK_PAD_MS`）形にした。20ms の連続反転は LED が消える原因になったため使わない。ほかの HID は従来の上限つき。実機で確認中。
+- **2026-11-20 続き2**: ハブ経由のパッドは、アイドル明けの 1 レポート目がデータトグルで落ちる。**20ms ごとの PID 反転を止めずに続ける**形（`HID_KICK_PAD_MS`）で、KORG ハブの F310 が実用になった（ユーザー確認）。100ms では遅く、500ms ではさらに遅い。制御転送の GET_REPORT で 8ms ごとに読む案も作ったが、ビルドに入れる前に 20ms で実用になったため採用していない。20ms 連続反転は Elecom ハブでは LED が消えたが、KORG ハブでは問題ない。
+
+## 2026-11-20 DS3 のボタンが 1 バイトずれる
+
+- 症状: 十字の左が X、右が B、Start が RB、Select が LT、顔の 4 ボタンが無反応、L2/R2 で複数のボタン。
+- 原因: DS3 のレポートは先頭が `01`（レポート ID）だが、記述子の Report ID が 0 扱いになり、ボタンの先頭を 1 バイトずらして読んでいた。十字のビットが顔ボタンの位置に来ていた。
+- 直し: DS3 は先頭 `01` を ID として必ず 1 バイト飛ばす。ボタンは b[0]/b[1] を F310 の並びへ。
+- **2026-11-20 続き（軸のずれ）**: 軸は report[6..9]（ID の後ろの b[5..8]）が正しい。記述子も `X@40` = report[6] と言っている。b[6..9] で読んでいたため 1 バイトずれ、右スティックも Rx に入れていた（`pad_stick(:right)` は Z/Rz を優先するので、そちらが出なかった）。b[5..8] を X/Y/Z/Rz へ入れ、Rx/Ry は使わない形に直した。`USBINFO` の `[pad]` 行に `layout=` と `raw=` を足した。実測（左左・左上・右左・右上）で `report[6]=LX, [7]=LY, [8]=RX, [9]=RY` を確認。
+- **2026-11-20 続き（ボタンのずれ）**: 記述子は「1 バイトの定数（data[0]）→ 19 ビットのボタン（data[1..3]）→ 13 ビットの詰め → 軸（data[5..8]）」だった。先頭 `01`（ID）だけを飛ばして `report[1..2]` をボタンとして読んでいたため、**1 バイト足りず**、十字の右が Circle（B）、Select が L2（LT）、Start が R1（RB）、顔のボタン（`report[3]`）は無反応だった。ボタンは `report[2..3]`（記述子の data[1..3]）、軸は `report[6..9]`。実測の生レポートで確認（`report[2]` bit0 = Select、bit3 = Start、bit5 = 十字右、`report[3]` に顔のボタン）。PS は `report[4]` bit0（いまは API に載せていない）。
+
+## 2026-11-20 DS3 の振動 API
+
+- `usbpad_rumble(i, weak, strong)`（weak 0/1、strong 0..255）を足した。DS3 のときだけ既存の出力レポート（`ds3_send_out`、既定は Host Shield 流の 48 バイト）へ送る。ほかのパッドは false。
+- Ruby は `Machine.pad_rumble(i, weak, strong)`、SGX ABI 5.13 は `pad_rumble`、遠隔は `PADRUMBLE <weak> <strong>`（`@SG OK PADRUMBLE weak strong 1/0`）。
+- 実機で強さ・左右のモーターを確認する。効かなければ `ds3_layout`（0 = Host Shield、1 = Linux hid-sony）を切り替える。
+
+## 2026-11-20 F310 がハブ越しで眠る（Elecom 1A40:0101）
+
+- ポートを 4 -> 3 に移しても変わらず（`reports=0`）。ポートの相性ではなく、F310 だけの症状。
+- 診断（`USBHW`）: F310 の割り込み IN は 0x81、`AVAILABLE=1`、要求長 8、bInterval 4ms。ホストは待っている。`kick=509/0` で張り直しは毎回 0x81 に当たっている。それでもパッドが返事をしない。
+- 直結にすると `reports=5`、生レポート `7f 7f 81 7f 08 00 08 ff`。**F310 自体は正常**。
+- ハブに戻すと、しばらくして `SET_IDLE` も `GET_REPORT` も**完了が返らない**（`set_idle: OK` が出ない）。LED も消える。**パッドが眠っている**（制御転送にも応答しない）。DS3 は 1ms ごとに送り続けるので眠らず、同じハブで動く。
+- 見立て: 変化時レポートの 1 個目をデータトグルのずれで落とすと、パッドは成功した転送を見ないまま約 10 秒で眠る。眠ると復帰しない。
+- **対策（試して外した）**: ハブ越しの F310 に、マウント 300ms 後に `SET_IDLE(1)`（4ms ごとに必ずレポート）を自動で送る版を作った。**効かず**、しかも F310 の EP0 が応答しないため制御転送が塞がったままになり、ほかの機器の制御転送を巻き込むので**外した**（2026-11-20）。
+- **ポートの入れ替え**: F310 を port 1（DS3 が安定していたポート）へ、DS3 を port 3 へ入れ替えても、F310 は `reports=0`、DS3 は動く。**ポート依存ではない**。
+- **結論（11.4 時点）**: F310 は直結または KORG `05E3:0606` で使う。Elecom `1A40:0101` は F310 を列挙のあと EP0 ごと止める。USB プロトコルアナライザで上流／下流を取るのが次の切り分け（12Mbps なので 48MS/s 以上）。
+- 道具: `PADIDLE [i] <n>` / `PADGET [i]` / `PADREARM [i]` / `PADPROTO [i]` / `PADRUMBLE [i] <w> <s>`（パッド番号を指定できる）、`PADSTAT [i]`（親ハブのポートの状態。suspend か）、`PADPORT [i]`（親ハブのポートをリセット）、`USBHW`（割り込み EP のハードの状態）。
+
+## 2026-11-20 DS3 の振動と誤作動（実機）
+
+- 振動: Elecom `1A40:0101` のハブの先の DS3（このときパッド 0）に遠隔コマンド `PADRUMBLE 0 1 255` → 数秒 → `PADRUMBLE 0 0 0`。
+  3 回試して 1 回目と 3 回目は震えた（ユーザー確認）。並びは既定の Host Shield 流（`ds3_layout = 0`）のままでよい。
+  - 「`no reply in 2000 ms`」（SET_REPORT の完了が 2 秒来ない）は 1 回目・3 回目に出て、震えなかった 2 回目には出なかった。
+    完了の知らせの有無と、実際に震えるかは合っていない。このハブの先では制御転送の完了が落ちることがある（F310 の件）ので、
+    その影響と見ている。直結や KORG `05E3:0606` のハブでの比べは未実施。
+- 誤作動: 右スティックを軽く触るだけで L1・L2・R3 が混ざる（ユーザー報告）。`USBINFO ALL` の生のレポートで、
+  触っている間に `report[3]` の L2 のビットが立つのを見た（ファームの変換は決まりどおり）。立つビットは触るたびに違い、
+  L1・L2（`report[3]`）と R3（`report[2]`）は別のバイトなので、変換の誤りではなくパッドの側（劣化・内部の接触）と判断した。
+  Windows は DS3 を標準のゲームコントローラーとして扱わないので、PC での比べはできない。
+- 同じ日に、マウントのときのハットの初期値を中立（8）にした（`usbpad.c`）。レポートが 1 つも届かない F310 が
+  「上」を押したままに見え、ボタンを 1 つ押すと複数反応しているように見えていた。
+
+## 2026-11-29 2 段目ハブ配下の Switch Pro 認識不良とハブ監視 EP 自動再 arm
+
+- **現象**: 2 段目ハブ（`addr=13`, `214B:7250`, hub 12 port 2）の先でゲームパッド（Switch Pro `057E:2009`）を繋いでも認識されない（ユーザー報告）。
+- **調べたこと（実機診断 `USBINFO ALL` / `USBHW` / `PADSTAT 0` / `USBHUBREARMTEST 13`）**:
+  1. **ハブ監視 EP の停止**: 当初、`addr=13` のステータス変化割り込み EP（`intep3`, `0x81`）が `buf_ctrl=0000c001`（`FULL`, `avail=0`）で停止しており、`port 1` の `change=0001`（F310 抜去）すら検知されていなかった。`USBHUBREARMTEST 13` で手動再 arm すると即座に切断と自動ポートリセットが走ったが、その直後に再び `intep3` が `avail=0` で停止する現象を再現。
+     - 原因: TinyUSB の `hub.c`（`hub_port_get_status_complete()` / `connection_clear_conn_change_complete()`）が `hub_port_clear_feature()` / `hub_port_reset()` の戻り値を検査していないため、EP0 busy で `false` が返ったときにコールバックも `hub_edpt_status_xfer()` も呼ばれず、assert なしでハブ監視 EP が永久停止していた。
+  2. **2 段目ハブ配下の電源不足（ブラウンアウト）**: 監視 EP 復旧後の実機 UART ログで、`hub 12 port 2` 配下の `addr=4` が約 1 秒周期で `mount` → `left` を繰り返し、`VID/PID` が `1200:0205`, `0C0D:0000`, `FAFC:FBFC`, `4000:FD02`, `0000:0000` とデタラメに化けていた（`ep_rx_error=00000001`, `enum_released=4`, `stale=14`）。同じ 2 段目ハブ配下の `addr=5`（`14CD:1212`）も巻き込まれて脱落。
+- **対処**:
+  - `src/input/usbfix.c` の `usbfix_hub_rearm_poll()` に、マウント済みハブの割り込み IN EP が列挙中でもないのに 2,500 ms 以上アイドル（`!usbh_edpt_busy`）のまま停止していたら自動で `__real_hub_edpt_status_xfer()` を張り直す定期監視を追加。
+  - ファームウェアをビルド（`SRAM_FREE_BYTES=202526`, `[sramfn] OK`, `music overlay: 0 not allowed`）・`scripts/flash_chunks.sh`（35 チャンク）で実機へ書き込み、`scripts/check_cores.sh` 両コア `ok`。
+- **確かめ（実機）**:
+  - 定期監視の自動再 arm は実機で発動を確認（`hub_rearm=2` → `5`、`intep3` が `avail=1` へ自動復帰）。
+  - **Switch Pro を本体直結**にして確認したところ、即座に `addr=1 VID=057E PID=2009 layout=SWITCH reports=2334`（標準フルレポート `0x30` 連続受信、`last report 14 ms ago`、`ep_rx_error=0`）で完全正常に動作することを確認。~~2 段目ハブでの認識不良は Switch Pro 充電電流によるバスパワー不足（ブラウンアウト）が主因と確定。~~
+  - **【訂正 2026-11-29】** ユーザー確認によりハブはセルフパワー、Switch Pro 互換パッドもフル充電に近く、電力不足ではない。`usbtrace --enum` の解析により、`98d9035` で追加した 2.5 秒自動再 arm が TinyUSB の他機器列挙中（`_dev0.enumerating`）に割り込んでハブ監視 EP を強制再 arm し、`addr=0` の制御転送衝突・ディスクリプタ化け（`14CD:1212` → `1212:0909` 等）・`host_restart=5` を誘発していたことが判明。自動再 arm の条件を `HUB_IDLE_REARM_MS=10000`・`HUB_ATTACH_GUARD_MS=10000`・`!usbfix_ctrl_busy` へ厳格化して再ビルド（`SRAM_FREE_BYTES=202526`, `[sramfn] OK`）した。実機再検証と本来の 2 段目ハブ認識不良の切り分けは `HANDOFF_usb_gamepad_2026-11-29.md` へ引き継ぎ。
+
+
+## 2026-11-29 printf の棚卸し（ファームウェア全体）
+
+- ビルドに入る `.c` は 258 本、`printf` は **994 箇所**（ホスト試験と外したテストアプリを含む `src/` 全体では 1,251 箇所）。
+- **固定文字列の非 ASCII はファームには無い**。`src/sgnanoime/tests/test_ime.c` の 2 件だけ（ホスト試験）。
+- **ライン割り込み（`vga_line_isr`）・音の tick・render のペア描画には `printf` は無い**。
+- USB の完了コールバックは `usb_lock` を持ったまま走るので、そこで `printf` すると USB とアプリを止める。
+  - `usbpad.c`: Switch Pro のハンドシェイクのログは、いまの切り分けのためライブのまま。DS3 の実行時ログ（enable / output / rumble sweep / no reply）は `sgnano_usb_log` へ移した。
+  - `usbpad.c` / `usbhost.c` / `usbmouse.c` のレポート記述子の長いダンプは `sgnano_usb_log` へ移した（`u` キーで読む）。
+  - `usbpad.c` の Switch Pro: 送信を始めたあとに `sw_in_flight` を立てていたため、`printf` の間に完了コールバックが来ると取りこぼしていた。送信の前に立てる形に直した（2026-11-29）。
+- **残り**: `usbmsc.c` の `read_done`（診断のスキャンでの 32 バイトダンプ）、`usbfat.c` のファイル／フォルダの集計、`usbufi.c` の CD の毎秒の報告（アプリ時間の外だけ）、`usbhost.c` の `usb_lock` のスタックダンプ。頻度が低い／条件付きなので、必要なら同じ方針で RAM ログへ移す。
+
+### 2026-11-29 実機: 2 段目ハブの Switch Pro（printf 整理版）
+
+- ビルド `alpha3-dev+g0ea21b6-dirty` を `flash_chunks.sh` で書き込み、`check_cores.sh` は `ok`。
+- `USBRESTART` 後は 7 台すべて列挙。Switch Pro `057E:2009` は `addr=4`（hub 13 port 1）。
+- **interrupt OUT**: `intep9 addr=4 ep=1 OUT` が `buf_ctrl=0000d440 avail=1 len=64` のまま完了しない。400ms を 3 回で control へ。
+- **control SET_REPORT**: `wIndex=0` をやめて `tuh_hid_set_report()`（正しい `itf_num`）に直しても、2 秒で返らない。制御を強制する版も試したが同じで、直結の実績を壊さないよう interrupt 優先に戻した。
+- **USBHW**: `ep_rx_error=1`。`intep3 addr=13 ep=1 IN`（2 段目ハブの監視 EP）が `avail=0`、`hub_rearm=0`。パッドの制御転送が詰まっている間は `usbfix_hub_rearm_poll()` の `!usbfix_ctrl_busy` 条件が満たされず、監視 EP の自動再 arm も走らない見込み。
+- パッドの IN には `81 01 00 03 85 d6 59 e9 b6 98 ...` が来ている。**パッドはコマンドを受けて返事をしているが、ホスト側の OUT 完了が届いていない**と見られる。
+- 次: 直結 / 1 段目ハブでの比較、落ちる前の `PADGET` / `PADPROTO`（EP0 が生きているか）、`usbtrace --enum` の即時取得、ハブ監視 EP の再 arm 条件と制御転送の詰まりの分離。
+
+【追記 2026-11-29 直結】Switch Pro を本体へ直結すると、同じファームでハンドシェイクが最後まで通り、`[pad] 0: VID=057E PID=2009 layout=SWITCH reports=1825`、`last report 30 5c 91 ...`（0x30 フルレポート）、`ep_rx_error=0`、`PADSTAT 0: no parent hub`。**2 段目ハブの先だけの症状**と確定した。
+
+【追記 2026-11-29 1 段目ハブ】Switch Pro を 1 段目ハブ（hub 12）の port 3 に挿すと、同じファームでハンドシェイクが通り、`[pad] 0: VID=057E PID=2009 layout=SWITCH reports=3801`、`last report 30 da 91 ...`（0x30 フルレポート）、`intep9` の OUT は `avail=0` で完了、`PADSTAT 0` は `hub 12 port 3 CONNECTED ENABLED POWERED`、`host_restart=0`。**直結と 1 段目ハブは正常、2 段目ハブの先だけの症状**と確定した。
+
+【追記 2026-11-29 KORG ハブ（2 段目）】hub 12 の port 3 に KORG `05E3:0606`（addr=14）、その port 4 に Switch Pro `057E:2009`（addr=4）を挿した。ハンドシェイクを送った直後に `057E:2009 left`、hub 14 port 4 を 3 回リセットしても戻らず「leaving it unplugged」。**特定の `214B:7250` ハブではなく、2 段目ハブ一般（ルートから 2 つ目のハブの先）で起きる**と見られる。
+
+【追記 2026-11-29 KORG ハブ（根元）】KORG `05E3:0606` を根元（hub 0 port 0）に繋ぎ、その port 4 に Switch Pro `057E:2009` を挿すと、同じファームでハンドシェイクが通り、`[pad] 0: ... reports=4315`、`last report 30 da 91 ...`（0x30）、`ep_rx_error=0`、`PADSTAT 0: hub 12 port 4 CONNECTED ENABLED POWERED`。**1 段目なら KORG ハブでも正常。2 段目（ルートから 2 つ目のハブ）だけの症状**と確定した。
+
+## 2026-11-29 2 段目の Switch Pro は「最初の OUT の直後に自分で USB から落ちる」
+
+これまでの記録をたどり、「OUT の完了を取りこぼしている」のか「パッドが落ちている」のかを分けた。
+ビルドは `alpha3-dev+g0ea21b6-dirty` に、次の**診断だけ**を足したもの（`usbpad.c` に depth・最初の入力・OUT 完了のログ、
+`usbfix.c` にエンドポイントの大きさを RAM ログへ出す行）。あわせて `usbfix_hub_rearm_poll()` の
+`!usbfix_ctrl_busy` 条件だけを外した（監視 EP が止まったままでも、10 秒アイドルなら張り直す）。
+`check_cores.sh` は `ok`、根元の KORG では回帰なし。
+
+### 根元 KORG（1 段目）の基準（`/tmp/hubfix_root.log`）
+- `depth=1`。マウント後 **18 ms** で最初の入力 `id=81`。ハンドシェイク開始時には **7 個**の 0x81 を受けている。
+- `80 01` → `80 02` → `80 03` → `80 02` → `80 04` → `01 00` の **6 段すべてで `OUT complete`**。
+- 最後に `handshake done (input report mode 0x30)`。0x30 の入力が流れ続ける。
+
+### 2 段目 KORG（hub 12 port 3 → hub 14、パッドは hub 14 port 4）の失敗（`/tmp/depth2_capture.log`）
+- `depth=2`。マウント後 **19 ms** で最初の入力 `id=81`（根元と同じ）。開始時は **3 個**。
+- `[pad] Switch Pro: sent id=80 cmd=01 (64 bytes, interrupt, depth=2, inputs=3, last=81)`
+- **その直後に `input 3: id=81` が 1 個届く。**
+- 続いて `[usb] 057E:2009 left; will reset hub 14 port 4 in 2000 ms if it does not come back` →
+  `device unmounted: addr=4` → `[pad] 0 removed`。**`OUT complete step=0` は一度も出ない。**
+- 2.6 秒後の `USBHW`: `intep3 addr=13 ... avail=0`、`intep4 addr=14 ... avail=0`。
+  **1 段目 214B と 2 段目 KORG の監視 EP が両方止まっている**（`buf_ctrl=0000c001` / `0000e001`）。
+  `ep_rx_error=1`（bit0 = EP0。パッドの OUT ではない）。
+- `usbwatch` が hub 14 port 4 を 3 回リセットし、いずれも `reset ok`。しかしパッドは戻らず
+  `the input device did not come back after 3 port resets -- leaving it unplugged`。
+- 20 秒ほどで `[fix] hub 13: re-armed idle status endpoint`、`hub_rearm=1`。**パッドの居た hub 14 ではなく、
+  もう一方の 1 段目 214B（hub 13）**が対象で、パッドの復帰には結びつかなかった。
+
+### 復帰の試し（ハード）
+- パッドの抜き差しだけでは戻らない。ボードのリセット（`flash_swd.sh --reset`）でも戻らない。
+- 2 段目ハブの**別ポート（port 3）**へ差し替えても、`usbwatch` が port 3 をリセットするだけで列挙されない。
+- 2 段目ハブの**上流ケーブルを抜き差し**したところ、hub 14 自体が USB から消えた（`devices=3`、
+  `addr=12`/`13` のみ）。1 段目 214B の port 3 が落ちた可能性があるが、**未確認**。
+
+### いまの解釈
+- 2 段目では、パッドは `80 01` を受けた直後に **本当に USB から切断**している（TinyUSB の
+  `DEVICE_REMOVE` が来ている）。OUT の完了だけが失われたのではない。
+- したがって「完了コールバックの取りこぼし」「制御転送の詰まり」「監視 EP の停止」は**結果**であって、
+  最初の引き金ではない。監視 EP の停止は、落ちたあとに**復帰できなくする**要因。
+- 最初の OUT とパッドの IN（0x81）が重なった直後に落ちている。ただし、IN を止めて OUT だけを送る実験は、
+  パッドが戻らず**未実施**。
+- 2 段目ハブのポート電力ラッチ／信号品質／パッド側の固有事象のどれかは、まだ分けられていない。
+
+### 次にやる（未実施）
+1. **ハードを根元 KORG に戻して、パッドが正常に動く状態を先に取り戻す**（今回の一連の失敗で、
+   2 段目ハブの port 4 と、その後の上流 port 3 が落ちたまま）。
+2. 2 段目が安定したら、パッド認識の直前に `Y`（IN EP 停止）を送ってから 500 ms 後のハンドシェイクを迎え、
+   `OUT complete step=0` が出るか、パッドが残るかを見る。今回の `Y` 実験は、パッドが列挙されず空振り。
+3. 同じパッドを **PC の 2 段目**に挿し、PC でも落ちるかを見る（パッド側かホスト側かの切り分け）。
+
+【PC の 2 段目・2026-11-29】同じ 2 段構成（PC → 214B → KORG → パッド）で、PC はパッドを認識し、
+入力も動き続けた。**パッドと 2 段ハブは正常。原因は RP2350 ホスト側**に確定した。
+パッドが自分で壊れるのではなく、RP2350 の 2 段目でのタイミング（IN と OUT の重なり、ACK の遅れ、
+ポートリセット後の状態など）が引き金である可能性が高い。
+
+【CD 複合機の内蔵ハブ・2026-11-29】CD/DVD 複合機（`1132:4511`）の内蔵 1 段目ハブ `214B:7250`（addr=12）は、
+port 1 に CD 機能、port 2 に 2 段目ハブ `214B:7250`（addr=13）。ユーザーの環境では port 3/4 が外部ポート。
+パッドを **1-3** に挿すと LED が **4 つとも点いたまま**で、ネゴシエーションが走らない。
+`USBINFO` にパッドは現れず、`USBHUBREARMTEST 12` でハブ 12 の監視 EP を張り直しても接続変化が出ない。
+**VBUS は来ているが、パッドが D+ を上げていない**（充電モードのまま／データ線がつながっていない）状態と一致。
+ユーザー判断で「ポートは疑わない」ことになったので、ケーブルとパッドのモードを先に確認する。
+
+【HUBSTAT 2026-11-29】読み取り専用の `HUBSTAT <hub> <port>` を足して、hub 12 の Port Status を直接読んだ。
+- port 1（CD）: `status=0103` CONNECTED ENABLED power=1
+- port 2（2 段目ハブ）: `status=0103` CONNECTED ENABLED power=1
+- **port 3（パッド）: `status=0103` CONNECTED ENABLED power=1**
+- port 4: `status=0100` power のみ（未接続）
+
+**ハブはパッドを接続済み・enable 済み・給電済みと見ている。** それでも `USBINFO` に機器が居ない。
+ポート・電源・ケーブルではなく、**ホストのソフトが機器を失っている**（接続変化を取りこぼした／列挙に失敗して
+機器表から消えた）状態と確定した。`hub_data[].port_count` は両ハブとも 4、Hub Descriptor も 4 ポート・
+全ポート着脱可・ポート電力制御ありで、ソフトのポート認識は正しい。
+
+【SETUP トレース・2026-11-29】`usfix.c` に SETUP（宛先・EP0 サイズ・要求）と完了の RAM ログを足し、
+リングを 16KB に拡大して起動時の列挙を一連で取った。
+- **初期列挙は正常**。hub12（CD 複合）→ addr1（CD）→ hub13 → **addr2＝パッド（057E:2009、Switch モード）** →
+  addr3（低速度キーボード、EP0=8）→ addr4（HDD）の順に、EP0 サイズも正しく（パッド=64、キーボード=8）列挙される。
+  レポート記述子 203 バイト（`85 30`/`85 80`…）まで正しく読めている。**低/フル速度混在の EP0 対策は初期列挙では効いている。**
+- 壊れているのは**その後**: パッドのハンドシェイク（割り込み OUT）でパッドが切断→再接続し、その 2 回目の列挙で
+  VID が `02FC:0001`→`0909:0000`→`0000:0000` と化ける。`usbfix` が「同じポートに機器が居る」として古い addr2 を
+  外して再試行するが、化けが続いて最終的にパッドが消える。**ホットプラグ再列挙と、ハンドシェイクの割り込み OUT が
+  低/フル速度混在で壊れている**（初期列挙ではない）。
+- 完了側のログ（`[xfer]`）は `hcd_event_handler` が ISR から `in_isr=true` で呼ばれるため、`!in_isr` 条件で
+  出ていなかった。完了を見るにはこの条件を直す必要がある。
+
+【HCD OUT 調査・2026-11-29】`hcd_rp2040.c` / `rp2040_usb.c` を読み、割り込み OUT の完了経路を確認した。
+- OUT は `prepare_ep_buffer()` がバッファに `FULL+AVAIL+LAST` を立て、デバイスが ACK すると `USB_BUF_STATUS` の
+  OUT ビットが立ち、`hw_handle_buff_status` → `_handle_buff_status_bit` → `hw_endpoint_xfer_continue` → 完了、という流れ。
+  IN/OUT のビット対応（`interrupt_num = ep_pool[i] の i-1`、IN=bit2i、OUT=bit2i+1）も正しい。
+- パッドの OUT バッファは `FULL+LAST+AVAIL+len64` のまま＝**デバイスが ACK を返さない**。よって「OUT が完了しない」
+  のは原因ではなく、**パッドが最初の OUT の直後に D+ を落として切断する**ことの結果。完了経路のバグではない。
+- パッドの切断は混在トポロジ（低速度キーボード＋CD 複合ハブ）でのバス/タイミングにパッド側が反応してリセットしている
+  と見られる。パケット単位の確定には USB プロトコルアナライザ（12Mbps、48MS/s 以上）が要る。
+- 一方、ホスト側で直せる別のバグが残る: **切断後の再列挙で VID が `02FC:0001`→`0909:0000`→`0000:0000` と化ける**
+  （GET_DESCRIPTOR(device) が古い/間違ったデータを返す）。ホットプラグ再列挙の記述子読みを次に調べる。
+
+【再列挙の化け・2026-11-29】再列挙の化けも同じ根だった。生ログに
+`a control transfer to addr 2 did not return in 2 s -- failing it (80 06 0100)` があり、**パッドが応答しないため
+GET_DESCRIPTOR(device) が 2 秒で打ち切られ、バッファに残った古い値（02FC/0909/0000）を VID として読んでいる**。
+つまり「ハンドシェイク後にパッドが壊れた状態になり、VBUS を切らないと復帰しない」ことの結果で、ホスト側の列挙バグではない。
+
+## 2026-11-29 「古い値を VID として使う」件の修正（`usbfix.c` の `tuh_control_xfer` 包み）
+
+### 現象
+ハンドシェイク失敗などでデバイスが応答しないまま GET_DESCRIPTOR が打ち切られると、受け場（`_usbh_epbuf.ctrl`）に
+**前の転送の古い値**が残り、それをデバイス記述子として読んでしまう。実機では `02FC:0001`→`0909:0000`→`0000:0000` と
+化けた VID/PID でマウントされ、`usbwatch` が古い機器を外して再試行する、というループになった。
+VID/PID 自体は `process_removing_device()` → `clear_device()` が構造体ごと 0 クリアするので、**化けの出どころは受け場のバッファ**。
+
+### 修正
+`usbfix.c` の `__wrap_tuh_control_xfer()` で、**GET_DESCRIPTOR（bRequest 0x06、制御 IN）の前に `xfer->buffer` を
+`wLength` バイト分 0 クリア**する。デバイスが正しく答えれば上書きされ、答えなければ 0 のまま残るので、
+`tuh_vid_pid_get()` の `vid != 0` を満たさず、化けた VID でマウントしなくなる。
+
+### 影響範囲（対象を絞った理由）
+- 0 クリアの対象は **GET_DESCRIPTOR のみ**（デバイス・構成・文字列・HID レポートの記述子読み）。
+  `bmRequestType` の方向ビットが IN で、かつ `bRequest == TUSB_REQ_GET_DESCRIPTOR` のときだけ。
+- **GET_REPORT（bRequest 0x01）や GET_STATUS は対象外**。理由: `usbpad_get_report_once()`（`PADGET`）は
+  `once_buf` を 0xAA で埋めて「未書き込み」を判定するため、0 クリアを広げるとその判定を壊し、ゼロ入力を注入してしまう。
+  化けるのは記述子読みだけなので、そちらに限った。
+- 副作用: 記述子読みのたびに最長 `wLength` バイトの `memset` が走るが、制御転送は列挙時など低頻度で無視できる。
+  受け場を「受ける前に」消すのは常に安全（受け場の内容は転送前には未定義）。
+- SDK（TinyUSB）は無改変。`--wrap` の包みの 1 か所だけ。対象はこのファームのみ。
+- なお、この修正は「化けた VID でマウントする」二次症状を止めるだけで、**元の原因（パッドのハンドシェイク後の自己切断）は直さない**。
+
+### 確かめ（2026-11-29 実機）
+修正前は、パッドが `057E:2009 left` した後に `02FC:0001`→`0909:0000`→`0000:0000` と化けた VID で
+再マウントを繰り返していた。修正後（GET_DESCRIPTOR 限定版）は、`057E:2009 left` → アンマウント →
+**化けた VID での再マウントは無し**（最後は `[pad] no gamepad`、`devices=3` で安定）。起動時の列挙
+（CD・パッド 057E・低速度キーボード・HDD）は従来どおり正常。副作用なし。
+
+### ハブ固有ではない（2026-11-29 ユーザー報告）
+**エレコムハブ（`1A40:0101`）でも、相変わらずゲームパッドが消える**。Switch モードのハンドシェイク失敗
+（割り込み OUT が ACK を失い、パッドが自己切断）は、214B・KORG 05E3:0606・CD 複合ハブ・エレコム 1A40:0101 の
+いずれでも起きる。**特定のハブ固有の症状ではない。** 共通項は「低速度機器（キーボード）とフル速度のパッドの
+混在」と見られる。次は低速度機器を外して、混在が引き金かを切り分ける。
+
+### エレコムハブ 1 段目では Switch Pro が動く（2026-11-29）
+エレコムハブ（`1A40:0101`）を根元に、port 1 に低速度キーボード（`04F3:0103`）、port 2 に Switch Pro
+（`057E:2009`）、port 3 に F310（`046D:C216`）を挿した状態で、**Switch Pro のハンドシェイクが最後まで通り、
+`handshake done (input report mode 0x30)`、`reports=3`、`last report: 30 00 91 ...`（0x30）**。F310 も消えずに
+残る（`reports=0` のまま）。
+- このときのパッドの OUT は `intep4 addr=2 ep=1 OUT buf_ctrl=00006040 avail=0 len=64`（**完了**）。
+  2 段目で失敗していたときは `avail=1`（未完了）だった。
+- **低速度キーボードは両方のケースに居る**ので、低速度機器の混在そのものではなく、**2 段目（ハブ 2 段）か
+  CD 複合ハブのような複合構成**が引き金と見られる。
+- 化けた VID の修正（GET_DESCRIPTOR の 0 クリア）は、列挙の化け・機器の抜けを止める方向に効いている（ユーザー判断:
+  「修正が効いていた」）。
+
+### CD ドライブ挿入でウォッチドッグ再起動（2026-11-29、RAM ログ解析）
+エレコムハブ（`1A40:0101`、根元）に キーボード / スイッチプロ / F310 が載った状態で **CD ドライブを挿したら再起動**。
+- トポロジ: hub12（エレコム）→ hub13（CD 複合機の内蔵 1 段目 214B、port1=CD 機能 addr4、port2=hub14）
+  → hub14（2 段目、port2=HDD addr5、port3=SD リーダー addr6）。HDD は「2-2」。
+- 列挙は順調。HDD（addr5）が `GET_MAX_LUN`（`bReq=fe wLen=1`）まで終えた直後から、
+  **`[setup] addr=5 ep0=64 bReq=06 wVal=0100 wLen=18`（GET_DESCRIPTOR device）が無限に再送**され、制御パイプが
+  塞がって USB スタックが固まり、ウォッチドッグで再起動した。
+- **原因は Switch Pro のハンドシェイクではない。3 段目の先の HDD への制御転送（生存確認の GET_DESCRIPTOR）が
+  返らず、再送ループする**という、深いトポロジでの新しい不具合。
+
+### 根本原因は TinyUSB の RP2040 ホストドライバのバグ（issue #3533 / PR #3561）
+Web 調査で **TinyUSB issue #3533**（Picocomputer 6502 の rumbledethumps）が、これまで追ってきた症状の
+**原因と修正を網羅している**ことが判明。主なもの:
+- **SIE の共有ハンドシェイクラッチ（シリコン固有の癖・未文書化）**: RP2040/RP2350 の SIE は `ACK_REC`/`NAK_REC`/
+  `STALL_REC`/`DATA_SEQ_ERROR`/`RX_TIMEOUT` を **EPX（制御）と割り込み（非同期）エンドポイントで共有**する。
+  EPX のトランザクション完了直後に割り込みエンドポイントのポーリングが始まると、そのハンドシェイク応答が EPX の
+  ラッチを上書きし、**正常な ACK 済み転送が RX_TIMEOUT や DATA_SEQ_ERROR に見える**。ハブ越しの HID（割り込み EP）が
+  並ぶと顕著になる。
+- **RX_TIMEOUT の無処理**: 上流は `RX_TIMEOUT` を黙って消すだけで、エンドポイントが `active==true` のまま永久に固まる
+  （＝深い段での「転送が完了しない」）。
+- STATUS 段の ZLP が完了しない、DATA_SEQ_ERROR の処理順、EP0 の最大パケットサイズの使い回し（`usbfix.c` の EP0 対策と
+  同じもの）など、**計 15 項目**。
+- 修正は **PR #3561** に。コードは https://github.com/picocomputer/rp6502/tree/main/src/tinyusb_rp6502 。
+  → この修正を SDK の `hcd_rp2040.c` / `rp2040_usb.c` に反映する（ユーザー許可: 「TinyUSB由来なら、そちらに手を入れて」）。
+
+### SIE 共有ハンドシェイクラッチの回避を `--wrap` で実装（2026-11-29）
+ユーザー判断で **SDK は触らず `--wrap` で当てる**ことになった。`usbfix.c` に、制御転送の間だけ
+割り込み EP のポーリングを止める（`int_ep_ctrl = 0`）回避を追加した。
+- `real_setup()`（SETUP 送出、`usbfix_ctrl_busy=true` の直後）で `int_ep_suppress()`、
+  `usbfix_ctrl_done()` で `int_ep_unsuppress()`（保存した `int_ep_ctrl` を戻す）。
+- これは issue #3533 の「SIE 共有ハンドシェイクラッチ」対策の最小版。制御転送の完了ハンドシェイクが
+  割り込みポーリングに上書きされるのを防ぐ。
+- **実機（2026-11-29）**: CD ドライブ挿入でのウォッチドッグ再起動が**止まった**。全 9 台
+  （キーボード・スイッチプロ・F310・CD・HDD・SD リーダー・ハブ 3 台）が列挙され、HDD（2-2）までマウント。
+
+### 既知の挙動（以前から・要追跡）: ハブ挿入で入力機器が一時的に外れる
+CD ドライブ（複合ハブ）を**ホットプラグ**すると、スイッチプロが一時的に外れて再認識になる。
+`host_restart=1`（`usbwatch.c` の「an input device disappeared」）が原因。**この挙動は以前から出ていた**
+（ユーザー確認）。抑制パッチとは無関係（抑制は DEVICE_REMOVE を起こさない）。複合ハブ挿入時にエレコムハブが
+他ポートを一瞬リセットする、または再列挙が 5 秒を越えて `usbwatch` の drop 判定が発火、と見られる。要追跡。
+
+### 「Can't continue xfer on inactive ep」panic の修正（2026-11-29）
+CD ドライブ抜き差しで、`crash_last` に **PANIC: "Can't continue xfer on inactive ep 81"** が記録された。
+- SDK の `hcd_device_close` はエンドポイントを inactive にする（`hw_endpoint_reset_transfer`）だけで、残った
+  `buf_status`（古い完了）を消さない。後から古い完了が `hw_endpoint_xfer_continue()` に届き panic。
+- **対策**: `usbfix.c` の `__wrap_hcd_device_close` で、閉じる前にその機器の割り込み EP の `buf_status` を消す
+  （`int_ep_addr_ctrl[i]` で機器の端点を引き、IN は 2n+2 / OUT は 2n+3 のビットを `hw_clear_alias(buf_status)`）。
+- **実機**: 抜き差しで panic は出なくなった（`crash_last` = 0）。
+
+### 残る問題: 3 段目の HDD への制御転送がまだ詰まる（2026-11-29）
+panic は直ったが、CD ドライブ抜き差しで `the control pipe has been busy for 10 s -- really wedged`
+（HDD addr=5 への GET_DESCRIPTOR が返らない）→ `restarting the USB host stack (control transfer wedged)`
+→ 全台アンマウント→再列挙、が**何度か繰り返される**。SIE 共有ハンドシェイクラッチの抑止は「初回の CD 挿入」では
+効いたが、「抜き差しの再列挙」ではまだ制御転送が詰まる。深い段での制御転送完了が本質的に残っている。
+
+### ハング（抑止の復帰漏れ）の安全弁（2026-11-30）
+`int_ep_suppress`（割り込み EP ポーリング停止）が、制御転送の詰まりで `ctrl_abort` が諦めたあとに残り、
+キーボード等の入力が止まってハングした（挿抜で再列挙されず U キーも効かない。core0 は render_pair・core1 は
+mb_port_idle で待機）。`usbfix_reset` はどこからも呼ばれていなかった。
+- **対策**: `usbfix_hub_rearm_poll`（500ms ごと）に、最後の SETUP から 3 秒以上経っても抑止が残っていたら
+  `int_ep_unsuppress()` で戻す安全弁を追加。あわせて `int_ep_suppress` に走りかけポーリング待ち
+  （`busy_wait_us(200)`、`usbhw.c` の裏読みと同じ）を追加。
+- **実機**: 挿抜で「一瞬 0000:0000 が並ぶがすぐ回復」まで収束。以後の挿抜でハングは出ていない。
+- **次の一手**: `--wrap=hcd_int_handler` で RX_TIMEOUT を黙って消さず、詰まった制御転送を「失敗」で完了させる。
+  これでホスト作り直し（全台の一時切断）を起こさず、綺麗に収束させる。
+  →**【訂正 2026-11-30】この案は無効だった（下の「`--wrap=hcd_int_handler` は一度も動いていなかった」）。**
+
+【ユーザー判断・2026-11-29】**汎用モード（`0079:181C`）で動けば OK。** Switch モード（`057E:2009`）への
+切替は追わない。1-3（1 段目）で `0079:181C` が `reports=1825` で正常に動いていることを確認済み。
+残る確認は、2 段目でこの汎用パッドが列挙・入力できるか（低速度キーボードとフル速度パッドの混在）。
+
+【重要・2026-11-29 汎用モードへのフォールバック】1-3 の「Switch Pro のつもり」のパッドは、
+**`0079:181C`（汎用 HID ゲームパッド）**として列挙され、`reports=1825`、9 バイトのレポートで正常に動いた。
+Switch モードの `057E:2009` ではない。Switch Pro 互換パッドは、**Switch モードのハンドシェイクに失敗すると
+汎用モード（0079:181C）へ落ちる**可能性がある。PC の 2 段目で「認識して入力も動いた」も、この汎用モード
+だった可能性があり、**Switch モードの検証としては不十分**。まずパッドを Switch モード（057E:2009）へ
+戻してから、2 段目のハンドシェイクを再試験する必要がある。
+
+【復帰 2026-11-29】根元 KORG（hub 12 `05E3:0606`、パッドは port 3）に戻し、`layout=SWITCH`、
+`reports=2696`、`last report 30 6d 91 ...`（0x30）で正常動作を確認した。
+2 段目の実験中に「バナーの後半でパッドの LED が一瞬明滅し、LED 1 が点灯したまま」という観察があった。
+**ユーザー確認により、これは 2 段目のとき**と確定した。パッドは最初の OUT を受け取って LED を変え、
+その直後に落ちている。**OUT は届いている**ので、原因は「届かない」ことではなく、
+届いた後のタイミング（重複・ACK の遅れ・次のコマンド待ち）でパッド自身がリセットしている側にある。
+
+## 2026-11-30 3 段目（hub 14 port 1）の Switch Pro が消える件の実機観察（SWD + UART、調査のみ・コード変更なし）
+
+ビルドは `alpha3-dev+c328fd4` + 未コミット（`usbfix.c` の RX_TIMEOUT 包みなど）。構成: エレコム hub12（根元）→ hub13（port 4）→ hub14（hub13 port 2）。
+パッドは hub14 port 1（`depth=3`）、HDD・SD リーダーは hub14 port 2・3、CD は hub13 port 1。再列挙は `U` キー / `USBRESTART`、ボードのリセット後（挿しっぱなし）でも再現した（挿抜は不要）。
+
+- **EP 枠は足りている**: `int_ep_ctrl=0x79fe`（12 枠使用）で空きあり。パッドは IN / OUT の 2 枠（列挙順で intep8/9 や 6/7）。取り外し後は枠が空く（漏れなし）。
+- 経過: マウント 11〜19 ms 後に最初の `0x81`。割り込み OUT `80 01`（64 バイト）を送ると `0x81` はあと 1 個届いて沈黙する。
+  - 割り込み OUT は `buf_ctrl=0000d440`（FULL+AVAIL）のまま完了せず、IN は `5440`（arm 済み）のまま入らない。
+  - 制御転送 SET_REPORT（`21 09 0280`）は 2 秒で返らず `failing it` が重なる。`int_ep_ctrl=0`（私たちの抑止）が長く続き、その間 F310 などの割り込みも止まる。
+  - 7〜10 秒後に `057E:2009 left`。3 回のポートリセット（`reset ok`）でも戻らない。
+- **決め手（ハンドシェイクが詰まっている最中の `HUBSTAT 14 1`）**: `status=0101 change=0001`。CONNECTED だが **ENABLED が無く、C_PORT_CONNECTION が保留**。C_PORT_ENABLE（babble 等）の印は無い。
+  ハブは「パッドが切断して再接続した」と見ている。**パッド自身が D+ を落として再接続している（再起動している）**可能性が高い。
+- **ホストはそれを知らない**: 沈黙の最初の観測（OUT の約 0.4 秒後）から hub14 の状態監視 EP が `buf_ctrl=0000e001`（FULL・AVAIL=0）で止まったまま。接続変化の報告を受けたのに TinyUSB の hub ドライバが後続を進めず、再 arm されない（11-29 の節の既知の穴）。10 秒後の `[fix] hub 14: re-armed idle status endpoint` まで機器表にパッドが残る。挿す前は `avail=1`（正常）。
+- **リセット後（挿しっぱなし）の経過（`/tmp/usb3_boot.log`、未確認の相関）**: 1 回目の `left` は **HDD（addr=5）のマウント・INQUIRY の直後**、2 回目の `left` は **CD（addr=3）の `[usbserial]` 読み出しの直後**。
+  再列挙の GET_DESCRIPTOR（`80 06 0100` / `0200`）は 2 秒で返らず `device removed before it was mounted` を繰り返し、`resetting hub 14 port 1 (try 1/3)` のあと `could not start the reset ... the control pipe is busy`。
+  → パッドが落ちる時刻が、同じ hub14 配下の HDD / CD の動作開始と重なる。**電源の落ち込み（HDD・CD の立ち上がり電流）かバスの混雑かは未確認**（ユーザーの判断「ブラウンアウトではない」は 11-29 に確認済みだが、この相関は切り分けていない）。
+- RAM ログ（`usblog_keep` を SWD で直読み）に `usbh_edpt_xfer_with_callback 913: ASSERT FAILED`（busy な EP へ積んだ）が出た。どの機器・EP かは**未特定**。
+- 2 段目との違い: 2 段目は OUT 直後に落ちる。3 段目は約 7 秒（HDD / CD の動作と重なる）。パッドが落ちる引き金そのものは**未確認**。
+- `usbtrace --now` は直近 64 件で HDD の通信に埋まり、パッドの時間帯が残らない。
+- 道具の注意: `cat /dev/ttyACM0 > file` の記録ファイルへ `echo >>` で目印を足すと cat に上書きされる（別ファイルにすること）。`pkill -f 'cat /dev/ttyACM0'` は自分のシェルも止める。
+- 次: (1) hub14 の HDD（port 2）と SD リーダー（port 3）を外し、パッドだけで落ちるかを見る（HDD / CD との相関の切り分け）、(2) 逆に HDD を後から挿してパッドが落ちるか、(3) パッドの VBUS を電源側で見る（オシロ）、(4) usbpad が沈黙を検知したら hub14 の状態監視 EP を即再 arm する（ホスト側の手当て）。
+
+### 2026-11-30 HDD を外して試した（3 段目のパッド、リセット後・挿しっぱなし）
+
+hub14 の HDD（port 2）を外し、SD リーダー（port 3）とパッド（port 1）、CD（hub13 port 1）はそのまま。`flash_swd.sh --reset` 後の起動ログ（`/tmp/usb3_nohdd.log`）。
+
+- **HDD が無くても同じ症状**: `first input` 12 ms 後 → OUT `80 01` を送ると `0x81` は 1 個で沈黙（`inputs=1`）→ 割り込み OUT 400 ms 返事なし → 制御転送 2 回とも 2 秒で返らず → 「両方の経路で失敗」。
+  **HDD の立ち上がり・通信は引き金ではない**（前の節の「HDD のマウント直後に left」は相関に過ぎなかった）。
+- **`left` の検知は約 10 秒後の `[fix] hub 14: re-armed idle status endpoint` の直後**（ログの 126 → 127 行）。実際にパッドが落ちた時刻ではなく、hub14 の状態監視 EP を再 arm して初めて接続変化を知っている。
+- 3 回のポートリセット（`reset ok`）でもパッドは戻らない（再度のホスト側の列挙が来ない、または機器が応答しない）。
+- 残る候補（いずれも**未確認**）: 3 段目（深さ 3）の経路の遅延・信号、パッド自身（OUT 受信後の再起動）、CD 複合機の内蔵ハブ（hub13・hub14）の給電・動作、SD リーダーとの組み合わせ。
+
+## 2026-11-30 3 段目のパッドの件（続き）: RX_TIMEOUT の包みは無効・STATUS ZLP の疑い
+
+### `--wrap=hcd_int_handler` は一度も動いていなかった【2026-11-30 訂正】
+- RP2040/RP2350 のホストは、SDK の `hcd_init()` が
+  `irq_add_shared_handler(USBCTRL_IRQ, hcd_rp2040_irq, ...)` で IRQ に `hcd_rp2040_irq` を**直接**登録する。
+  `hcd_int_handler()` は `tusb_int_handler()` からしか呼ばれず、このファームは `tusb_int_handler()` を使っていない。
+- `arm-none-eabi-nm build/sgnano.elf` で `hcd_int_handler` の参照は 0、あるのは `hcd_rp2040_irq` だけだった。
+  → 前の節の「次の一手」で入れた `--wrap=hcd_int_handler` と `usbfix.c` の `__wrap_hcd_int_handler` は
+  **死んだコード**。2026-11-30 に `CMakeLists.txt` と `usbfix.c` から外した（ビルド `ninja exit=0`）。
+- 最新の 2 分ログ（`/tmp/rx_verify2.log`）で「control transfer wedged → ホスト作り直し」が出なかったのは、
+  既存の `usbwatch.c` の 2 秒打ち切り（`ctrl_abort`、`CTRL_STUCK_MS=2000`）が失敗を返していたため。
+  **RX_TIMEOUT の包みの効果ではない。**
+- IRQ のベクタを差し替える手はある（`usbhw.c` の `BG.old` と同じ）。ただし `hcd_init()` が
+  `irq_remove_handler()` でその差し替えを消すので、`hcd_init` の後で入れ直す必要がある。いまは採らない
+  （下の STATUS ZLP のほうが本命）。
+
+### TinyUSB issue #3533 の整理（2026-11-30 に本文を読んだ）
+- PR #3561 は RP2040 ホストドライバの大改修（`hcd_rp2040.c` 851 行）。主なもの:
+  - **STATUS 段の ZLP が完了しない**: 長さ 0 の状態の段は `BUFF_STATUS` が出ず `TRANS_COMPLETE` だけ出る。
+    上流は「BUFF_STATUS で処理する」として `TRANS_COMPLETE` を捨てるので、EPX が active のまま残る。
+  - **RX_TIMEOUT が黙って消される**: active のまま固まる。上流の修正は STOP_TRANS + `XFER_RESULT_FAILED`。
+  - **DATA_SEQ_ERROR を BUFF_STATUS より先に処理**する（順序を逆にすると壊れたデータを受け取る）。
+  - **SIE 共有ハンドシェイクラッチ**: EPX の `START_TRANS` の直前に `int_ep_ctrl=0` にし、
+    IRQ が EPX の完了を処理し終える（`epx.active` が false になる）まで戻さない。
+  - 切断と完了が同じ割り込みで来たときの競合、`hcd_edpt_abort_xfer` の実装など。
+- いまの `int_ep_suppress()` は「制御転送の間ずっと」止める。上流の考え方（EPX の `START_TRANS` の前だけ）
+  より範囲が広く、制御転送が 2 秒詰まると、その間ほかの割り込み EP（HDD の bulk、パッドの IN）も止まる。
+  **最新ログの HDD の bulk 60 秒応答なしは、この抑止で説明できるかもしれない（未確認）**。
+
+### 最新の 2 分ログで見えたこと（`/tmp/rx_verify2.log`、2026-11-30 00:39）
+- 構成: エレコム hub12 → hub13（CD 複合機）→ hub14。パッド `057E:2009` は hub14 port 1（深さ 3）、
+  HDD `0411:00A8` は addr5、CD `1132:4511` は addr3、キーボード addr1、F310 addr2。
+- 手動の `U`（`restarting the USB host stack (requested)`）後の再列挙:
+  - パッドはマウント 12〜19 ms 後に `0x81` を 1〜2 個。割り込み OUT `80 01` のあと沈黙。
+  - 制御 SET_REPORT（`21 09 0280`）は 2 秒で返らず `failing it`（11 回）。
+  - 約 7 秒後に `057E:2009 left`。ハブの状態監視 EP は `buf_ctrl=0000e001`（FULL・AVAIL=0）で止まり、
+    約 10 秒後に `[fix] hub 14: re-armed idle status endpoint` で初めて `left` を検知。
+  - 3 回の `resetting hub 14 port 1 ... reset ok` でも戻らない。
+- HDD（addr5）: `[msc] 0 (0411:00A8): no answer for 60000 ms -- aborting its bulk transfers` →
+  `[fs] the drive did not answer: addr 5 LBA 0 x 8` → `could not open the volume`。
+- 再列挙の間に `[wdt] slow loop: 450000〜590000 us` が複数回。原因は未調査。
+- **`really wedged` / `restarting (control transfer wedged)` は出ていない**（2 秒打ち切りで処理）。
+
+### 2026-11-30 に入れた診断（未測定）
+- `usbwatch.c` の `ctrl_abort_now()` に、打ち切った時点の
+  `stage=status|setup/data`、`ints`、`sie`、`buf`、`epx_buf`、`epx_ctrl`、`int_ep` を出す行を足した
+  （`usbfix_ctrl_status_sent()` を追加）。
+- **まだ実機のログを取っていない（未確認）**。ビルド `ninja exit=0`・書き込み `flash exit=0`・
+  `check_cores.sh = ok` まで。次にパッドを 3 段目に挿したまま起動し、`failing it` の直後の
+  `stage=...` を見る。`stage=status` で `ints` に `TRANS_COMPLETE` のビットが立っていれば、
+  issue #3533 の STATUS ZLP と同じと判断できる。
+
+### 2026-11-30 追記: RX_TIMEOUT が正体（診断ログで確定）・早期打ち切りは効くがパッドは直らない
+- `stage=` と EP0 の段の計数（`usbfix_ep0_data_reqs` など）を入れて実機で取ると、打ち切った時点で
+  `stage=setup/data`、`ep0 data: last=80/18`（SET_REPORT のデータ段 `00/64` の要求が一度も出ていない）。
+  → **SETUP 段で止まっている**。STATUS ZLP（issue #3533 の本命候補）ではなかった。
+- `hcd_init` を `--wrap` して、`USBCTRL_IRQ` に `usbfix_rx_count_irq`（優先度 0xff）を足し、
+  `hcd_rp2040_irq` より先に RX_TIMEOUT を拾って制御転送を「失敗」で完了させるようにした。
+  **実機（`/tmp/boot4.log`）で `[usb] RX_TIMEOUT in a control transfer to addr 4 -- failed it early (21 09 0280)` が出て確定**。
+  パッド `057E:2009`（深さ 3）への SET_REPORT（`21 09 0280`）が **SIE の RX_TIMEOUT（SETUP の ACK が来ない）** で落ちている。
+- 早期打ち切りは**効く**（以前の 2 秒詰まり → いまは数 ms で失敗。`ctrl_abort` の 2 秒詰まりは出なくなる）。
+  しかしパッドは 4 回試して `step 0 fails on both paths -- stopping` → やはり `057E:2009 left` で外れる。
+  **RX_TIMEOUT そのものは直っていない**（深さ 3 の SETUP に ACK が間に合わない）。
+- **トポロジの確定**（`[filer] usb EP…` より）: root = `1A40:0101`(エレコム) → hub13 `214B:7250`(CD 内蔵) →
+  hub14 `214B:7250`。パッドは hub14-1（深さ 3）、HDD `0411:00A8` は hub14-2、カードリーダー `14CD:1212` は hub14-3。
+  **同じ `214B:7250` が 2 段つながっており、最深段にパッドと HDD が同居**している。
+- 見立て: RX_TIMEOUT は深さ 3（`214B:7250` 2 段）での RP2040 ホスト SIE の応答待ち時間の限界で、
+  PR #3561 が直す範囲（EPX 切り替え・NAK ポーリング・SIE 共有ラッチ）に相当。`--wrap` では追い切れない。
+- やったことの記録: `--wrap=hcd_init` で共有ハンドラを足す方式に落ち着いた（vtable 直接書き換えは
+  `install_irq_counter` の `irq_add_shared_handler` と衝突して `hard_assert`（NDEBUG でも効く）で PANIC した。
+  ビルド `ninja exit=0`・書き込み・起動確認済み（PANIC 無し）。
+- 次にやること: 早期打ち切り（RX_TIMEOUT で失敗完了）を残すかどうか、パッドの深さ 3 の扱い（汎用モード
+  `0079:181C` への落ち方を確認するか、深さ 2 までに限るか）をユーザーと決める。
+
+### 2026-11-30 TinyUSB 0.21.0 への更新を試した（結論: ドロップインではない。0.18.0 継続で決定）
+
+**【ユーザー判断・2026-11-30】「最新 TinyUSB にしたら深さ 3 の RX_TIMEOUT が直るか」を一度実機で確かめるため、**
+切り離しワークツリーで TinyUSB 0.18.0 → 0.21.0 の差し替え実験をした。結果、**差し替えるだけでは動かない**ことが分かり、
+ユーザー判断で **0.18.0 のまま進める**ことになった。以下は再現のための記録。
+
+- **0.21.0 は本物の RP2 ホスト再実装を含む**（PR #3561「EPX for non-interrupt and ping-pong double buffered」、
+  2026-04-02 マージ、0.21.0 = 2026-06-30 リリース）。RX_TIMEOUT を捨てない・RP2040-E4 エラッタ・EPX 文脈保存/復元・
+  DATA0/DATA1 修正・「Fully asynchronous host code」が入る。**理論上は直る可能性はある。**
+- **ビルドは通した**。必要だった API 差し替え（6 ファイル）:
+  1. `--wrap=tu_fifo_read` を撤去（0.21.0 は tuh_task_ext の blocking が無く、知らせの列も `tu_fifo_read_n` に変更）。
+  2. `usbufi.h` の include guard `_TUSB_H_` → `TUSB_H_`（0.21.0 で改名）。
+  3. `CFG_TUH_MIDI 1→0`（0.21.0 は独自 MIDI ホスト `midih_open` を持ち、ファーム独自の同名と衝突）。
+  4. `midi_usb_host.c` に MIDI 無効時のスタブ追加。
+  5. `ld/dynmod.cmake` に新コールバック `tuh_hid_report_sent_cb`（pad）・`tuh_hid_set_protocol_complete_cb`（mouse）の踏み台。
+  6. （ビルドだけなら）これで `ninja exit=0`。生成物 `sgnano.elf`/`sgnano.uf2` も出た。
+- **実機で 3 つの不整合を連続で踏んだ**（直すと次が出る）:
+  1. **スピンロック枯渇** `No spinlocks are available`。0.21.0 の `rp2usb_lock`（critical_section）が、
+     このファームの空き範囲 24–31（8 本）を 1 本食って溢れた（起動時点で 24–27 を使用、0.21.0 で 28–31 まで埋まり 9 本目で失敗）。
+     実験用 TinyUSB 側を**割り込みマスク方式**（`save_and_disable_interrupts`）に差し替えて解消（USB は単一コア運用なので安全）。
+  2. **端点プール枯渇** `hcd_edpt_open 540: ASSERT FAILED`。0.21.0 は各機器の制御 EP0 も端点プール（`ep_pool[16]` の 15 枠）を
+     1 本ずつ食う。ファームの 0.18.0 用「EP0 開き直し」（`usbfix.c` の `real_setup`）が制御転送のたびに新枠をリークして枠が尽きた。
+     0.21.0 は各機器の EP0 を `edpt_find` で個別管理するので、この開き直しは不要（外すと列挙が進んだ）。
+  3. **`buf_ctrl @ 0x50100080 already available` で PANIC**（core1・task usb）。0.21.0 が新設したバッファ制御レジスタの
+     安全検査（`bufctrl_write32`）が、0.18.0 前提の epx 直操作（`usbhw.c` の裏読み・`usbfix.c` の打ち切り）と噛み合わず落ちた。
+- **結論**: このファームの USB 層（`--wrap` 約 15 個・`usbhw.c` の epx 直操作・`usbfix.c` の各種回避）は 0.18.0 の挙動に密結合。
+  0.21.0 へ上げるには、0.18.0 前提の回避を一つずつ撤去して 0.21.0 の状態機械に合わせ直す**大掛かりな USB 層の再設計**が要る。
+  しかも、深さ 3 の RX_TIMEOUT がハード由来（RP2350 SIE の ACK 待ち時間の限界）なら、上げても直らない（早期打ち切りと同じ結末）。
+- **再現**: `PICO_SDK_PATH=… cmake -DPICO_TINYUSB_PATH=<tinyusb-0.21.0 checkout> …`。ワークツリー・クローンは後片付けで削除済み
+  （記録はこの節）。
+
+## 2026-11-30 TinyUSB 0.21.0 移行（着手・α3 リリース要件）
+
+**【ユーザー指示・2026-11-30】** 深さ 2・3 の Switch Pro 認識不良を直すには 0.21.0（PR #3561）が要る。α3 を出すには必須なので、
+0.21.0 ベースで USB 層を作り直すことにした。記録は可能な限り細かく残す。進捗はこの節に追記していく。
+
+### 方針
+- TinyUSB 0.21.0 は外部チェックアウト `~/tinyusb-0.21.0`（`PICO_TINYUSB_PATH` で指す）。
+  共有 pico-sdk は触らない。ビルドは `build-t021/`（`build/` は 0.18.0 のまま残す）。
+- 0.18.0 前提の回避（`--wrap`・`usbhw.c` の epx 直操作・`usbfix.c` の各種）を**一つずつ撤去して素の 0.21.0 に近づける**。
+  0.21.0 はバルクを ping-pong ダブルバッファ＋EPX ラウンドロビンで自前処理する（host ~1100 KB/s）ので、
+  裏読み（`usbhw_epx_bg_*`）も不要になる見込み。
+- チェックポイント: `13b6364`（0.18.0 の最終状態。RX_TIMEOUT 早期打ち切り等はここに保存済み。戻れる）。
+
+### これまでにやったこと（ビルドを通す＋起動まで）
+1. `CMakeLists.txt` — `--wrap=tu_fifo_read` を撤去（0.21.0 は tuh_task_ext の blocking が無く、知らせの列も tu_fifo_read_n に変更）。
+2. `usbfix.c` — `__wrap_tu_fifo_read` を削除（tu_fifo_t から item_size が消えた。0.21.0 では不要）。
+3. `usbufi.h` — include guard `_TUSB_H_` → `TUSB_H_`（0.21.0 で改名）。
+4. `tusb_config.h` — `CFG_TUH_MIDI 1→0`（0.21.0 の独自 MIDI ホスト midih_open と名前衝突。MIDI ホストは後で再検討）。
+5. `midi_usb_host.c` — CFG_TUH_MIDI=0 のときのスタブ（`midi_usb_host_task`・`midi_usb_daddr`・`midi_usb_host_stat`）。
+6. `ld/dynmod.cmake` — 0.21.0 の新コールバックの踏み台 `tuh_hid_report_sent_cb`（pad）・`tuh_hid_set_protocol_complete_cb`（mouse）。
+7. **TinyUSB 側** `rp2040_usb.c/h` — `rp2usb_lock`（critical_section）を**割り込みマスク方式**に差し替え。
+   スピンロック枯渇（空き範囲 24–31 の 8 本を使い切り `No spinlocks are available`）の回避。USB は単一コアなので安全。
+8. `usbfix.c` `real_setup` — **EP0 開き直しを撤去**。0.21.0 は各機器の EP0 を edpt_find で個別管理するので不要。
+   開き直すと edpt_alloc が新枠を食ってリークし「hcd_edpt_open 540: ASSERT FAILED」になる。
+9. `usbfix.c` — `int_ep_suppress`/`int_ep_unsuppress` を**何もしない形に**（0.21.0 は epx_save_context/switch で競合を自前処理）。
+10. `usbfix.c` `__wrap_hcd_edpt_xfer` — EP0 の「AVAILABLE 残り下ろし」を撤去（0.21.0 は bufctrl_write32 の検査＋状態機械で自前管理）。
+
+### いまの状態（buf_ctrl パニック → 0.21.0 のバグと判明、マスター版へ切替）
+- 上記で**ビルドは通り、起動はする（スピンロックは解消）**が、列挙中に
+  `*** PANIC (core 1, task usb): buf_ctrl @ 0x50100080 already available`（epx_buf_ctrl の AVAIL 残存）で
+  ウォッチドッグ再起動を繰り返す。
+- **切り分け**: `__wrap_hcd_edpt_xfer` を素通しにしても再発 → ファーム起因ではない。
+  `bufctrl_write32` の診断（`cur=0408A000 val=44013408`）から、**MPS 8（低速機器）の制御転送データ段
+  （9 バイト = 8+1 ダブルバッファ）で、短パケット／ZLP を正しく処理できずバッファ1の AVAIL が残る**ことが分かった。
+  → これは 0.21.0 の `rp2usb_xfer_continue` のホスト側ダブルバッファ短パケット処理の既知の穴
+  （コード内コメント「Host mode current does not save next transfer data due to shared epx → potential issue」）。
+- **上流マスター（2026-11-29 時点）では修正済み**（`hcd_rp2040.c` が 704 行 → 1467 行に大改修。
+  `epx_completion_latched` による「buf_ctrl already available」ガード、`epx_poll_nak`・`epx_abort_finish`・
+  `epx_yield`、`rp2usb_xfer_continue_ex` など）。0.21.0 を個別パッチするより、**マスター版に乗り換える**方針に変更。
+- **マスター版へ切替（`PICO_TINYUSB_PATH=~/tinyusb-master`）**。TinyUSB 側のパッチ
+  （`rp2usb_lock` → 割り込みマスク、`rp2usb_deinit` を空に）をマスターにも適用し直した。
+  結果: **`buf_ctrl already available` は消え、キーボード・F310・CD・カードリーダーが正常に列挙**された
+  （`/tmp/t021_master3.log`）。マスターの `hcd_rp2040.c`（1467 行）が MPS 8 のダブルバッファ短パケットを正しく処理する。
+- **残る問題**: パッド（`057E:2009`、深さ 2）は「device mounted → 直後に left」で、HID 記述子の取得も
+  ハンドシェイクも始まらずに落ちる（0.18.0 は「ハンドシェイク OUT の後に left」だった。マスターではさらに手前で落ちる）。
+  深さ 2 のパッド自己切断は、`buf_ctrl` とは別の原因（RP2350 ホスト SIE と深い段のタイミング）の可能性が高い。
+- **【2026-11-30 深さ 1 で完走を確認】** パッドを深さ 1（F310 と同じ段）に挿し替えてマスター版で試すと、
+  **ハンドシェイク全 6 段（`80 01→02→03→02→04→01 00`）がすべて `OUT complete` になり、
+  `handshake done (input report mode 0x30)` に達した**（`/tmp/t021_depth1.log`、`depth=1`、最後は `last=30` の 0x30 入力）。
+  → **マスター版は深さ 1 ではパッドが完全動作**。`buf_ctrl` パニック（MPS 8 のダブルバッファ短パケット）も解消。
+  深さ 2 のパッド切断だけが残る（＝本来の「2 段目ハブ配下」の症状）。
+- **診断の整備（2026-11-30）**:
+  - 起動 4 秒後に USB の木（addr・VID/PID・速度・hub/port）を 1 回だけログへ出す（`usbhost.c`、深さの切り分け用）。
+  - **EP 一覧（F10）を書き直し**。マスターは割り込み端点も EPX ラウンドロビンでポーリングし、
+    `int_ep_addr_ctrl`/`int_ep_ctrl` のハードウェア枠を使わないため、旧実装は空になっていた。機器の木を 1 行ずつ出す形に変更
+    （`usbdiag_int_ep_line`）。
+  - **再列挙（`tuh_deinit`+`tuh_init`）はマスターで正常動作**を確認（起動 8 秒後に `usbkbd_restart()` を 1 回呼ぶ一時テストで、
+    「restarting → 全機器アンマウント → 再列挙」まで確認。キーボード・F310 が再マウント）。一時テストは外した。
+
+### 2026-11-30 EP 一覧と実際のメモリ（hcd の `ep_pool`）の突き合わせ（SWD、調査のみ・コード変更なし）
+
+ビルド `build-t021`（TinyUSB master）、HDD なし・パッドは接続したまま（マウント直後に left）、キーボード・F310・CD・SD リーダーが接続。
+SWD で `ep_pool`（0x20042e84、24 バイト x 16）と `usbfix_ep_track`（0x2004ef28、EP 一覧の元）を同時に読んだ。
+
+- **`ep_pool` は 15 枠（[1]〜[15]）がすべて使用中**。マスターの `hcd_edpt_open` は、**各機器の EP0 も含めて**この 15 枠から取る（`edpt_alloc`）。
+  内訳: EP0 が 7 台ぶん（hub12・KB・F310・hub13・CD・hub14・SD リーダー）= 7 枠、端点 8 本（hub 状態 EP x3、KB x2、F310 x1、CD の bulk x2）= 8 枠。
+- **SD リーダー（addr=4）は EP0 だけで 15 枠目を使い切り、bulk の IN / OUT は開けていない**（`pool[15]` は `dev=4 ep=80` のみ）。`tuh_mounted` は真なので機器表には「マウント済み」のまま。
+- **EP 一覧（`usbfix_ep_track`）は 8 件**。`hcd_edpt_open` が成功した端点（EP0 を除く）だけなので、(1) SD リーダーは行が無い（端点を開けていない）、(2) EP0 が食っている枠は見えない、
+  (3) 機器が外れても行が消えない（`hcd_device_close` / `hcd_edpt_close` で消していない。`usbfix_reset` のときだけ全消去）、(4) 画面は 15 行まで（`filer.c` の `draw_usbep`）で、記録は 24 件まで。
+- **結論**: 一覧に載らないのは表示側の数え漏れではなく、**TinyUSB master の `ep_pool[USB_MAX_ENDPOINTS=16]` が足りない**ため（HDD・パッドを足せばさらに溢れる: 1 台あたり EP0 + 端点 2 本で 3 枠）。
+  実機では機器が EP0 だけで居座り、クラスドライバの端点が開けない。
+- 直し案（未実施）: (a) TinyUSB master の `hcd_rp2040.c` の `ep_pool` の大きさを `USB_MAX_ENDPOINTS` から切り離して設定可能にし（1 枠 24 バイト。48 枠でも 1.1KB）、sgnano は 48 に。ほかに 16 を前提にした箇所は、この HCD には無い（`edpt_alloc` / `edpt_find` / `epx_*` はすべて `TU_ARRAY_SIZE(ep_pool)`）。
+  (b) EP 一覧は `usbfix_ep_track` ではなく `ep_pool` を直に読む形にする（`hcd_*` に読み取りの口を 1 つ足す）。外れた機器の行も自動で消え、EP0 の枠も数えられる。
+  - **【2026-11-30 実施】** (a)(b) とも入れた。プールは `CFG_TUH_RP2_EP_POOL 48`、一覧は `hcd_rp2040_ep_info` で直接読む（制御 EP0 は出さず、非制御の端点だけを 15 行まで）。`usbfix_ep_track` は消した。
+
+### 2026-11-30 実施: `ep_pool` の枠を増やす・SET_ADDRESS の失敗を成功として続ける
+
+上の調査（`ep_pool` 15 枠が満杯）を受けて、次の 3 つを入れた（ビルド `build-t021`、TinyUSB master `befe85e`）。
+
+1. **`ep_pool` の枠を 48 に**（`src/tusb_config.h`: `#define CFG_TUH_RP2_EP_POOL 48`）。
+   外部チェックアウトの `hcd_rp2040.c` には、`CFG_TUH_RP2_EP_POOL` があればそれを使い、無ければ
+   `USB_MAX_ENDPOINTS`（16）を使う小さな変更が入っている（`ep_pool` の宣言の直前）。マスターの RP2 ホストは
+   `ep_pool` を**ソフトの枠**としてだけ使い、全端点が EPX の 64 バイトを共用する。DPRAM のレジスタ
+   （`USB_NUM_ENDPOINTS=16`）には影響しない。1 枠 24 バイトなので 48 枠で 1.15 KB。
+2. **0.18.0 用の制御転送の打ち切りを止めた**。
+   - `usbwatch.c` の 2 秒打ち切り（`ctrl_abort`）は、SIE を STOP して `epx_buf_ctrl` を消し、失敗の完了を
+     差し込んでいた。マスターの HCD は EPX の状態機械（`EPSTATE_*`）を持つので、これをやると状態とバッファの
+     持ち主が食い違う。usbh 自身が `CFG_TUH_CONTROL_TIMEOUT_MS`（5 秒）で打ち切るので、旧機構は `#if 0` で残した。
+   - `__wrap_hcd_edpt_abort_xfer` が先に呼んでいた `usbhw_abort_ep`（0.18.0 のハードウェア直操作）も外した。
+     マスターの `hcd_edpt_abort_xfer` は EPX の転送が終わるのを待ってから次へ渡す実装になっている。
+3. **SET_ADDRESS の完了が失敗でも、新しいアドレスで続ける**（`usbfix.c`）。
+   2 段目のハブの先の Switch Pro 互換パッドは、`GET_DESCRIPTOR`（addr 0、8 バイト）には答えるが、
+   SET_ADDRESS（wValue=5）の SETUP の ACK または状態の段（長さ 0 の IN）が返らないことがある。
+   失敗のまま渡すと usbh は addr 0 に SET_ADDRESS を出し直し、パッドはもう 0 に居ないので永久に戻らない。
+   失敗の完了を成功に変えて、次の `GET_DESCRIPTOR` を新しいアドレスへ出させる。答えなければ普通に失敗する。
+   - 2026-11-30 の実測（`usbtrace.py --now`）: `0500` の SETUP は `res=0`、状態の段だけ 16 µs で `res=1`。
+     その後 addr 0 への `0500` が 3 回ずつ、100 ms 間隔で繰り返された。
+   - いまは SETUP 段の失敗も同じに扱う（ACK が落ちても機器はアドレスを変えていることがあるため）。
+4. **診断 `HUBPOWER <hub> <port>`**（`usbdiag.c` / `sgremote_work.c`）。PORT_POWER を落として 500 ms 待ち、
+   入れ直して 300 ms 待ってから、そのポートをリセットして DEVICE_ATTACH を出す。ポートのリセットでは
+   戻らないパッドを、バスパワーを切って 0 からやり直させるため。`HUBSTAT` / `HUBRESET` と一緒に
+   `docs/remote_commands.md` に書いた。
+5. **EP 一覧は `ep_pool` を直接読む**（`usbdiag_int_ep_line`）。HCD に足した `hcd_rp2040_ep_info(slot, …)` で
+   プールの枠を 1 つずつ読み、制御（EP0）は飛ばして、非制御の端点を開いた順に 15 行まで出す。
+   `usbfix_ep_track`（開いた端点の写し）は、外れた機器の消し忘れと EP0 の枠が見えないことの 2 つが残るので消した。
+
+**実測（2026-11-30、ビルド `build-t021`）**: `CFG_TUH_RP2_EP_POOL=48` にして書き込み、起動しただけで
+2 段目のハブの先のパッドと 3 段目のカードリーダーが列挙した。
+
+- `[usb] addr=5 VID=057E PID=2009 speed=Full on hub 13 port 3`（深さ 2）、
+  `[usb] addr=6 VID=14CD PID=1212 speed=Full on hub 14 port 3`（深さ 3）。
+  HDD `0411:00A8` は hub12 port2 で MSC としてマウント（`625142448 blocks x 512 B = 305245 MB`）。
+- パッド: `[pad] 1: layout=SWITCH`、`reports=1125`、最後のレポートの先頭が `30`（入力レポートモード 0x30）。
+- `HUBPOWER 13 3` で電源を入れ直して再列挙させると、ハンドシェイクの 6 段がすべて
+  `OUT complete` になり、`[pad] Switch Pro: handshake done (input report mode 0x30)` まで通った
+  （深さ 2、`inputs=18`、最後のレポート `30`）。`setaddr_ignored=0` なので、このときは
+  SET_ADDRESS の失敗を成功に変える手当ては使っていない（枠が足りないことのほうが主因だった）。
+- EP 一覧（F10）は 15 行すべてが埋まり、以前の並び（種類・向き・addr/ep・間隔・機器）で、
+  パッドの IN/OUT が 2 行（EP13/EP14）、HDD の bulk 2 行、カードリーダーの bulk 2 行が出た。
+  パッドを `HUBPOWER` で外して戻しても、行は重複せずに消えて戻った（一覧は HCD の `ep_pool` を
+  `hcd_rp2040_ep_info` で直接読み、制御以外の端点だけを並べる。外れた機器の枠はプールから消える）。
+
+### 2026-11-30 外部チェックアウト（TinyUSB master）に入れた差分
+
+`~/tinyusb-master` は sgnano のリポジトリの外にあるので、再現できるように差分を残す
+（`git -C ~/tinyusb-master diff`、HEAD `befe85e`）。**同じ差分は
+`patches/tinyusb-master-sgnano-2026-11-30.patch` に置き、`scripts/tinyusb_patch.sh` で当てられる**
+（`--check` で当たるかだけ見る。当たったあとはビルドと実機を確かめる）。変更は 3 つ:
+(1) `ep_pool` の大きさを `CFG_TUH_RP2_EP_POOL` で決められるようにし、EP 一覧用に
+`hcd_rp2040_ep_pool_size()` / `hcd_rp2040_ep_info()` を足す、(2) `rp2usb_lock` を割り込みマスク方式にする
+（スピンロックが足りない環境のため。USB は単一コアの USB タスクからしか触らない）、
+(3) MSC ホストの `bNumEndpoints == 2` の決め打ちを `>= 2` にし、BOT の bulk 2 本だけを使って
+余分な割り込み端点を無視する（MO `04B4:6830` が 3 本目に状態通知を持つため。2026-12-01）。
+
+```diff
+diff --git a/src/portable/raspberrypi/rp2040/hcd_rp2040.c b/src/portable/raspberrypi/rp2040/hcd_rp2040.c
+@@ -40,7 +40,12 @@
+ // Host mode uses one shared endpoint register for non-interrupt endpoint
+-static hw_endpoint_t  ep_pool[USB_MAX_ENDPOINTS];
++// sgnano: 端点プールの大きさ。各機器の EP0 もここから取るので、機器の多いハブ構成では 16 枠では足りない
++// （1 枠 24 バイト）。tusb_config.h で CFG_TUH_RP2_EP_POOL を定義すると大きくできる。
++#ifndef CFG_TUH_RP2_EP_POOL
++  #define CFG_TUH_RP2_EP_POOL USB_MAX_ENDPOINTS
++#endif
++static hw_endpoint_t  ep_pool[CFG_TUH_RP2_EP_POOL];
+ static hw_endpoint_t *epx = &ep_pool[0]; // current active endpoint
+@@ -1464,4 +1469,24 @@ bool hcd_edpt_clear_stall(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr) {
+   return true;
+ }
+ 
++// sgnano: 診断用（EP 一覧）。端点プール ep_pool を 1 枠ずつ読む。確保済み（max_packet_size > 0）なら true。
++// slot 0 は dev_addr 0（列挙中）の EP0 用、1 以降が機器の端点（各機器の EP0 を含む）。
++unsigned hcd_rp2040_ep_pool_size(void) { return TU_ARRAY_SIZE(ep_pool); }
++bool hcd_rp2040_ep_info(unsigned slot, uint8_t *dev_addr, uint8_t *ep_addr, uint8_t *xfer, uint8_t *interval,
++                        uint16_t *mps) {
++  if (slot >= TU_ARRAY_SIZE(ep_pool)) {
++    return false;
++  }
++  const hw_endpoint_t *ep = &ep_pool[slot];
++  if (ep->max_packet_size == 0) {
++    return false;
++  }
++  *dev_addr = ep->dev_addr;
++  *ep_addr  = ep->ep_addr;
++  *xfer     = ep->transfer_type;
++  *interval = ep->interval;
++  *mps      = ep->max_packet_size;
++  return true;
++}
++
+ #endif
+diff --git a/src/portable/raspberrypi/rp2040/rp2040_usb.c b/src/portable/raspberrypi/rp2040/rp2040_usb.c
+@@ -27,7 +27,7 @@ static bool e15_is_critical_frame_period(void);
+-critical_section_t rp2usb_lock;
++uint32_t rp2usb_critical_save;
+@@ -81,12 +81,9 @@ void rp2usb_init(void) {
+-
+-  critical_section_init(&rp2usb_lock);
+ }
+ 
+ void rp2usb_deinit(void) {
+-  critical_section_deinit(&rp2usb_lock);
+ }
+diff --git a/src/portable/raspberrypi/rp2040/rp2040_usb.h b/src/portable/raspberrypi/rp2040/rp2040_usb.h
+@@ -168,13 +168,16 @@ TU_ATTR_ALWAYS_INLINE static inline uint32_t rp2usb_ep_bit(uint8_t ep_addr) {
+-extern critical_section_t rp2usb_lock;
++// sgnano では USB を単一コア（core1 の USB タスク）からしか触らないため、スピンロック
++// （空き範囲 24-31 を 1 本食う）を使わず割り込みマスクで排他する。0.21.0 以降が rp2usb_lock を
++// 足したことで sgnano は「No spinlocks are available」で起動できなくなった（2026-11-30）。
++extern uint32_t rp2usb_critical_save;
+ 
+ TU_ATTR_ALWAYS_INLINE static inline void rp2usb_critical_enter(void) {
+-  critical_section_enter_blocking(&rp2usb_lock);
++  rp2usb_critical_save = save_and_disable_interrupts();
+ }
+ TU_ATTR_ALWAYS_INLINE static inline void rp2usb_critical_exit(void) {
+-  critical_section_exit(&rp2usb_lock);
++  restore_interrupts(rp2usb_critical_save);
+ }
+```
+
+### 2026-11-30 USB MIDI ホストの再開（TinyUSB master）
+
+0.18.0 の自前 MIDI ホスト（`src/midi/midi_usb_host.c`、`usbh_app_driver_get_cb` の app driver）を master で再開した。
+内蔵 MIDI ホスト（`CFG_TUH_MIDI`）は `midih_open` などの名前が自前と衝突するので **0 のまま**にし、
+自前だけを `SGNANO_MIDI_USB_HOST 1`（`src/tusb_config.h`）で有効にした。
+
+- `tu_edpt_stream_*` の API が 0.18.0 と変わっていたので合わせた:
+  `init` は `ep_bufsize` を取らない、`open` は `(s, hwid, desc_ep, xfer_len)`、`read_xfer` / `write_xfer` /
+  `read` / `write` / `write_zlp_if_needed` は第 1 引数の `daddr` が無い。
+- `usbh_class_driver_t.open` の戻り値が `bool` から **消費した記述子の長さ（`uint16_t`）** に変わった。
+  Audio Control + MIDI Streaming の塊の終わり（次のインタフェースの先頭）までを返す。
+- **新しい `critical_section_t` を作ると起動時に `No spinlocks are available` で panic した**（0.21.0 の
+  `rp2usb_lock` を割り込みマスクに替えて 1 本空けたが、`midi.c` の `midi_cs` が使い、残りが無い）。
+  MIDI の送信の環は `usb_lock` で守る形にした（書き手も USB のタスクも同じ鍵を持つ。`usb_lock` は重ねて取れる）。
+  **今後、ファームに新しい `critical_section_t` を足さない**（足すなら、まず空きをどう作るかを決める）。
+
+実機（`build-t021`、2026-11-30）: ビルド OK、起動 OK、`MIDISTAT` は `mounted=0`。既存の機器
+（キーボード・HDD・F310・CD・パッド `057E:2009` 深さ3・カードリーダー）は今までどおり列挙した。
+**MIDI 機器をつないでの確認は未実施**（KORG `0944:010D` は今つないでいない）。次に MIDI 機器をつないだとき、
+`[midi] USB MIDI mounted` と `MIDISTAT` の `rx_cb` / `msg` の増加、ノートオン・オフを確かめる。
+
+### 2026-11-30 CD が「no disc」の件（app driver の open の戻り値）
+
+**症状**: 音楽 CD を入れた光学ドライブ `1132:4511` が、ファイラーで
+`ドライブ B: CD/DVD 1132:4511 (no disc)`・0 トラックになる。`DRIVES` は `B 5 0 ...`（ready=0）。
+起動ログには `[ufi] MMC-5 (ATAPI) over BOT: ...` は出るが、`[ufi] asking the drive what it is (INQUIRY)` 以降が出ない。
+
+**原因（実機でも確認）**: TinyUSB 0.21.0 の
+`usbh_class_driver_t.open` は **消費した記述子の長さ（`uint16_t`）** を返す約束だが、
+`usbufi_drv_open` と `ecmdrv_open` は 0.18.0 のまま **`bool`（1）** を返していた。
+`usbapp.c` の表では関数ポインタの型が合わず、成功時に usbh は「1 バイト消費」と解釈して
+構成記述子の途中へ進む。そのため UFI の `set_config` が呼ばれず、そこから予約する
+`ufi_probe_at_ms` が 0 のままになり、INQUIRY も TEST UNIT READY も出ない。
+`ufi.connected` は `open` で立つので、ドライブ B: だけは一覧に出て「no disc」に見える。
+LAN（ECM）も同じ形なので、`ecmdrv_open` も直す。
+
+**直し**: 両方の `open` を `uint16_t` にし、そのインタフェース（alt を含む）の記述子の塊の長さを
+返す `interface_block_len()` を足した（次のインタフェースの手前まで）。失敗は 0。
+
+**実機（`build-t021`、2026-11-30、音楽 CD 9 トラック）**: 直った。
+`[ufi] asking the drive what it is (INQUIRY)` → `[ufi] device type 05, vendor "HL-DT-ST",
+product "DVDRAM GT50N"` → `[ufi] media: 275235 blocks x 2048 B = 550470 KB` →
+`[cd] TOC read: 9 tracks (9 audio, 0 data)`。ファイラーは `B: CD/DVD 1132:4511 563 MB 9 tracks`、
+Track 01〜09 と長さ（8:04、5:18、…）を表示。`DRIVES` は `B 5 1`。
+Track 1 を約 16 秒再生して停止: `[filer] CD: stopped at 1203/36332 sectors, audio underruns 0,
+longest epx read 0 ms`（マスターの HCD の通常のバルクで足りた）。
+
+### 2026-12-01 LAN（AX88179）の送信が 0 で DHCP が通らない件（マスター HCD）
+
+**症状**: マスターの HCD にしてから、ASIX AX88179（`0B95:1790`）は列挙し、
+`[ecm] link up (1000M, full duplex)`、MAC も読めるのに、`NET` が
+`DHCP: waiting` のまま。F10 の LAN の行は `rx` が増え続け、`tx 0`。
+
+**調べたこと**: lwIP の DHCP は SELECTING（state 6）で tries が増え、
+`linkoutput` は呼ばれていた（`lo_calls` 6、`nobuf` 0、`sendfail` 0）。
+ECM の送信は `usbhw_epx_bg_out` が毎回 false。計測を入れると
+`tx_start_fail`（sf）だけが増え、`tx_done_fail`（df）と `tx_refused`（rf）は 0、
+`rs 3`（`usbhw_epx_bg_start` が枠を見つけられない）。
+
+**原因**: マスターの RP2 HCD は**全端点を EPX のラウンドロビンで回す**方式に
+変わり、`usb_hw->int_ep_addr_ctrl` のハードウェア枠を書かない。sgnano の
+LAN 送信はその枠から epx を借りる近道だったので、枠が無く毎回断られていた。
+0.18.0 では枠があったので動いていた。
+
+**直し**: `src/net/ecm.c` の `tx_try` を、受信と同じ `usbh_edpt_xfer` にした。
+データのトグルは HCD が持つので、`E.tx_data1` の手元の反転はやめた。
+AX88179 の 8 バイトの頭と、64 の倍数のときの 1 バイトの詰め物はそのまま。
+
+**実機（2026-12-01、p3 の `build-p3`）**: 計測を入れたビルドで
+`192.168.1.9/24 gw 192.168.1.1`、F10 は `tx 3`、`sf 0`・`df 0`・`rf 0`。
+計測を外したビルドでも `NET` が同じアドレス（DHCP サーバは 192.168.1.1）。
+
+**残り（TODO に積んだ）**: `usbhw_rearm_ep`（HID の蹴り直し）・
+`usbkbd_*` の診断・`usbhw_int_slot_clear_stale` も同じ枠を探すので master では
+no-op。`usbhw_epx_*` と `usbfix.c` の裏読み（`#if 1` で素通し中）は動かない。
+USB のリファクタリングで HCD の `ep_pool` を使う形にするか、消す。
+
+### 2026-12-01 CD の再生が「メモリが足りません」（SRAM の断片化）
+
+**症状**: USB の機器が多い構成（CD の内蔵ハブ 2 段 + パッド + カードリーダー +
+キーボード + HDD + LAN）で、音楽 CD の Track を再生すると
+`CD: メモリが足りません: the audio buffers`。`COMPACT` は
+`largest 37,608 B`（受け場 8 + 溜め 8 セクタ = 37,632 B に 24 B 足りない）。
+
+**直し**: `usbufi_play_track` で確保に失敗したら `app_sram_reclaim()`（ファイラーの
+一覧 約 36KB を返す）、それでも足りなければ `vmem_compact_request(37,632)` で
+連続した空きを作ってから取り直す。8 セクタのまま。
+
+**実機（2026-12-01、p3 の `build-p3`）**: 9 トラックの音楽 CD、Track 1 を 8 秒
+再生、`audio underruns 0`、`longest epx read 0 ms`、停止も正常。
+
+### 2026-12-01 USB リファクタリングの仕上げ（0.21.0 で動かない診断を削除）
+
+**背景**: マスター（0.21.0）の RP2 ホストは、全端点を EPX のラウンドロビンで回し、
+`int_ep_addr_ctrl` / `int_ep_ctrl` のハードウェア枠を書かない。このため、枠を探して
+書き換える 0.18.0 時代の診断は master では no-op になっていた（2026-12-01 の LAN の節）。
+
+**消したもの**:
+- `usbhw.c` の枠操作（`usbhw_rearm_ep`・`usbkbd_*` の張り直し / 停止 / 間隔 / epx 直操作）と、
+  それを呼ぶ診断キー（`Z z w a g X Y`）・遠隔コマンド（`USBKICK`・`PADREARM`）。
+- `usbhost.c` の HID の kick（20ms ごとに PID を反転して枠を書き直す仕組み）と、
+  `usbtablet.c` / `usbpad.c` の kick 呼び出し。口が空いたときの要求し直し
+  （`hid_rearm_check`）は残した。
+- `--wrap=hcd_edpt_abort_xfer`（0.21.0 では素通しだった）と `int_ep_suppress` の空関数。
+- `ecm.c` の `free_int_eps()`（ハードウェア枠を数えるので常に 8 を返していた）。
+  端点は HCD のプールから取り、`tuh_edpt_open` が失敗したら止める。
+- `usbhw_abort_ep`。`usbkbd_cancel_xfer` は `tuh_edpt_abort_xfer` だけを呼ぶ
+  （0.21.0 の HCD は打ち切りを自前で実装している）。
+
+**直したもの**: `tuh_init` の非推奨警告。`tusb_init(rhport, NULL)` は、この構成では
+`CFG_TUSB_RHPORT0_MODE` を定義していないため役割が決まらず、実機で USB が列挙しなくなった。
+`tusb_rhport_init_t` に `TUSB_ROLE_HOST` と速さを明示して渡す形にした（`usbhost.c`・`usbwatch.c`）。
+
+**実機（`build-t021`、2026-12-01、500 kHz で書き込み）**:
+- `check_cores`: 両コア OK。
+- `test_device`: 20 PASS / 0 FAIL / 0 SKIP。
+- `test_launch`: 118/118 START、LEAKS 0。
+- USB: A:（exFAT HDD）・B:（FAT HDD）・S: が見え、`CWD` は `S:/`。
+- LAN: `NET 192.168.1.9/24 gw 192.168.1.1`（DHCP）。
+- `USBHW` / `USBINFO` を実行しても止まらない。
+
+**残り**: CD・パッド・キーボード・MIDI は今回つないでいないので未確認。`usblog` は
+既定 2KB（`SGNANO_USB_LOG_BYTES`）で、16KB は診断用のビルドだけ。Switch Pro の
+ハンドシェイクは動作中のコードなので削っていない。
+
+### 2026-12-01 USB リファクタリング後の全機器（C ボード）
+
+書き込み（`build-t021`、500 kHz。1 回目は verify 失敗、再試行で成功）のあと、C ボードで
+`USBINFO ALL` を取った。**10 台**が同時に載り、CD・パッド 2 台・キーボード・LAN・
+カードリーダー・ハブ 3 個がすべて見えている。
+
+```
+addr=1 0411:00A8 storage (BOT)      hub 12-2
+addr=2 1132:4511 CD/DVD (ATAPI)     hub 13-1
+addr=3 046D:C216 gamepad (F310)     hub 12-3
+addr=4 0B95:1790 LAN (AX88179)      hub 12-4
+addr=5 04F3:0103 keyboard+HID (LS)  hub 14-1
+addr=6 057E:2009 gamepad (Switch)   hub 14-2
+addr=7 14CD:1212 (no class)         hub 14-3
+addr=12 1A40:0101 hub               root
+addr=13 214B:7250 hub               hub 12-1
+addr=14 214B:7250 hub               hub 13-2
+```
+
+- `USBHW` の端点一覧は HCD のプール（EP1〜EP16）を出し、EP0 は出さない。`int_ep_addr_ctrl`
+  の枠は 0 のままで、master の HCD が枠を使わないことと合っている。
+- `test_device` 20/20、`AUDCAP 0` / `AUDCAP 1` は OK。
+- `test_launch` の 1 回目は 118/118 START だったが、テスト開始後に CD の `ufi` モジュールが
+  載ったため「ufi x1」の LEAK が 10 件出た（アプリが残したものではない）。2 回目は開始時に
+  `ufi` が載っている状態で回し、**118/118 START・LEAKS 0**。
+- この構成では `iso`（CD の ISO9660）・`pad`・`ufi` の動的モジュールが同時に載る。
+  SRAM の空きは `free 32824 B / largest 12360 B`（`MEM`）。
+
+## 2026-12-04 TinyUSB マスターの包みの整理（リファクタリング 6 番目の刻み）
+
+- 残っていた `--wrap` 8 つ（`hcd_setup_send`・`hcd_edpt_open`・`tuh_control_xfer`・`hcd_event_handler`・`hcd_device_close`・
+  `msch_xfer_cb`・`msch_open`・`usbh_edpt_xfer_with_callback`）を 1 つずつ見直した。包みはすべて残し、中の死んだ道を消した
+  （`usbfix.c` ほか 236 行減）。消したものと理由は `TODO.txt` の「USB まわりのリファクタリング」の 6 番目の刻み。
+- マスターの事実（確かめた所）: `hcd_rp2040.c` は EPX だけを使い、EPX 以外の `buf_status` は自分で消す（750 行付近）。
+  `host/hub.c` のハブ記述子の要求は `wValue = 0` のまま（331 行）なので、`tuh_control_xfer` の 0x29 の補正は要る。
+- **不具合を直した**: `usbfix_ctrl_busy`（SETUP から状態の段の完了まで）を下ろす条件が、0.18.0 の転送の包みが立てる
+  `ctrl_status_out` だった。12/01 にその包みを外してから誰も立てず、成功した制御転送のあと印が立ったままになり、
+  `usbfix_hub_rearm_poll` の「10 秒静かなハブの見張りを張り直す」が止まっていた。EP0 の長さ 0 の完了で下ろす。
+  実機で、ふだん 0 に戻っていること（SWD で 3 回）を確かめた。
+- 実機（`build-t021`）: `test_device` 20/20、起動で 5 台、`USBINFO` で `host_restart=0`・`wedged=0`・`setaddr_ignored=1`
+  （深さ 2 の Switch Pro の SET_ADDRESS の救済が 1 回働いた）。LAN は未確認（つながっていない構成）。
+
+## 2026-12-04 監査（HANDOFF_audit_2026-12-04.md）の USB の直し
+
+- **H1**: `__wrap_msch_open`（`usbata_hook.c`）が `bool` で受けて返していた。マスターの `msch_open` は消費した記述子の長さ
+  （`uint16_t`）を返すので、長さが 1 に潰れ、MSC のあとに別のインターフェースを持つ複合機器で記述子の読み進めがずれる
+  （11/30 の UFI / CD の open と同じ形）。`uint16_t` で受けて返し、EP を探す範囲もその長さに。
+- **H2**: SET_ADDRESS の救済（`__wrap_hcd_event_handler`）が HCD の割り込みの中から `printf`・`sgnano_usb_log` を呼んでいた
+  （stdio の排他を Core 1 のタスクが持っていると割り込みが待って止まる・ログの環は排他なし）。控えて `usbfix_hub_rearm_poll`
+  （USB のタスク）で出す。
+- **H3**: 遠隔の `HUBSTAT` / `HUBRESET` / `HUBPOWER` の番号を確かめずに TinyUSB へ渡していた。ハブ用の番地で載っている・
+  ポート 1〜15 だけを渡し、`uint8_t` に潰す前の値で見る。`hubstat_done` は `hub_port_get_status_local` の戻り値を見る。
+  ファイラー Rev01.157。
+- **H4**: マスターでは詰まった制御転送を打ち切れないので、ポートのリセットを始められないまま予約（`reset_pending`）が
+  下りず見張り全体が止まりうる。始められないのが 25 回（約 5 秒）続いたら予約を下ろし、入力機器は抜けたままとして
+  受け入れ、それ以外はホストを作り直す。
+- **M13**: SETUP を出せなかったときと、ホストを作り直すときに制御転送の最中の印を下ろす。**M14**: ホストを作り直すときに
+  `port_reset_in_flight` を下ろす。**M16**: `HUBPOWER` の最初の要求が断られたら段を戻し、途中の再入を断る。
+- 実機（`build-t021`）: 起動で 5 台載る・`host_restart=0`。`HUBSTAT` に 0・3（機器）・268・ポート 0・99 を渡して全部 `no`、
+  `HUBSTAT 12 1` は `started`。`test_device` 20/20。H1 の複合機器（MSC + 別のインターフェース）と H4 の詰まりの場面は
+  手元に再現の手段が無く未確認。M15（打ち切りの無効化で届かなくなった道の整理）は未対応。
+- 【追記 2026-12-04】**M15**: 何もしない `ctrl_abort` と、それに頼って届かなくなっていた分岐（生存確認の打ち切り、入力機器の
+  ポートの作り直しの予約 `reset_force`）を消した。生存確認の返事は 2 秒 -> 6 秒待つ（TinyUSB マスターが制御転送を 5 秒で
+  自分で打ち切るまで待つ。2 秒ではまだ待っている間に「返らなかった」と数えていた）。実機: 起動で 5 台・host_restart 0、
+  `test_device` 20/20（通し 2 回のうち 1 回は起動直後の `help_pages` が時間の揺れで FAIL、単独 3/3 PASS）。

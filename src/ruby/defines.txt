@@ -1,0 +1,19 @@
+# mruby/c・コンパイラ・Prism のビルドの設定（本体の CMakeLists.txt とホスト試験 scripts/test_ruby.py の両方が読む。SPEC_mruby.md）
+# 1 行に 1 つ。# から後ろは読み飛ばす
+MRC_TARGET_MRUBYC
+PRISM_XALLOCATOR
+# コンパイラの stdio（バイトコードの表示・ファイルへの書き出し）を外す。newlib の stdio と malloc 一式が SRAM に入るため
+MRC_NO_STDIO
+# Prism の使わない機能を外す（コードを小さく）
+PRISM_EXCLUDE_SERIALIZATION
+PRISM_EXCLUDE_JSON
+PRISM_EXCLUDE_PRETTYPRINT
+PRISM_EXCLUDE_PACK
+PRISM_ENCODING_EXCLUDE_FULL
+# 入れ子の上限（構文解析とコード生成は C の再帰。スタックは PSRAM に 32KB）
+PRISM_DEPTH_MAXIMUM=48
+# mruby/c
+MRBC_SYMBOL_TABLE_EXTERNAL
+MAX_SYMBOLS_COUNT=1024
+MRBC_USE_MATH=1
+MRBC_USE_STRING_UTF8=1

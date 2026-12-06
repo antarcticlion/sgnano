@@ -1,4 +1,4 @@
-' 画面モード 9（ローレゾ M7 + BG1 文字 + BG2 スクロール遠景 + OBJ）の見本（2026-11-29、α3。docs/lowres_extended_guide.md）
+' 画面モード 9（ローレゾ M7 + BG1 文字 + BG2 スクロール遠景 + OBJ）の見本（2026-11-29、α3。SPEC_lowres_m7.md）
 '
 ' BG 3 面構成: BG0=M7 アフィン面（初期値 3D）、BG1=8x8 固定文字、BG2=スクロール遠景（空・雲・山）、OBJ=16x16 玉 8 個。
 ' キー: d = 3D 床 / 2D 回転切替、o = wrap / transparent 切替、m = BGM 一時停止、p = 止める・動かす、q / ESC = 終わり

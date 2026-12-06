@@ -1,0 +1,35 @@
+# sgnano の API 文書。`ninja reports` から呼ばれる（scripts/make_docs.sh）。
+# 対象は自前のソースだけ（pico-sdk と TinyUSB は入れない）。
+PROJECT_NAME           = sgnano
+PROJECT_BRIEF          = "RP2350B 1個で作るビデオコンソール"
+OUTPUT_DIRECTORY       = build/reports/doxygen
+OUTPUT_LANGUAGE        = Japanese
+INPUT                  = src
+FILE_PATTERNS          = *.c *.h
+RECURSIVE              = YES
+EXCLUDE_PATTERNS       = */host_lowres/* */fonts/*
+# 書いていないものも一覧に出す（どこに註釈が無いかが分かる）
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+OPTIMIZE_OUTPUT_FOR_C  = YES
+JAVADOC_AUTOBRIEF      = YES
+# 日本語のコメントをそのまま読む
+INPUT_ENCODING         = UTF-8
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+# 2026-10-25: RTF（docx の中間形式）はやめた（ユーザー判断）。日本語の RTF はシフト JIS に無い字（µ など）の行で崩れ、
+# LibreOffice が読めず、変換も 1 時間を越えた。API 文書は HTML だけ
+GENERATE_RTF           = NO
+# graphviz が入っていないので図は作らない（入れたら HAVE_DOT=YES にする）
+HAVE_DOT               = YES
+CALL_GRAPH             = YES
+CALLER_GRAPH           = YES
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO
+
+# ---- 独自タグ（申し送り 2.7）----
+# 「割り込みハンドラと描画関数は SRAM に置き、フラッシュ上の関数を呼ばない」という
+# プロジェクトの決まりを、文書上の台帳にする。Doxygen が一覧ページを自動生成する。
+ALIASES += "sram=\xrefitem sram \"SRAM配置\" \"SRAMに置く関数\""
+ALIASES += "isr=\xrefitem isr \"割り込み文脈\" \"割り込みから呼ばれる関数\""
+ALIASES += "core1=\xrefitem core1 \"core1\" \"core1で動く関数\""

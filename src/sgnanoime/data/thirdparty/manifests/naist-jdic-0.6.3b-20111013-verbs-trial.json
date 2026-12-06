@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "date": "2026-11-02",
+  "source": {
+    "name": "naist-jdic",
+    "version": "0.6.3b-20111013",
+    "url": "http://sourceforge.jp/projects/naist-jdic/",
+    "files": [
+      {
+        "path": "naist-jdic.csv",
+        "bytes": 57277787,
+        "sha256": "5f61f50e1cf02daf263ff7ed5a83d086233f70fd7843ad6b412adcd7ff4bf199"
+      },
+      {
+        "path": "COPYING",
+        "bytes": 1542,
+        "sha256": "44702a15d9c0da7e3d1a5c1ad78e2e9ca7abc798587ce41b9df3516937d2d0f9"
+      }
+    ]
+  },
+  "license": {
+    "name": "NAIST-jdic (BSD 3-clause)",
+    "file": "data/thirdparty/naist-jdic/COPYING",
+    "sha256": "44702a15d9c0da7e3d1a5c1ad78e2e9ca7abc798587ce41b9df3516937d2d0f9",
+    "bytes": 1542
+  },
+  "tool": {
+    "name": "tools/import_naist_jdic.py",
+    "version": "",
+    "git_commit": "c3315fc"
+  },
+  "transformations": [
+    {
+      "step": "decode",
+      "from": "euc-jp",
+      "to": "utf-8"
+    },
+    {
+      "step": "parse",
+      "format": "naist-jdic-csv",
+      "rows_read": 485863
+    },
+    {
+      "step": "reading",
+      "column": 11,
+      "rule": "katakana_to_hiragana"
+    },
+    {
+      "step": "filter",
+      "rule": "surface_ok + kana reading",
+      "dropped": 116
+    },
+    {
+      "step": "pos_map",
+      "to": "UniDic-style classes",
+      "skipped": 88858,
+      "verbs": true
+    },
+    {
+      "step": "cost",
+      "rule": "source+3000 / proper+2500 / noun+1500 / adj+1000 / katakana+1500 / latin+2500",
+      "source_penalty": 3000,
+      "only_proper": false
+    },
+    {
+      "step": "dedup",
+      "key": [
+        "reading",
+        "surface",
+        "pos",
+        "ctype",
+        "cform"
+      ],
+      "kept": 388614
+    }
+  ],
+  "output": {
+    "path": "data/thirdparty/naist-jdic/naist-jdic-verbs-trial.tsv",
+    "bytes": 27390673,
+    "sha256": "6c688b0118735174b7a67305f0b91c815b22f612df3c7ae70944f90053db7caa",
+    "note": "trial intermediate TSV; not committed (reproducible with tools/import_naist_jdic.py --include-verbs --include-adjectives)"
+  },
+  "notes": "Intermediate TSV for review.  Keep COPYING verbatim and record this manifest with the generated dictionary."
+}

@@ -1,4 +1,4 @@
-10 REM Primitive drawing (2026-11-13, ABI 5.3): the Machine drawing members checked with PGet.
+10 REM Primitive drawing (2026-11-13, SPEC_gfx.md): the Machine drawing members checked with PGet.
 20 REM The same checks as samples/ruby/gfx.rb and samples/python/gfx.py (points through PtClear / PtAdd).
 30 NG = 0
 40 Machine.Mode = 2: Machine.FbClear 0

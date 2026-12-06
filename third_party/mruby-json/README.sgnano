@@ -1,0 +1,9 @@
+mruby-json (mattn/mruby-json) を sgnano に取り込んだもの（2026-11-02）。
+
+- 取得元: https://github.com/mattn/mruby-json
+- 版: b9871a463a1c7b7c81a3100aa128a17539ad7e53（2026-09-23）
+- ライセンス: MIT（mruby-json）、parson は MIT（src/parson.c の頭）
+- sgnano の手直し:
+  - parson の malloc/free を mrb_malloc/mrb_free に（ファームでは PSRAM の mruby ヒープ）。
+  - MRB_DISABLE_STDIO を定義し、parson のファイル入出力（fopen/fputs）を外す。
+- 試験: `samples/ruby/gems2.rb`（JSON.parse / generate）をホストと実機で。

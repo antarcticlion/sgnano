@@ -1,0 +1,102 @@
+; sgnano VGA 出力（640x480@60Hz、1ドット = 12 sysclk、HTOTAL=801）
+;
+; 前提: clk_sys = 302.4MHz、両SMとも分周 1。
+; 1ライン = 801ドット x 12 = 9612 sysclk（表示640+FP16+同期96+BP49）。t=0 を HSYNC 立ち下がりのサイクルとする。
+;
+; ---- HSYNC用SM（side-set = HSYNC） ----
+;   t=0     HSYNC を Low にし、CPU向け IRQ フラグ0 を発報（ライン割り込み）
+;   t=1152  HSYNC を High に戻す（同期 96ドット x 12）
+;   t=1738  RGB用SM向け IRQ フラグ4 を発報（内部専用。CPUには届かない）
+;   t=9612  次ラインの t=0 に戻る
+;   IRQ 発報の命令が実行されたサイクルを c とすると、待機中の "wait 1 irq 4" は
+;   c+1 で完了し、その次の "out" が c+2 で実行される。よって最初のピクセルは
+;   t=1738+2=1740（= 同期96+バックポーチ49 ドット = 145x12）から出る。
+;
+; ---- RGB用SM ----
+;   FIFOの1ワード(32bit)=2ピクセル。ピクセルは下位16bitから順に out される。
+;   OUT のピン数は 15（GP1..GP15）に設定するため、bit15 は出力されない。
+;   1ループ = out(12clk) + out(11clk) + jmp(1clk) = 24clk = 2ピクセル。x=319 で 320回 = 640ピクセル。
+;   ループ後に RGB=0（黒）にして、次ラインの IRQ フラグ4 を待つ。
+;   ※ y レジスタには初期化時に CPU が 319 を設定する（vga.c 参照）。
+
+.program vga_hsync
+.side_set 1
+
+; --- 同期期間（Low）1152 clk ---
+    irq nowait 0        side 0          ; 1clk  (t=0)
+    set x, 31           side 0          ; 1
+lp_s1:
+    jmp x--, lp_s1      side 0 [15]     ; 32 x 16 = 512
+    set x, 31           side 0          ; 1
+lp_s2:
+    jmp x--, lp_s2      side 0 [15]     ; 512
+    set x, 6            side 0          ; 1
+lp_s3:
+    jmp x--, lp_s3      side 0 [15]     ; 7 x 16 = 112
+    nop                 side 0 [11]     ; 12          合計 1+1+512+1+512+1+112+12 = 1152
+
+; --- バックポーチ前半（High）586 clk（t=1152..1737） ---
+    set x, 31           side 1          ; 1
+lp_b1:
+    jmp x--, lp_b1      side 1 [15]     ; 512
+    set x, 3            side 1          ; 1
+lp_b2:
+    jmp x--, lp_b2      side 1 [15]     ; 4 x 16 = 64
+    nop                 side 1 [7]      ; 8           合計 1+512+1+64+8 = 586
+
+; --- t=1738: RGB用SMの表示開始を知らせる ---
+    irq nowait 4        side 1          ; 1
+
+; --- 残り 7873 clk（t=1739..9611）: 表示期間 + フロントポーチ ---
+    set y, 14           side 1          ; 1
+lp_o:
+    set x, 31           side 1          ; 1
+lp_i:
+    jmp x--, lp_i       side 1 [15]     ; 512
+    jmp y--, lp_o       side 1          ; 1  外周 1回 = 514clk x 15回 = 7710
+    set x, 9            side 1          ; 1
+lp_f:
+    jmp x--, lp_f       side 1 [15]     ; 10 x 16 = 160
+    nop                 side 1          ; 1           合計 1+7710+1+160+1 = 7873
+
+; 総計 1152+586+1+7873 = 9612 clk
+
+.program vga_rgb
+
+; 【重要】wait の前に irq clear 4 を入れてある。
+; TX FIFO が一度でも枯渇して1ライン分の出力が遅れると、次のフラグ4が立ったあとに
+; ここへ到達することになる。そのまま wait すると「既に立っている」ので素通りし、
+; 以後このSMは 7682clk/ライン で自走してしまう（ライン長 9612clk より短い）。
+; するとデータが追いつかず毎ライン枯渇し、ずれたまま安定してしまって自力では戻らない。
+; 待つ前に取り残しのフラグを捨てれば、次のラインの先頭で必ず同期し直せる（1ライン分だけ黒くなる）。
+; 正常時はこの命令は t=9422 あたりで実行され、次のフラグ4（t=11350）より前なので影響しない。
+.wrap_target
+    mov x, y                            ; x = 319（1ラインの2ピクセル組数 - 1）
+    irq clear 4                         ; 取り残したフラグを捨てる（ライン同期の取り直し）
+    wait 1 irq 4                        ; HSYNC用SMの通知待ち（完了後にフラグは自動クリア）
+lp_px:
+    out pins, 16        [11]            ; 奇数ピクセル: 12clk
+    out pins, 16        [10]            ; 偶数ピクセル: 11clk
+    jmp x--, lp_px                      ; 1clk（偶数ピクセルの最終サイクル）
+    mov pins, null                      ; 640ピクセル出力後、黒にする
+.wrap
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+static inline pio_sm_config vga_hsync_program_get_default_config_ex(uint offset, uint hsync_pin) {
+    pio_sm_config c = vga_hsync_program_get_default_config(offset);
+    sm_config_set_sideset_pins(&c, hsync_pin);
+    sm_config_set_clkdiv_int_frac(&c, 1, 0);
+    return c;
+}
+
+static inline pio_sm_config vga_rgb_program_get_default_config_ex(uint offset, uint rgb_base) {
+    pio_sm_config c = vga_rgb_program_get_default_config(offset);
+    sm_config_set_out_pins(&c, rgb_base, 15);
+    sm_config_set_out_shift(&c, true, true, 32);   // 右シフト、autopull、閾値32
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);  // TX FIFO 8ワード
+    sm_config_set_clkdiv_int_frac(&c, 1, 0);
+    return c;
+}
+%}

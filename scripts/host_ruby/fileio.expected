@@ -1,0 +1,40 @@
+cwd A:/
+line1
+line2
+line3
+4
+20
+["line1\n", "line2\n", "line3\n", "4\n"]
+> line1
+> line2
+> line3
+> 4
+"line1\n"
+"l"
+105
+"4\n"
+true
+"line1"
+256
+0
+255
+[9, 88, 89, 90, 13]
+true
+true
+true
+false
+["b.bin", "c.txt"]
+"deep"
+"z.rb"
+"z"
+"x/y"
+".gz"
+"A:/rbtest/c.txt"
+ENOENT ok
+EEXIST ok
+rmdir refused (Errno::ENOTEMPTY)
+stdout ok
+chain 1
+nil
+false
+done

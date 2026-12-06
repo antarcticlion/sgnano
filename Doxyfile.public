@@ -1,0 +1,31 @@
+# 公開用の詳細設計（2026-12-06、α3。ソースと一緒に公開する）。社内用の Doxyfile を元に、
+# 表紙（docs/design/mainpage.md）・SDK の公開 API・版の名前を足し、取り込んだ外の部品と作業フォルダを外す。
+#   doxygen Doxyfile.public   -> build/design/html/index.html
+@INCLUDE               = Doxyfile
+PROJECT_NAME           = "sgnano"
+PROJECT_NUMBER         = "alpha3-2026.12"
+PROJECT_BRIEF          = "RP2350B 1個で作るビデオコンソール — ファームウェア詳細設計"
+OUTPUT_DIRECTORY       = build/design
+INPUT                  = docs/design/mainpage.md src sdk/sgx/include
+FILE_PATTERNS          = *.c *.h   # 表紙の .md は INPUT に名指し（src の中の .md は読まない）
+USE_MDFILE_AS_MAINPAGE = docs/design/mainpage.md
+EXCLUDE_PATTERNS       = */host_lowres/* */fonts/* */build/* */third_party/* */thirdparty/* */data/* \
+                         */tests/* *_image.h */UPSTREAM.md */README*.md
+FULL_PATH_NAMES        = YES
+STRIP_FROM_PATH        = .
+SOURCE_BROWSER         = NO   # ソースは一緒に公開するので写さない（大きさを抑える）
+INLINE_SOURCES         = NO
+REFERENCED_BY_RELATION = YES
+REFERENCES_RELATION    = YES
+SEARCHENGINE           = YES
+GENERATE_TREEVIEW      = YES
+CALL_GRAPH             = NO   # 全関数の呼び出しの図は 1 万枚を越え 850MB 超になった。関係はリンクの一覧（REFERENCES）で
+CALLER_GRAPH           = NO
+INCLUDE_GRAPH          = NO
+INCLUDED_BY_GRAPH      = NO
+DIRECTORY_GRAPH        = YES
+DOT_NUM_THREADS        = 8
+DOT_IMAGE_FORMAT       = svg
+INTERACTIVE_SVG        = NO
+DOT_GRAPH_MAX_NODES    = 60
+WARN_LOGFILE           = build/design/warnings.log

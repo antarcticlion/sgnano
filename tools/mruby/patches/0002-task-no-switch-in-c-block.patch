@@ -1,0 +1,33 @@
+--- a/src/vm.c
++++ b/src/vm.c
+@@ -1558,8 +1558,29 @@
+ #ifdef MRB_USE_TASK_SCHEDULER
+ /* sgnano: do not switch while an exception is pending (between L_RAISE and OP_EXCEPT);
+    mrb_vm_exec clears mrb->exc on resume, so the rescue clause would see nil */
++/* sgnano: do not switch while running a block that a C function called (mrb_yield from Array.new,
++   each, map ...). Returning here would cut the block short and hand nil to the C function, and the
++   resumed task would later return into the C frame that no longer exists (HardFault). Instead, the
++   slice ends in place: sgnano_task_nested_slice() yields to the application loop, and we go on. */
++/* the default does nothing (host tools); the firmware defines it (src/ruby/mrb/rbcore_mrb.c) */
++__attribute__((weak)) void sgnano_task_nested_slice(mrb_state *mrb) { (void)mrb; }
++static mrb_bool
++sgnano_in_c_boundary(mrb_state *mrb)
++{
++  for (const mrb_callinfo *ci = mrb->c->ci; ci >= mrb->c->cibase; ci--) {
++    if (ci->cci > 0) return TRUE;
++  }
++  return FALSE;
++}
+ #define RETURN_IF_TASK_STOPPED(mrb) do { \
+-  if (((mrb)->task.switching && !(mrb)->exc) || (mrb)->c->status == MRB_TASK_STOPPED) \
++  if ((mrb)->task.switching && !(mrb)->exc) { \
++    if ((mrb)->c != (mrb)->root_c && sgnano_in_c_boundary(mrb)) { \
++      (mrb)->task.switching = FALSE; \
++      sgnano_task_nested_slice(mrb); \
++    } \
++    else return mrb_nil_value(); \
++  } \
++  else if ((mrb)->c->status == MRB_TASK_STOPPED) \
+     return mrb_nil_value(); \
+ } while (0)
+ #define TASK_STOP(mrb) do { \

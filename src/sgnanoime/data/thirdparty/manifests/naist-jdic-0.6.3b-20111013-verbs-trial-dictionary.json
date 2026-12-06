@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "date": "2026-11-02",
+  "source_manifest": "data/thirdparty/manifests/naist-jdic-0.6.3b-20111013-verbs-trial.json",
+  "build_tool": "tools/build_dict.py",
+  "scope": "NAIST-jdic all nouns + verbs + adjectives + common_words (trial)",
+  "output": {
+    "path": "/tmp/sgnanoime-verbs.dic",
+    "revision": "R01.004",
+    "bytes": 8806908,
+    "sha256": "8dc3f9b6c9655e0edb7221aee0fd680296ba81d61ade401809439d84ca6b1fcc",
+    "entries": 347188,
+    "readings": 182891,
+    "classes": 138
+  },
+  "base": {
+    "path": "data/sgnanoime.dic",
+    "revision": "R01.004",
+    "bytes": 7410544,
+    "sha256": "a669d5e6b72ddbda331cd45232f6587ff584174fc0e06caf2727e875cc0839af",
+    "entries": 288834,
+    "readings": 163044,
+    "classes": 142
+  },
+  "evaluation": {
+    "dev": "52/52",
+    "holdout": "57/78",
+    "note": "Same top-1 results as R01.004; no word changed rank on the holdout set."
+  },
+  "adopted": false,
+  "reason": "No top-1 improvement and the dictionary grows from 7,410,544 to 8,806,908 bytes (7.07 to 8.40 MiB). Keep R01.004."
+}

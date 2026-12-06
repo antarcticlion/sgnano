@@ -1,0 +1,34 @@
+--- a/src/gc.c
++++ b/src/gc.c
+@@ -1373,14 +1373,28 @@
+   }
+ }
+ 
++/* sgnano: a full GC cannot yield to the application loop, and on a slow core (the display makes the CPU
++   wait while it reads the framebuffer) it took up to about 0.5 s and the watchdog restarted the board.
++   The firmware is told when one begins and ends (src/ruby/mrb/rbcore_mrb.c); the default does nothing. */
++__attribute__((weak)) void sgnano_gc_begin(mrb_state *mrb) { (void)mrb; }
++__attribute__((weak)) void sgnano_gc_end(mrb_state *mrb) { (void)mrb; }
++
+ /* Perform a full gc cycle */
++static void full_gc_body(mrb_state *mrb);
+ MRB_API void
+ mrb_full_gc(mrb_state *mrb)
+ {
+-  mrb_gc *gc = &mrb->gc;
+-
+   if (!mrb->c) return;
+-  if (gc->disabled || gc->iterating) return;
++  if (mrb->gc.disabled || mrb->gc.iterating) return;
++  sgnano_gc_begin(mrb);
++  full_gc_body(mrb);
++  sgnano_gc_end(mrb);
++}
++
++static void
++full_gc_body(mrb_state *mrb)
++{
++  mrb_gc *gc = &mrb->gc;
+ 
+   if (is_generational(gc)) {
+     /* clear all the old objects back to young */

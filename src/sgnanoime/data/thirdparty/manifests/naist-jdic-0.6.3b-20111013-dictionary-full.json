@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "date": "2026-11-02",
+  "source_manifest": "data/thirdparty/manifests/naist-jdic-0.6.3b-20111013-all-nouns.json",
+  "build_tool": "tools/build_dict.py",
+  "scope": "NAIST-jdic all nouns + common_words",
+  "output": {
+    "path": "data/sgnanoime.dic",
+    "revision": "R01.004",
+    "bytes": 7410544,
+    "sha256": "a669d5e6b72ddbda331cd45232f6587ff584174fc0e06caf2727e875cc0839af"
+  },
+  "notes": "Full noun integration. Verbs/adjectives from NAIST are not included yet."
+}

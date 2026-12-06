@@ -407,7 +407,7 @@ printf を1行足しただけで **SRAM が 5,108 バイト足りなくなった
 - この測定の1回目の書き込みで、また**ファームが起動しない**症状が出た（積み残しの3番）。そのときは GP0 を読んでいなかった。
   判定の道具（一時ファイル）は、起動していないと分かったら GP0 の入力レベル・パッド・IO の状態と両コアの PC も読むようにした。
 
-### 表示用メモリのアリーナ（vmem、2026-10-03）— 仕様メモ（内部）の P1〜P4
+### 表示用メモリのアリーナ（vmem、2026-10-03）— SPEC_vram_alloc.md の P1〜P4
 **狙い**: SRAM の残りが 1,376 B、4KB の崖まで 764 B しかなかった。表示用のバッファを、使うときに・使う大きさで置けるようにする。
 申し送り 2.6 の「アリーナは採らない」は、最大の消費をモード5 が決めるという点ではいまも正しい。狙いは「大きさを選べる」と「崖を消す」。
 
@@ -441,7 +441,7 @@ P1 と P2 は一緒に作って確かめた。**bisect のときは P1 を飛ば
 リセット直後の GP0（PSRAM の CS）がプルダウンで Low になり、ブートROM のフラッシュ読み出しの最中に PSRAM が選ばれたまま、
 という仮説と合う。**基板に GP0 のプルアップ（例 10kΩ）を足せば直る見込み。**
 
-### PSRAM のアリーナ（2026-10-04、仕様メモ（内部）の P6）
+### PSRAM のアリーナ（2026-10-04、SPEC_vram_alloc.md の P6）
 `vmem.c` を「アリーナ1つぶんの構造体（`arena_t`）」で動くように書き換え、SRAM 用（`vmem_*`、従来どおり）と
 PSRAM 用（`pmem_*`）の2つを持つ。PSRAM 側は見張りの語を書かない（PSRAM への CPU の書き込みには時間帯の決まりがある）。
 - 起動時に `psram_init()` が通れば `pmem_init_default()`（PSRAM 全体 8MB、非キャッシュ窓）。
@@ -473,7 +473,7 @@ SRAM の実行時の空きが 2,760 B まで減ったので、RAM に載って�
   切り替えのときの数回は、グリフの展開がフォント ROM（フラッシュ）を読んでキャッシュから文字列を追い出すためと見ている。
 - 実行時の空き（モード5）: **2,760 B → 26,056 B**。全部 RAM に戻すなら `-DSGNANO_STR_IN_FLASH=OFF`。
 
-### 【2026-10-04】アプリの作業領域（`app_alloc`、仕様メモ（内部） の項目7）
+### 【2026-10-04】アプリの作業領域（`app_alloc`、`SPEC_vram_alloc.md` の項目7）
 - `src/mem/appmem.c` / `appmem.h`。アリーナから**面と同じ寿命**（返すまで持つ）でアプリに配る口。
   - `app_alloc` / `app_free` は SRAM のアリーナ（`vmem_*`）、`app_alloc_psram` / `app_free_psram` は PSRAM のアリーナ（`pmem_*`）
   - アプリが取ったもの（最大16個）を記録し、`app_free_all()` でまとめて返せる（アプリを切り替えるとき・返し忘れの掃除）。
@@ -598,7 +598,7 @@ SRAM の実行時の空きが 2,760 B まで減ったので、RAM に載って�
 
 ## 2026-10-23 切り分けの道具（プロファイル・全経過の USB のログ・前の版との比べ）
 - **プロファイル** `scripts/mbprof.py [elf] [-n 周期の数]`: M33BEATOS の数える役が 1 秒ごとに残す各タスクの数（走り出した回数・自分で数えた回数・走った割合・状態）を、
-  SWD で止めずに読んで表にする（仕様メモ（内部））。デッドロック・飢えはこれで見える（USB 99.5%・アプリ 0% で、`tuh_task` が抜けないのが分かった）
+  SWD で止めずに読んで表にする（`SPEC_m33beatos.md`）。デッドロック・飢えはこれで見える（USB 99.5%・アプリ 0% で、`tuh_task` が抜けないのが分かった）
 - **全経過の USB のログ**: `cmake -B build_usbdiag -DSGNANO_USB_DEBUG=2 -DSGNANO_USB_LOG_BYTES=16384`。RAM のログ（`usblog_keep`、16KB）を SWD で止めずに読み出す
   （作業用の `ulogread.py`）。全経過の段は量が多く、起動から 3 秒で一周する。見張りの生存確認が毎秒ログを埋めるので、列挙を見るなら起動から 3〜10 秒の間に何度か読む
 - **ウォッチドッグを切った診断用のビルド**: `-DSGNANO_WATCHDOG_MS=0`（`build_nowdt/`）。止まったまま待たせて、両コアの PC・タスクの状態・ロックの持ち主を読む
@@ -674,7 +674,82 @@ SRAM の実行時の空きが 2,760 B まで減ったので、RAM に載って�
   - `sys_dir[260]` をやめて `rbfh_cwd()` に（SRAM も 260 B 減った）
 - GCC 14 の `-fanalyzer`（`scripts/analyze_gcc.sh`）: 組み立ては既知の `check_sram_funcs.py` 2 件（`isofs.c` の `begin`）で止まるが SARIF は出る。
   自前コードの新しい指摘は無し。残る 27 件は既知の誤検知（`fstr.c`・`ime.c`・`sgx.c` の `S`）と、画面の欄に収めるための `-Wformat-truncation`
-  （意図的な切り詰め）と SDK / third_party のもの。
+  （意図的な切り詰め）と SDK / third_party のもの。（2 件は 2026-11-19 に解消。下の節）
+
+## 2026-11-19: GCC 14 の SRAM 検査 2 件を直した（積み残し #66 の (1)）
+
+- **落ちていた 2 件**（GCC 14.2.1、`build14`）: `begin -> app_alloc` と `begin -> app_free`。
+  `src/input/isofs.c` の static な `begin` が、`src/app/crash.c` の `__not_in_flash_func(begin)` と**同名**なのが原因。
+  `check_sram_funcs.py` は関数を名前で集める（`want`）ので、GCC 10 が `begin.part.0` に分けるのに対し GCC 14 は `begin` のまま残すと、
+  isofs の（熱くない）確保が「熱い経路の確保」として見える。関数の置き場は変えていない。
+- **直し方**: `isofs.c` の `begin` を **`isofs_begin` に改名**（`png.c` の `feed` -> `inflate_feed` と同じ理由。2026-11-07 の節）。
+  `noinline` を付けると GCC 10 でも記号が残って**両方で落ちる**ので採らない。確保の関数を SRAM に置く案も、置き場の決まり（`ld/placement.cmake`）に反する。
+- **確かめ**: GCC 14 と GCC 10.3.1 の両方で `check_sram_funcs.py` が `OK`（対象 109 関数）。`check_music_ovl.py` も両方 OK。
+  ホスト試験は `test_isofs.py`（Joliet あり・なし）・`test_vmem.py`・`test_fs_util.py`・`test_fs.py`・`test_part.py`・`test_msc2048.py` が OK。
+
+### GCC 14 で SRAM を測る手順（実機を使わない所まで）
+
+GCC 10.3.1 は `/usr/bin/arm-none-eabi-gcc`、GCC 14.2.1 は
+`$HOME/toolchains/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin`。**別の build ディレクトリ**を使う。
+`build_mruby` は 2026-11-19 の時点では GCC 10 で組んだものを共有してよい（コードはフラッシュなので SRAM の比較には効かない。
+本番を切り替えるときは (4) のとおり組み直す）。
+
+```
+cmake -S . -B build10 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -Dpicotool_DIR=$PWD/build/_deps/picotool
+cmake -S . -B build14 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DPICO_TOOLCHAIN_PATH=$HOME/toolchains/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin \
+      -Dpicotool_DIR=$PWD/build/_deps/picotool
+cmake --build build10 -j4 && cmake --build build14 -j4
+python3 scripts/sram_report.py build14/sgnano.elf.map -o build14/reports/sram.md
+python3 scripts/check_sram_funcs.py build10/sgnano.elf --src src
+python3 scripts/check_sram_funcs.py build14/sgnano.elf --src src
+```
+
+- **2026-11-19 の実測**（`-O3`、既定の `copy_to_ram` + `SGNANO_STR_IN_FLASH`）:
+
+  | | GCC 10.3.1 | GCC 14.2.1 | 差 |
+  |---|---:|---:|---:|
+  | RAM 合計 | 341,124 B | **353,268 B** | **+12,144 B** |
+  | RAM 残り | 183,164 B | **171,020 B** | -12,144 B |
+  | うち貸せる VGM のオーバーレイ | 56,075 B | 59,751 B | +3,676 B |
+  | `.text` | 170,142 B | 181,078 B | +10,936 B |
+  | `.rodata`（RAM） | 18,857 B | 18,884 B | +27 B |
+  | `.data` | 27,547 B | 28,400 B | +853 B |
+  | `.bss` | 98,362 B | 98,671 B | +309 B |
+
+  2026-09-27 の比較では +12 B だったが、いまの木では **+12 KB**（GCC 14 がインライン化を控え、`.text` が増えた）。
+  残りは 171 KB あり、リンクは通る。**ローレゾ面が取れるかは実機で確かめること**（下の残り）。
+- **マージ後の再測（2026-11-19、music75 + audioasm + gcc14）**:
+
+  | | GCC 10.3.1 | GCC 14.2.1 | 差 |
+  |---|---:|---:|---:|
+  | RAM 合計 | **331,912 B** | **343,540 B** | **+11,628 B** |
+  | RAM 残り | 192,376 B | 180,748 B | -11,628 B |
+  | うち貸せる VGM のオーバーレイ | 56,075 B | 59,751 B | +3,676 B |
+  | 書き込む像 | 4,223,444 B | 4,214,900 B | -8,544 B |
+
+  `check_sram_funcs.py` は GCC 10 / 14 とも OK（対象 110 関数）、`check_music_ovl.py` も両方 OK。
+  **本番は GCC 10.3.1 のまま**（2026-11-19 ユーザー判断）。
+
+### GCC 14 への移行方針（2026-11-19 ユーザー判断）
+
+- GCC 14 でビルドを通すための修正（`isofs_begin` への改名、`bitmap8.c` のキャスト、`sndseq.c` の `<stdio.h>`）は
+  **本番の木に入れてよい**。
+- ただし **本番のコンパイラは GCC 10.3.1 のまま**。GCC 14 は比較用の `build14` だけ。
+- **リリースのたびに** GCC 10 / 14 の両方を組み、`check_sram_funcs.py`・`check_music_ovl.py`・
+  `sram_report.py` の RAM 合計と VGM オーバーレイを記録する。差が縮んだか、実機のローレゾ面・`pair_max`・
+  `underrun`・`fifo_stall` が同等かを比べ、**同等になったら切り替えの時期を決める**。
+- 直近の差: RAM 331,912 B -> 343,540 B（+11,628 B、うち VGM オーバーレイ +3,676 B）。
+  主な増加は GCC 14 がインライン化を控えることによる `.text` の増加。
+- **GCC 14 のビルドを塞いでいた別の 2 件も直した**（#66 の (1) とは別。2026-11-19）:
+  1. `src/video/bitmap8.c:151` の `B_cached ? uncached_ptr(B) : B` が `uint8_t *` と `bm8_t *` の混ざった条件式だった。
+     GCC 14 は `-Wincompatible-pointer-types` を既定で誤りにする。`(uint8_t *)B` で型をそろえた（意味は変えない）。
+  2. `src/audio/sndseq.c` の `printf` が `<stdio.h>` を読んでいなかった（GCC 14 は暗黙の宣言を誤りにする）。`<stdio.h>` を足した。
+  これで **`-Wno-error=incompatible-pointer-types` などの一時しのぎは要らない**。GCC 14.2.1 のまっさらな構成でリンクまで通り、
+  `check_sram_funcs.py` も `check_music_ovl.py` も OK（上の実測はこの構成で取り直した）。
+- **実機でまだ見ること**（この節の作業では実機を使っていない）: モード 5・3・4 でローレゾ面が取れるか（`[mem]` の空き）、
+  `pair_max`・`underrun`・`fifo_stall`、3 言語の bench、CD 再生と ZMODEM、`libmruby.a`・MicroPython・SGX のアプリの組み直し。
 
 ## 2026-11-06 アリーナ（vmem / pmem）の排他
 
@@ -835,3 +910,298 @@ mplay の OGG でテキスト面とスペクトログラムを両立させるた
   に取り直して、また slow loop 2.27 秒で FAIL した）。(6) 音楽の SRAM の余裕は 24KB。
 - 最終（実機）: テスト用アプリの mode4/5_vgm・mode5 はローレゾ面 32KB・16 本、テキストの行 15、VGM / MIDI が鳴る（VGM 版は 16 行目が 1 行ぶん
   足りないことがある: 終わりの空き 2.5KB が割れている）。jumps_vgm も 32KB で VGM。負荷試験 PASS x 2（往復 76 回ずつ、fps 59.6、slow loop なし）。
+
+### 2026-11-18 SRAM の断片化: 一覧の名前の置き場を PSRAM へ、ビュアーの索引をファイルの行数に
+
+- きっかけ: exFAT の A: を開くと `fs bounce`（4KB）が取れず、ファイラーが一覧の置き場を返して読み直す。
+  読み直した一覧は `smaller buffers (entries 256)` に落ちていた（`MEM` の空きは 6,468 + 13,632 + 40,068 B）。
+- 一覧の 3 つの置き場は entries 512 件 = 10,244 B、names 8KB = 8,196 B、order 512 件 = 1,028 B の合計 19,468 B。
+  コンパクションで作れた最大の連続空きは 17,740 B だったので、**名前を SRAM に置く限り 512 件には入らない**
+  （entries + names = 18,440 B）。取る順番や上端から取るだけでは解決しない。
+- 対処: names を `app_alloc_psram` へ（`rbfs.c` の `ruby dir ents` / `ruby dir names` と同じ）。読むのも書くのも
+  アプリ時間だけ（一覧の読み込み・並べ替え・描画）。SRAM は entries + order = 11,272 B になり、17,740 B に入る。
+- あわせて: 一覧の確保が失敗したとき、段を落とす前に 1 回だけ `vmem_compact_request`（求めるのは合計ではなく
+  1 つずつの最大。合計を求めると必ず abort した）。ビュアーの `text syntax line`（516 B）は PSRAM へ
+  （貸せる音楽の区画の中に取られて区画を分断しない）。
+- 実機（`alpha2-dev+g8da980a`、ファイラー Rev01.130）: `MEM` は `filer entries` 10,244 B（SRAM）・
+  `filer order` 1,028 B（SRAM）・`filer names` 8,192 B（PSRAM）。起動ログに `fs bounce` の失敗・`compact`・
+  `smaller buffers` は出ない。一覧の写し（900 KB）と、29 バイトのファイルをビュアーで開いた写し（900 KB、
+  `text index` 120 B・`text syntax` 30 B・`text syntax line` 512 B は PSRAM）を確認。
+- 残り: SRAM の空きがさらに細かい場合（`fs bounce` 4KB が取れない）は、従来どおり一覧を返して読み直す道で処理する。
+
+### 2026-11-18 同じ区画の exFAT / NTFS の大きいコピー（#80）
+
+- 症状: 同じ exFAT の C: の中で 8,671,566 B を COPY すると、約 2.3 秒で
+  `could not copy bigcopy3.bin: read error (partial: ~sgXXXXX.tmp)`。`[fcopy] source fs msc=0, destination msc=0, same=1`。
+- 原因: 同じ区画では `C.dvol = fs_vol(0)`（読み出し元と同じ `fsvol_t`）になり、PSRAM の最大空きに入らないので
+  `C.chunked`（1MB の環で読み書きを交互に）を選んでいた。環がいっぱいになって `C_START` から `start_dst()` を呼ぶ時点で、
+  読み出しのストリームが同じボリュームを `OP_STREAM` のまま使っているため `fs_write` の `begin()` が断り、
+  `fsrc_cancel()` で `src_ok = false` になった結果が「read error」として出ていた（`C_RUN` は `!C.src_ok` を先に見る）。
+- 直し: `fcopy_start` で `same_part`（`v0->msc == dst->idx && v0->part_lba == dst->plba`）を見て、PSRAM に入らない大きさは
+  `C.side = true` にする。side は先に `fs_extents` で置き場の一覧を取り（この時点でボリュームは `OP_NONE` に戻る）、
+  書き手がデータを要るたびに `usbfat_raw_read` で元のセクタを直読みする。読み出しは書き手の `pull` の中だけで始め、
+  fs の書き込みの転送中は `pull` が呼ばれないので、同じ機器への転送が重ならない（`msc512` が直列化する）。別区画（宛先が `fs_vol(1)` など）の `chunked` は変えない。
+- あわせて: `start_dst()` が断ったとき `[fcopy] could not start writing: op=... busy=... err=...` を出し、
+  `C_RUN` で書き始めに失敗したときは「read error」ではなく `C.why` を返す。成功時は結果（CRC32 付き）を
+  `[fcopy] copied ...` としてログへ出す（遠隔の COPY は結果の文を捨てていた）。
+- 実機（`alpha2-dev+g17f0615`、ファイラー Rev01.132、PSRAM の最大空き 3,612,288 B）:
+  - 8,671,566 B の C: -> C: を 3 回。毎回 `CRC32 f0d93f56`、約 31 秒（286〜289 KB/s）。
+  - 読み戻し（`bigcopy4.bin` -> `bigcopy5.bin`）も `f0d93f56` で一致。
+  - 4,194,304 B（8.3MB を SPLIT した .001）も `CRC32 72869964`、読み戻しも一致（14〜18 秒）。
+  - C: -> B:（同じ機器の別区画、FAT32）と C: -> A:（別機器の exFAT）も 282,958 B を `39aefd29` で一致。
+  - `MEM` は `filer names` 8,192 B（PSRAM）、`fs cache` 2,097,152 B、PSRAM の空き 3,700,916 B（最大 3,612,288 B）。
+- 残り: 同じ機器の別区画（exFAT/NTFS どうし）の `chunked` は従来のまま（2026-10-18・11-05 の詰まりの記録がある）。
+  今回は同じ区画だけを side にした。
+
+## 2026-11-18〜19 作業中の変更と検証状況（昨日の変更分と、日付が変わってからの診断）
+
+α2 の作業ツリーと別ブランチで進めている変更。**未検証・未マージのものも含む**。
+
+### メインの作業ツリー（未コミット）
+
+- **アプリのタスクのスタック**: **4KB の SRAM（SCRATCH_X）のまま**。PSRAM のキャッシュ窓 16KB は NTFS の `nw_insert` の
+  UsageFault / STKOF を消したが、LAN + HDD でループが 450〜550ms に遅くなり約 40 秒でウォッチドッグ再起動したため撤回。
+  4KB に戻すと LAN + HDD で 90 秒間安定（`docs/notes/usb.md`）。
+- **NTFS のスタック削減**: `nw_t` に作業場（`fn[576]`・`si[72]`・`tmp[640]`・`offs[256]`）を移した。`-fstack-usage` は
+  `nw_insert` **1,800 → 128B**、`nt_delete_step` **712 → 88B**、`nt_rename_step` **680 → インライン化**。書き込み経路の
+  最大は `nt_write_step` の 152B。`nw_t` は 46,296B（+1,800B）で、足りなければ PSRAM（`docs/notes/storage.md`）。
+- **NTFS の書き込みをファイラーのタスクへ（実機で撤回）**: `fs_poll()` / `fcopy_app_time()` を `filer_task_is_self()` のときだけ
+  回す版を作ったが、`fs_poll()` は一覧・読み出しも進めるため、アプリのタスクから走る遠隔の `LIST` / `STAT` が exFAT / NTFS で
+  30 秒待って `Input/output error` になった。スタック削減で書き込み経路が 152B まで下がったので、**`fs_poll()` は
+  アプリのタスクで回す形に戻した**。**実機確認済み**: LAN + HDD の 60 秒待機と、C:→D:・C:→H:（連続 2 回）・
+  D:→C:・H:→D: の 8.4MB（CRC32 `f0d93f56`）で再起動なし。速度は 200〜219 KB/s。
+- **C（#77・8.4MB 超）の実機確認（2026-11-19）**: NTFS の REN、フォルダ単位コピー（`C:/sgtree` → `D:/`、3/3、8,980KB、
+  46 秒）、`JOIN` の 16.8MB（C:→D: 217 KB/s、C:→H: 206 KB/s、読み戻し 221 KB/s、CRC32 `642fc21c`）、
+  8.4MB の C:→D: を 10 回連続（10/10、213〜218 KB/s、再起動 0）、exFAT→exFAT（C:→C: 250 KB/s、C:→H: 200 KB/s、
+  H:→C: 読み戻し 206 KB/s、すべて `f0d93f56`）。詳細は `docs/notes/storage.md`。
+- **冷たい 7 関数をフラッシュへ**: `usbpad_mount`・`usbmouse_mount`・`inquiry_done`・`w_dir_scanned`・
+  `done_read_format_cap`・`done_read_toc`・`hcd_device_close`。`ld/placement.cmake` の `SGNANO_COLD_FUNCS`。
+  音楽のオーバーレイの開始番地が約 11.7KB 下がり、`check_sram_funcs.py` は OK。
+- **LAN の送受信バッファ**: 起動時に SRAM へ先に確保する `ecm_reserve()`（RX 4KB + TX 1.5KB x 4）。SRAM が足りないときは
+  PSRAM のキャッシュ窓へ回すフォールバック。**LAN + HDD の再起動は、PSRAM 16KB のアプリスタックが原因だった**。
+  4KB に戻し、`fs_poll()` をアプリのタスクで回す形で解決（`docs/notes/usb.md` の 2026-11-19）。
+- **ウォッチドッグの撫で直し**: `usb_lock()` の待ちで撫でる版は、ロックが本当に詰まったときに再起動を
+  隠すので撤去した。`msc512` の完了と `fs_poll` の各段の撫で直しは残した（長い転送・多段の書き込みの安全策）。
+- **足あと（診断、2026-11-19 に撤去）**: `src/net/ecm.c` の LAN の段階を scratch0 の 0x30〜0x3B、`src/filer/ftask.c` の
+  ファイラーのアプリ時間を 0x40/0x41 に記録した。原因（PSRAM 16KB のアプリスタック）が分かったので撤去した。
+- `docs/notes/usb.md` / `docs/notes/storage.md` に 2026-11-19 の調査を追記済み。
+
+### 別ブランチ（マージ待ち）
+
+- `fix/music75`（#75）: **マージ済み（1a0ad34）・実機確認済み（2026-11-19）**。MP3 のフレームシーク、MP3 / OGG の長さをヘッダから、3 言語の API 文書、`A:/SGATEST` の参照除去。
+  実機は `WTF4CH.mp3` 45,324ms・`noise_10s.ogg` 10,000ms、MP3 シーク 22,662→23,214ms、OGG シーク 5,000ms は約 3 秒で着地。
+  `docs/notes/audio.md`・`docs/machine_api.md` を更新済み。
+- `fix/gcc14`（#66）: **マージ済み（eb2ca35）**。`isofs_begin` への改名、`bitmap8.c` のキャスト、`sndseq.c` の `<stdio.h>`。
+  GCC 10 / 14 とも `check_sram_funcs.py`・`check_music_ovl.py` が OK。**本番は GCC 10.3.1 のまま**
+  （RAM 331,912 B / GCC 14 は 343,540 B、差 +11,628 B）。
+- `fix/ymfm76`（#76）: `compute_volume` / `output_4op` の asm。C とビット一致（約 102 万件・実チップ）。
+  QEMU の命令数は C より多い（+43.8% / +90.6%）。**実機の VGM でも load 34→115% / 48→117%、underruns 2→657 / 1→637 で
+  改善なし。採用しない**（ブランチ a105ce7 は残す）。
+- `fix/audioasm`: **マージ済み（262f39f）・実機確認済み（2026-11-19、ヘッドホン）**。
+  `snd_tick_isr` 1,292 → 668B、`audio_poll_fifo` 508 → 156B。C と 32 ビットトレース一致（1,391,976 バイト）。
+  実機は 8 音上行・3 音和音・ノイズ 3 発・PCM の左/右/中央が OK、40 秒で再起動・`[wdt]` なし。
+  `gain_now()` の表外読みは e05b976 でクランプした。
+
+## 2026-11-28 ビルドの警告 0・cppcheck の警告 0（α2 の片づけ、ユーザー指示）
+
+**ビルドの警告**: 11/27 の全体の試しで「警告 0」と書いたのは、組み直したファイルだけを数えていた（増分の組み立て）。`src/`・シェル・SG BASIC・
+mbedTLS・`third_party` のオブジェクトを消して組み直すと 53 件（重なりを除く）。
+- `-Wformat-truncation` 46 件: 画面・ログ・窓の文で、長いパス・名前は切ってよい作り。`src/app/strclip.h` の `snprintf_clip`（中身は vsnprintf、
+  `format(printf)` で型の検査は効く）に置き換えた。動きは変わらない。
+- ただし **シェルの `cp` / `mv` の行き先のパス**（`sh_cmds.c` の `target_path`）は、切れると別の名前のファイルを作りえた。長すぎれば
+  `File name too long` で断るようにした（以前は黙って切っていた）。
+- `-Wmisleading-indentation` 3 件（1 行に 2 つの `if`。動きは字下げどおりで正しかった）、`-Wenum-compare` 4 件（`_Static_assert` を int で比べる）、
+  MicroPython のヘッダの `-Wunused-parameter` 2 件（`pyrun.c` で取り込む間だけ黙らせる。third_party は直さない）。
+- 結果: 全部組み直して警告 0。
+
+**cppcheck（2.18、`scripts/make_docs.sh` と同じ指定）**: 警告 36 件（ほかに「分岐が多いので解析を打ち切った」知らせ 204 件）。
+- 本物の手直し: `fsplit.c` の使っていない欄 2 つ・`c0task.c` / `cpubench.c` の 0 を OR する所・`music_meta.c` の残った代入・`sgn_codec.c` の
+  決して真にならない確かめ・`cpubench.c` の使わない長さ・`songlen.c` の const・`sidplay_main.c` の `5u * rate`（64 ビットで計算する）・
+  `cpu6502.c` の関数と同じ名前の変数。
+- 誤検出は、その行（複数の場所にまたがる指摘は**最後の場所**の行）の直前に `// cppcheck-suppress 種類 ; 理由`。弱いシンボルの `rb_vm_slot`・
+  守りの NULL の確かめ（BASIC の `ast_get`）・符号なしの時計の差・計時の `api->us() - t0`（c0test）・r の中を指すポインタ（cpubench）など。
+- `make_docs.sh` の除外: `banner_objs.inc` は相対のパスで出るので頭の `/` を外した。`sndmgr.c` の `internalAstError` は cppcheck の構文木の作り損ね。
+- 結果: 警告 0（知らせ 204 だけ）。基準 `docs/baseline/cppcheck.sarif` を置き換えた（前は知らせ 87 だけ）。
+
+**ほかに片づけたもの**
+- `apps/stress/stress.c`: 結果の行（約 240 字）を出す `logf_` の受け場が 200 字で、`errors` / `verify_ng` が切れていた -> 320 字。実機で行の最後まで出る。
+- `scripts/test_device.py`: 始めに試し用のドライブの準備（中身を読める）まで 60 秒待つ。`shift_f_keys` はカーソルが `MANDEL.RB` に来たのを画面で確かめてから送る。
+
+**確かめ**: ホスト `test_music_meta`・`test_music_seek`・`test_sgnano_audio`・`test_fsplit`・`test_sidplay`・`test_archive` OK。実機 `stress_sgx.sh` PASS
+（`errors 0 verify_ng 0` まで読める）・`test_device.py` 20/20。sidplay.sgx を S:/bin に入れ直した（cpubench.sgx は S: に無いので入れ直していない）。
+
+## 2026-11-30 ファームウェアのコーディングルール（α3、文書の制定）
+
+**ユーザー指示**: ファームウェアのコーディングルールをルートの `firmware_codingrule.md` に定める。α3 リリースまでに文書を完成させる。
+ベースは Linux カーネルのコーディングルール（`Documentation/process/coding-style.rst`）で、これに「式の 1 演算ごとに括弧を必ず付ける」を加える。
+**ただし、コーディングルールの文書にはベース（Linux / カーネル）の名前を残さない**（ユーザー指示）。ベースの記録はこの節にだけ残す。
+文章は翻訳・転載ではなく、sgnano 向けに書き下ろした（元の文章をそのまま取り込まないため）。ユーザーの目的は、
+「すべての演算子の優先順位を人間が暗記しなくても、括弧で式のまとまりを目で追えるようにする」こと。
+
+**文書を書く前に決めたこと**（ユーザーの回答）:
+
+| 項目 | 決めたこと |
+|---|---|
+| 対象 | `src/`・`apps/`・`sdk/sgx/` の C とヘッダ。`third_party/`・生成物・アセンブリ・`Makefile`・Python は対象外 |
+| インデント | 4 スペース（現在のコードに合わせる）。タブは使わない |
+| 行の長さ | 80 桁を目標。超える場合は演算子の後ろで折り返す |
+| 関数の開き括弧 | 同じ行（現在のコードに合わせる） |
+| typedef | `_t` の typedef を認める（`typedef struct { ... } foo_t;`） |
+| 1 行の if | `if (x) return;` は禁止。1 文でも改行し、1 行に複数文を書かない。中括弧は 1 文なら省略可。ただし if / else の片方に必要なら両方に付ける |
+| コメント | `//` を基本に `/* */` を併用。日本語で「なぜ」を書く |
+| 守らせ方 | 文書＋レビュー。自動チェックは α3 では作らない |
+| 適用 | 文書は α3 で制定。**コードへの適用は、別に行う一括適用から**。それまでは既存コードも新規コードも、この規約に合わせて書き換えない |
+
+**括弧の規則**（ユーザーの回答をもとに決めた）:
+
+- 二項・三項・代入・単項（`-` `!` `~` `*` `&` `++` `--`）の演算結果を括弧で囲む。キャストと `sizeof` は囲まない。
+- 一番外側が演算の式を、代入の右辺・`return`・`case`・初期化子に置くときは、式全体をさらに 1 組囲む。
+- `if` / `while` / `switch` の条件、`for` の header、関数呼び出しの引数、配列の添字、`sizeof` のオペランドは、構文の括弧・区切りを式全体の括弧として使う（二重にしない）。
+- 演算を含まない式は括弧を増やさない（`x = y;`、`if (flag)`、`f(x)`、`a[i]`）。
+- 単項演算子だけの式は、単項の括弧が式全体の括弧を兼ねる（`x = (-a);`）。
+- 符号付きの定数（`-1`、`-EINVAL`）はリテラルとして扱い、括弧を付けない。
+- `#if` とマクロは対象外（従来のマクロの括弧）。
+- 1 演算ごとの括弧の理由は、優先順位の暗記を不要にすること。たとえば `a + b * c` は `(a + (b * c))`、`a & 1 == 0` は `((a & 1) == 0)` と書く。
+
+**作った・直したもの**:
+
+- `firmware_codingrule.md`（新規）: 目的・適用範囲・インデント・行・空白・制御文・括弧・命名・型・関数・コメント・マクロ・エラー処理・並行処理・メモリ・浮動小数点・文字列・試験・レビューのチェックリスト・括弧の早見表。
+- `docs/README.md`: 一覧に `firmware_codingrule.md` を追加。
+- `CLAUDE.md`: 冒頭の文書の案内にコーディングルールを追加。「決まりごと」に、適用は一括適用からで、それまでは書き換えないことを追加。
+- `AGENTS.md`: §5 の「必ず守る決まり」の表に、コーディングルールと適用時期を追加。
+- `TODO.txt`: α3 の項目を追加。文書の制定は済み、一括適用は未実施と書いた。
+
+**確かめたこと**:
+
+- `firmware_codingrule.md` に `Linux`・`linux`・`カーネル`・`kernel` の語が残っていないことを `grep` で確認した（0 件）。ベースの記録はこの節だけ。
+- コードは変更していない。したがってビルド・ホスト試験・実機試験はしていない（**未実施**）。文書のコード例もコンパイルしていない（**未確認**）。
+- 文書の例は、この節で決めた括弧の規則に合わせて手で見直した。`if` / `for` / `while` / `return` / `case` / `sizeof` / キャスト / マクロの例を一通り確認した。
+
+**残り**:
+
+- 既存コードへの一括適用（α3 の間の別の機会、別の項目）。適用開始の日を決め、そのときに `src/`・`apps/`・`sdk/sgx/` をまとめて直す。新規コードへの適用もその時から。
+- 自動チェック（括弧・行幅・空白）は作っていない。必要になったら `scripts/check_style.py` のような形で足す。
+- 文書のコード例を C11 としてコンパイルする確かめはしていない。規約を運用し始める前に、代表的な例を試験にしておくとよい。
+
+**コミット**: `42494ee`（文書の制定）。
+
+## 2026-11-30 コーディングルールの自動チェック（`scripts/check_style.py`）
+
+**ユーザー指示**: コーディングルールの自動チェックを作る。文書 `firmware_codingrule.md` のうち、機械的に見つけられる違反を検査する。
+
+**作ったもの**:
+
+- `scripts/check_style.py`: 検査器。ファイルかディレクトリを引数に取る。`--all` で `src/`・`apps/`・`sdk/sgx/` をまとめて検査する。
+- `scripts/test_check_style.py`: 検査器自身の試験（37 項目）。`scripts/test_all.sh` に `test_check_style` として入れた。
+
+**見るもの**:
+
+- タブ、行末の空白、80 桁を超える行（`style:allow-long-line` で例外。前の行に書いてもよい）
+- 1 行に 1 文（`if (x) return;`、`a = 1; b = 2;`、`for` の `;` は除く）
+- 関数・制御文の開き括弧が同じ行か、`} else {`・`} while` が同じ行か
+- §5 の括弧:
+  - 二項・三項・代入・単項の演算結果
+  - 代入の右辺・`return`・`case`・初期化子の式全体
+  - `if` / `while` / `switch` / `for` / 引数 / 添字 / `sizeof` の構文の括弧
+  - 演算のない式、単項だけの式の二重の括弧
+  - キャストと `sizeof` の例外、`#if` とマクロの本体は対象外
+
+**見ないもの**（レビューで見る）:
+
+- 命名、typedef の使い方、コメントの質、エラー処理の正しさ、並行処理の設計
+- アセンブリ、C++、`third_party/`、生成物
+- インデントの桁そのもの（タブは見るが、継続行のそろえ方は見ない）
+- マクロの本体と `#if` の条件（規約で対象外）
+
+**設計の決めたこと**:
+
+- **既定では全木を走査しない**。既存コードはまだ規約に合っていないので、引数でファイルを指定する。一括適用のときに `--all` を使う。
+- C の式を独自のトークナイザと Pratt パーサで読む。`pycparser` などは使わない（括弧の有無を AST から復元できないため）。
+- 宣言・関数ポインタ・配列の宣言を式と間違えないように、文の先頭を見て宣言を飛ばす。複雑な宣言・GNU 拡張・マクロ展開は扱わない。解析できなかった式は黙って飛ばし、`--verbose` で表示する。
+- 負の定数（`-1`、`-ENOMEM`）はリテラルとして扱い、括弧を要求しない。`-a` のような単項は括弧を要求する。
+- `sizeof(*p)` は `sizeof` の括弧を単項の括弧として使える（§5.7）。`sizeof((*p))` は二重として指摘する。
+- 80 桁は全角を 2 桁として数える。
+
+**確かめ**:
+
+- `python3 scripts/test_check_style.py`: 37/37 OK。
+- `bash -n scripts/test_all.sh`: 構文 OK。
+- `python3 scripts/check_style.py --all --quiet`: 600 ファイル、148,666 件（2026-11-30 の現状。規約を適用していないので、これは「違反の件数」であって検査器の不具合ではない）。2 分 7 秒。
+- 実ファイル（`src/app/banner_job.c`・`src/ruby/rbfh.c`・`src/input/usbfat.c`・`src/video/text.c`・`src/sgx/sgx.c` など）で、落ちずに最後まで走ることを確認した。宣言を式と間違える誤検出（関数ポインタの typedef、`void *p` の引数、配列の宣言）を 2 回直した。
+- **コードは変更していない**。ビルド・実機試験はしていない（未実施）。`test_all.sh` の全体は回していない（新しい試験だけを実行した）。
+
+**残り**:
+
+- 一括適用のときに `--all` を通し、出た指摘を直す。自動修正は作っていない。
+- インデントの桁（4 スペース）と、`if` / `else` の片方だけ中括弧、`switch` の `default` などは、まだ自動で見ていない。必要なら足す。
+- 複雑な宣言・GNU 拡張で解析できなかった式は、レビューで補う。
+
+**コミット**: `93f1f0a`（検査器）。
+
+## 2026-12-01 コーディングルールの一括適用（括弧とレイアウト）
+
+- **ユーザー指示**: α3 のコード全体（`src/`・`apps/`・`sdk/sgx/`。`src/basic`・`src/sgnano-audio`・
+  `src/sgnanoime` も sgnano 本体が正本なので含める）に適用する。**長いコメントは自動で折らず、
+  手で直す**（2026-12-01）。
+- **括弧（§5）**: `scripts/style_fix.py` を試作した。`check_style.py` の構文木に式の範囲
+  （`start_i` / `end_i`）を持たせ、`paren.op` / `paren.whole` の位置に括弧を挿す。式の意味は
+  変えない。1 回で式全体の二重の括弧が揃わないことがあるので、指摘が減らなくなるまで繰り返す。
+  `src/app` → `src/basic` → `src` 全体 → `apps`・`sdk/sgx` の順に適用し、各段でビルドした。
+  - 誤検出の修正: `for (Node *a = ...)` や `for (void (**f)(void) = ...)` のような **for の宣言**を
+    式と見ない（型で始まる節は宣言とし、右辺だけを式として見る）。
+  - 実績: `src/` 261 ファイル・`apps/`+`sdk/sgx/` 90 ファイル。括弧の指摘は 0。
+- **レイアウト（§3）**: clang-format 23.1.5（pip の `clang-format`）を次の設定で使った:
+  `IndentWidth: 4`・`ColumnLimit: 80`・`BreakBeforeBraces: Attach`・
+  `AllowShortFunctionsOnASingleLine: None`・`AllowShortIfStatementsOnASingleLine: Never`・
+  `AllowShortBlocksOnASingleLine: Never`・`SpaceBeforeParens: ControlStatements`・
+  `PointerAlignment: Right`・`SortIncludes: false`・`BreakStringLiterals: false`・
+  **`ReflowComments: false`**（日本語コメントを折らない）。
+  - 600 ファイル。指摘は **148,099 → 7,756**。内訳は長い行（コメント 5,898・コード 1,194・
+    文字列 627 など）、`else` 34、`one_line` など。括弧・タブ・行末・中括弧・do-while は 0。
+  - ビルド OK。実機の `test_device` は **20 / 20**（整形後のビルド）。`mkdir_newfile` は
+    フォルダを開いた画面が出るまで待つように直した（1.5 秒だけで `n` を送ると busy になった）。
+- **cppcheck（2026-12-01）**: 2.18 で、外部チェックアウトの `tinyusb-master` の `#error` を
+  パス除外し（`scripts/make_docs.sh`）、誤検出の `cppcheck-suppress` を警告行の直前に置き直した。
+  エラー 0・警告 0（分岐打ち切りの note 208）。`docs/baseline/cppcheck.sarif` を更新。
+- **残り**: 長いコメント/文字列は **80 桁を目標として残す**（2026-12-01 ユーザー判断。
+  自動で折らない）。`src/tusb_config.h` は手で直して 0 にした。全体では 7,693 行
+  （499 ファイル。`filer.c` 336・`sgx_api.h` 283・`rbrun.c` 212 など）。
+  括弧・`else`・1 行 1 文・中括弧は 0。
+- **コミット**: `6669520`（src の括弧）・`aa512d9`（apps/sdk）・`ec39d8e`（レイアウト）・
+  `9673509`・`0fd4462`（検査器）・`25516ce`（修正器）・`711ddfb`（テストの待ち）。
+
+## 2026-12-05 コード監査 2 回の対処の記録（申し送り HANDOFF_audit / HANDOFF_audit2 の要約。どちらも役目を終えて消した）
+
+別のエージェントの読み取り専用の監査 2 回（2026-12-04）の指摘を直した。指摘の本文（箇所・原因・直し方）は各コミットの
+説明に書いた。ここは項目とコミットの対応だけ。
+
+**第 1 回**（描画・USB・Fumit・GFX・IME。高 11・中 16・低・文書の食い違い）
+| 項目 | コミット |
+|---|---|
+| H5・H6・M1〜M5（描画・ローレゾ・バナー） | `b2b8d731` |
+| H1〜H4・M13・M14・M16（USB） | `a600904b` |
+| H7〜H11・M6〜M12（Fumit・GFX・IME。Fumit に ESC が届かず保存されなかった件も） | `8092dc5c` |
+| M15・低い項目 | `7918ee62`・`c4eb9019` |
+| §4 文書の食い違い | `dcbdf621`・`a23b3753`・`10dc14ea` |
+
+**第 2 回**（シェル・RTOS・3 言語の同時実行・GFX・動的ロード・I2C・CD。高 17・中 24・低 16）
+| 項目 | コミット |
+|---|---|
+| H2-1〜H2-6（シェル・SGX の後片づけ） | `b9aadd1f` |
+| H2-7〜H2-9（RTOS のシグナル・ミューテックスの MB_ERR_INTR を見ない 15 か所） | `a0e4ccd5` |
+| H2-10〜H2-14（GFX・TrueType） | `865cf574` |
+| H2-15〜H2-17（動的ロード・バックパック I2C・CD） | `2e3433fa`（実機の確かめ `cf02f034`） |
+| M2-1〜M2-10（シェル） | `2ed918ee` |
+| M2-11・M2-12・M2-14（Ruby・Python の同時実行） | `7717a7af` |
+| M2-13（FB の取り直しの排他・子が借りた FB） | `5d99c81f` |
+| M2-15（止められた子の PIO2・画像） | `8ee7f849` |
+| M2-16〜M2-20（GFX） | `27bd5b64` |
+| M2-21・M2-22（動的ロード・音のモジュール） | `a97214e0` |
+| M2-23（組み立ての道具の再配置の検査） | `b7ad2e7b` |
+| M2-24（基板の見分け・I2C の引数・CD・フォントの索引） | `ca13a195` |
+| 低 16 件 | `18b0fa0e` |
+
+試しの途中で見つけて直したもの（ユーザー報告・指示）: 背景ジョブの名前と `system` のあとの出力のずれ（`2ed918ee`）、
+Ctrl-Z の直後の 1 行目が消える件（`a87f696e`）、シェルの前景の `python -c` で `input()` に字が届かない件（`1fc2715c`）。
+経緯は `docs/notes/system.md` の 2026-12-05 の節。試しの直し: `test_sgmod_hw.py` の待ち方（`9851ef6c`、`docs/notes/audio.md`）。
+残りは `TODO.txt` の「`test_sgmod_hw` の Test 7」。

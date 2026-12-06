@@ -1,0 +1,15 @@
+# 取り込んだソース（third_party/）だけに付ける名前の付け替え（2026-10-11）。libc の関数を src/ruby/rblibc.c へ向ける。
+# newlib の strtod は malloc と libc の状態（reent・locale）を、fprintf は stdio 一式を引き込み、全体を SRAM に写す既定で SRAM に入った。
+# Prism はメモリが取れないと abort() する -> Ruby の実行を中断で終わらせる。本体の CMakeLists.txt とホスト試験 scripts/test_ruby.py が読む
+strtod=rb_strtod
+strtof=rb_strtof
+strtol=rb_strtol
+strtoul=rb_strtoul
+atol=rb_atol
+atoi=rb_atoi
+abort=rb_prism_abort
+fprintf=rb_prism_fprintf
+fputs=rb_prism_fputs
+localeconv=rb_localeconv
+__errno=rb_errno_ptr
+_impure_ptr=rb_impure_ptr

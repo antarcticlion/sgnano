@@ -1,0 +1,18 @@
+new file: [true, false, false, false, "20"]
+hide: [true, true, true, false]
+read-only: 1
+writable?: [false, false, 0]
+write: raised Errno::EACCES
+append: raised Errno::EACCES
+delete: raised Errno::EACCES
+rename: raised Errno::EACCES
+read: "abc"
+chmod: [true, 0]
+folder: [true, true, "12"]
+missing: raised Errno::ENOENT
+constants: [1, 2, 4, 16, 32]
+clock: ["2026-10-16 10:02:04 +0900", 1792112524, true]
+inspect: ["2026-10-16 10:02:04 +0900", "2026-10-16 10:02:04.25 +0900", "1970-01-01 09:00:00 +0900"]
+stat inspect: "#<File::Stat size=3, attributes=0x00, mt"
+cleaned: false
+done

@@ -1,0 +1,12 @@
+﻿"項目","数量","単価","金額"
+"ノート",2,120,"=B2*C2"
+"ペン",5,80,"=B3*C3"
+"消しゴム",3,50,"=B4*C4"
+"コーヒー",1,300,"=B5*C5"
+
+"合計",,,"=SUM(D2:D5)"
+
+"A quoted cell with a comma, and ""quotes""."
+"multi
+line"
+"'=this is text, not a formula"

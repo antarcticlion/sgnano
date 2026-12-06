@@ -1,0 +1,14 @@
+// 製品版の名前とビルド ID（2026-11-17、α1 の A1）。CMake が build/generated/release.h を作る。
+#ifndef SGNANO_RELEASE_H
+#define SGNANO_RELEASE_H
+
+#include "sgx_api.h"                    // SGX_ABI_MAJOR / SGX_ABI_MINOR
+
+#define SGNANO_RELEASE_NAME "@SGNANO_RELEASE_NAME@"
+#define SGNANO_RELEASE_ID   "@SGNANO_RELEASE_ID@"
+#define SGNANO_BUILD_ID     "@SGNANO_BUILD_ID@"
+#define SGNANO_STR2(x) #x
+#define SGNANO_STR(x) SGNANO_STR2(x)
+#define SGNANO_ABI_TEXT SGNANO_STR(SGX_ABI_MAJOR) "." SGNANO_STR(SGX_ABI_MINOR)
+
+#endif

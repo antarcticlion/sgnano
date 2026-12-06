@@ -1,0 +1,53 @@
+# mruby-onig-regexp（sgnano が固定した版）
+
+mattn/mruby-onig-regexp をそのまま置き、同梱の Onigmo 6.2.0 に Ruby の
+2026-10-23 の正規表現エンジンの修正（GitLab の CVE-2026-89078 / 93577 / 97229 /
+110264 に対応）を当てた tarball に差し替えてある。mruby のビルドはネットワークに
+取りに行かず、このフォルダを使う。
+
+- 元: https://github.com/mattn/mruby-onig-regexp （master、2026-10-28 取得）
+- Onigmo: `onigmo-6.2.0.tar.gz`（6.2.0 に下記の修正を当てて詰め直したもの）
+- ライセンス: gem は MIT、Onigmo は BSD（tarball 内の COPYING）
+
+## sgnano の作り方
+
+- `tools/mruby/rp2350.rb` の `conf.gem` で `g.bundle_onigmo` を呼び、このフォルダの
+  `onigmo-6.2.0.tar.gz` を必ず使う（システムの libonig / libonigmo は使わない。
+  2026-10-23 の修正が入っていないため）。`mrbgem.rake` からもシステムの
+  ライブラリを探す道を外してある。
+- ファームには libc の malloc が無い（`src/mem/vmem.c` が `_sbrk` を常に失敗させる）。
+  そのため `mrbgem.rake` は Onigmo を `-Dmalloc=sgnano_onig_malloc` などで組み、
+  Onigmo の割り当て（`xmalloc` と `st.c` の直接の malloc）を
+  `src/sgnano_onig_alloc.c` の関数へ回す。この関数は `mrb_basic_alloc_func()`
+  （ファームでは PSRAM の TLSF、ホスト試験では libc）を使う。
+- クロスビルドの configure は `--host arm-none-eabi` と `-specs=nosys.specs` を
+  使う（ARM のテストプログラムをリンクするため。実行はしない）。
+- mruby の構文には正規表現リテラル `/.../` が無いので、`Regexp.new("...")` を使う。
+  サンプルは `samples/ruby/regexp.rb`、修正の回帰は
+  `scripts/host_mruby/regexp_security.rb`（大きいパターンを作るのでホストだけ）。
+
+## 当てた修正
+
+Ruby 4.0.9 / 3.4.12 / 3.3.13（2026-10-23）に入った Onigmo の修正:
+
+1. **CVE-2026-89078**（正規表現の解析で alternation の失敗時に二重解放）
+   - Ruby PR #13332。`regparse.c` の `parse_subexp()` で、組み立て途中の
+     `topnode` を失敗経路でも解放し、成功時だけ `*top` に入れる。
+2. **CVE-2026-93577 / CVE-2026-97229**（コンパイル後のプログラムの大きさの整数あふれ）
+   - Ruby PR #19020。`regint.h` に `MAX_COMPILED_PROGRAM_SIZE`、`regcomp.c` の
+     `add_opcode()` で上限を検査。量指定子の展開判定を `IS_EXPAND_LIMIT_OK()` にして
+     `tlen * n` のあふれを避ける。`onigmo.h` に `ONIGERR_TOO_BIG_COMPILED_PROGRAM`、
+     `regerror.c` に文言を追加。
+3. **CVE-2026-110264**（多数の繰り返しで内部 ID があふれる）
+   - Ruby PR #16801。`regcomp.c` で `num_repeat` / `num_null_check` を
+     `MemNumType`（short）へ cast して負になったら
+     `ONIGERR_TOO_MANY_RANGE_REPEAT` / `ONIGERR_TOO_MANY_NULL_CHECK` を返す。
+     `onigmo.h` と `regerror.c` にエラーを追加。
+
+## 確認
+
+- 修正版の Onigmo 6.2.0 はホストの `./configure --disable-shared --enable-static` と
+  `make libonigmo.la onigmo.pc` が通る。
+- mruby の `hosttest` / `rp2350` の両方で、この tarball を `bundle_onigmo` で組む。
+- 正規表現の動作は `samples/ruby/regexp.rb`、修正の回帰（CVE の細工したパターン）は
+  `scripts/host_mruby/regexp_security.rb` で確認する（`python3 scripts/test_mruby.py`）。

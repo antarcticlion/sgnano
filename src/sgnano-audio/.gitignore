@@ -1,0 +1,8 @@
+build/
+build-*/
+*.o
+*.a
+*.elf
+*.map
+compile_commands.json
+.cache/

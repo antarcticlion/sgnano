@@ -1,0 +1,16 @@
+diff --git a/src/vm.c b/src/vm.c
+index 96d9266..bf26050 100644
+--- a/src/vm.c
++++ b/src/vm.c
+@@ -1556,8 +1556,10 @@ prepare_tagged_break(mrb_state *mrb, uint32_t tag, const mrb_callinfo *return_ci
+ #define CALL_CODE_HOOKS() do { insn = BYTECODE_DECODER(*ci->pc); CODE_FETCH_HOOK(mrb, irep, ci->pc, regs); } while (0)
+ 
+ #ifdef MRB_USE_TASK_SCHEDULER
++/* sgnano: do not switch while an exception is pending (between L_RAISE and OP_EXCEPT);
++   mrb_vm_exec clears mrb->exc on resume, so the rescue clause would see nil */
+ #define RETURN_IF_TASK_STOPPED(mrb) do { \
+-  if ((mrb)->task.switching || (mrb)->c->status == MRB_TASK_STOPPED) \
++  if (((mrb)->task.switching && !(mrb)->exc) || (mrb)->c->status == MRB_TASK_STOPPED) \
+     return mrb_nil_value(); \
+ } while (0)
+ #define TASK_STOP(mrb) do { \

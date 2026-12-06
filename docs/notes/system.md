@@ -14,7 +14,7 @@ WeAct Studio RP2350B Core Board 上で、アナログRGB出力・PT8211ウェー
   - 【訂正・2026-10-03】この行は古い。第3段階は完了している（次の行）。
 - **第3段階（完了）**: PT8211 ウェーブテーブル音源。実機で音程が聞こえることを確認済み（2026-09-22。原因はオペアンプ[アナログ出力段]で、交換により解決。ソフト側の切り分け=mute で無音になる、は正しかった）。
 - **第4段階（完了）**: テキストプレーン（80x30、EmbUniFont ROM、PC-98 16色）。実機で確認済み（2026-09-23。半角/全角/半角カナの表示、全角の左右分割、PC-98パレットの並び、文字色/背景色の透過、グラフィック3モードとの重畳のすべて正常）。
-- **第5段階（完了）**: 2コア描画パイプライン + ローレゾ面（仕様 仕様メモ（内部）、計画 `PLAN_lowres_2core.md`）。**S1（2コア化）実機合格（タグ `stage5-s1-2core`）**、**S2（フレームの進め方）実機合格（タグ `stage5-s2-frame`）**。**S3（`VGA_MODE_NONE`）実機合格（タグ `stage5-s3-none`）**。**S4（ローレゾ BG）実機で表示確認済み**（`underrun=0` `recover=0`）。**S5（BG0 + パレット + 反転 + 実機自己検証）実機合格（タグ `stage5-s5-bg0`）**。**S6（オブジェクト）完了（タグ `stage5-s6-obj`）**。正しさは実機で検証済み。速度は現アルゴリズムの帯域限界に当たっており、`VGA_MODE_NONE` なら128個まで完全にクリーン（下記）。
+- **第5段階（完了）**: 2コア描画パイプライン + ローレゾ面（仕様 `SPEC_lowres_2core.md`、計画 `PLAN_lowres_2core.md`）。**S1（2コア化）実機合格（タグ `stage5-s1-2core`）**、**S2（フレームの進め方）実機合格（タグ `stage5-s2-frame`）**。**S3（`VGA_MODE_NONE`）実機合格（タグ `stage5-s3-none`）**。**S4（ローレゾ BG）実機で表示確認済み**（`underrun=0` `recover=0`）。**S5（BG0 + パレット + 反転 + 実機自己検証）実機合格（タグ `stage5-s5-bg0`）**。**S6（オブジェクト）完了（タグ `stage5-s6-obj`）**。正しさは実機で検証済み。速度は現アルゴリズムの帯域限界に当たっており、`VGA_MODE_NONE` なら128個まで完全にクリーン（下記）。
 - **音源との同時動作を確認（2026-09-24、タグ `stage5-done`）**: NONE + オブジェクト128個 + 発音2ボイスで
   `underrun=0` `fifo_stall` の増分0 `recover=0`、音もクリーン。資源は PIO0/PIO1、DMA 6ch で衝突なし。
   （アナログ出力に映像描画のノイズが乗るのは基板のレイアウト由来で、ソフトの問題ではない。）
@@ -181,7 +181,7 @@ core1 は描画専用で浅いので既定（2KB、SCRATCH_X）のまま。
 - 画面が映らないときは、テキスト VRAM を実行したまま SWD で読み出して文字で再現できる（`tm` の指す先、1セル2バイト x 80 x 30）。
 
 ## 【2026-10-05】起動直後のアプリをファイラーに（テスト用アプリと分けた）
-ユーザーの指示（`C:\Temp\sgnano_filer.txt`）: 起動直後はモード2・無音で、PC-98 のフリーソフト「FD」のようなファイラーを起動する。
+ユーザーの指示（手元のファイル）: 起動直後はモード2・無音で、PC-98 のフリーソフト「FD」のようなファイラーを起動する。
 既存の試験の仕掛けはテスト用アプリとして分ける。確認した方針: 一覧は **FD 風の2列（1つのフォルダ）**、文字コードは **UTF-8 と
 Shift_JIS を自動判別**、テスト用アプリは**ファイラーからキー（F10）で切り替え**、ドライブは **FD 風にキー（L）で選ぶ**。
 
@@ -284,8 +284,8 @@ Shift_JIS を自動判別**、テスト用アプリは**ファイラーからキ
   -> `[fatwr] replaced with 34 bytes` `save ok`。開き直すと 34 バイト。ファイラーのコピー（EDCOPY.TXT）の CRC32 が 8097dd56 で、期待した中身と一致。
   試験のファイルは 2 つとも消した。保存の間に fifo_stall が数十増えた（FB は隠しているので見えない。書き込みのフラッシュのコードがアプリ時間の外で走る分）
 
-## 2026-10-11: mruby/c とバイトコードコンパイラ（仕様メモ（内部））
-- 構成・メモリ・速さ・SRAM の詰め方・映像の件は 仕様メモ（内部） の「実装の結果」。取り込んだものの版と手直しは `third_party/VERSIONS.md`。
+## 2026-10-11: mruby/c とバイトコードコンパイラ（SPEC_mruby.md）
+- 構成・メモリ・速さ・SRAM の詰め方・映像の件は `SPEC_mruby.md` の「実装の結果」。取り込んだものの版と手直しは `third_party/VERSIONS.md`。
 - **全体を SRAM に写すビルドでは、ライブラリが引き込む libc / libm / pico の数学関数も SRAM に入る**。新しいライブラリを足したら、外した版と
   マップを比べる（`.map` の入力の区画ごとに、SRAM に置かれた大きさを集計して差を取る）。「外した版で SRAM に残っていない関数」は、足した側からしか
   呼ばれないので、フラッシュへ回してよい（熱い経路に影響しない）。
@@ -340,7 +340,7 @@ Shift_JIS を自動判別**、テスト用アプリは**ファイラーからキ
 
 ## 2026-10-23 core1 のタスクの分け方
 - core1 の M33BEATOS のタスクは、描画の手伝い（0）・数える役（1）・シーケンサー（4）・LAN（5）・UART（6）・USB（7）・アプリ（8）・Ruby（9）・アイドル（31）。
-  表と決まりは 仕様メモ（内部）（`usb_lock`、pico-sdk のロックの差し替え、割り込みを止めた中では眠らない、プロファイル）
+  表と決まりは `SPEC_m33beatos.md`（`usb_lock`、pico-sdk のロックの差し替え、割り込みを止めた中では眠らない、プロファイル）
 - アプリのループ（`loop_once`）は `usb_lock` を持って回り、描画の終わりを待つ間だけ手放して眠る（idle hook も眠るだけ）。USB の処理は USB のタスクが回す
 - 「キーが無い」は負の値すべて（`uartcon` は -1、SDK の `PICO_ERROR_TIMEOUT` は -2。-2 とだけ比べていて、前のキーを毎周ファイラーへ渡していた）
 
@@ -591,7 +591,7 @@ Shift_JIS を自動判別**、テスト用アプリは**ファイラーからキ
   線の印は渡した値に置き換わる。画面外は ArgumentError、テキスト面が無ければ RuntimeError。戻り値は新しい属性
 - 試験: `scripts/test_text_attr.py` は 513 ケース・1,489 セル（外周の期待値に更新）、
   `samples/ruby/textattr.rb` は 37 項目（`text_attr_at` の 8 項目を追加）。ホストで OK
-- ドキュメント: 仕様メモ（内部）（API・試験）、`docs/notes/video.md`（実装）、
+- ドキュメント: `SPEC_rubymachine.md`（API・試験）、`docs/notes/video.md`（実装）、
   `docs/sgnano_ruby_guide.md` / `.pdf`（API 表・例・版）を更新
 
 ## 2026-10-29 実機確認（PSRAM の高位配置・文字属性）
@@ -612,7 +612,7 @@ Shift_JIS を自動判別**、テスト用アプリは**ファイラーからキ
   スタック 6,108 B。FAT なので FS キャッシュ（exFAT/NTFS の 2MB）は使っていない
 - 実行後はヒープ・スタック・端末が返る。`ruby state` 3,980 B は高位のまま残る（次回も使う）。
   ガードの破壊・例外・再起動なし
-- まだ: 複数 VM の同時実行（未実装）、高位ブロックの拡大失敗はホスト試験だけ。
+- まだ: 複数 VM の同時実行（【訂正 2026-11-24】実装した。下の「2026-11-24 複数インスタンスとジョブ制御」）、高位ブロックの拡大失敗はホスト試験だけ。
   exFAT/NTFS の FS キャッシュ高位配置は `ff2ae71`（2026-10-29）で実装済み。
   `fs_compat.rb` の OOM（積み残し）は 2026-11-03 の動的ヒープで解消した
 
@@ -883,7 +883,7 @@ BASIC の都合: IF は 1 行だけ、`\` `MOD` `AND` は 16 ビット（大き�
 ## 2026-11-02 シェルからの言語（mruby / MicroPython / SG BASIC、段1〜5）
 
 ユーザー指示: シェル sgsh から 3 言語のコマンド（実行・REPL・コンパイル）を使えるようにする。出力はシェルの端末・バックログ・
-パイプ・リダイレクト・stdin・stderr に取り込む（2026-11-02 の判断: POSIX の作法）。仕様は 仕様メモ（内部）、段取りは
+パイプ・リダイレクト・stdin・stderr に取り込む（2026-11-02 の判断: POSIX の作法）。仕様は `SPEC_shell_lang.md`、段取りは
 `PLAN_shell_lang.md`。
 
 - 段1（`285f2d6`）: `rbterm` に sink（`rbterm_set_sink` / `rbterm_sink_read`）と stderr（`rbterm_write_err`）を足した。
@@ -1472,6 +1472,10 @@ DDC の PIO2 の入れ替えハックを外して **ハード I2C1** に戻し�
 
 ## 2026-11-04 複数 VM の同時実行（積み残し）の見送り
 
+> **【訂正 2026-11-24】この見送りは解除した。** mruby 4 つ・MicroPython 4 つ・SG BASIC 8 つまで同時に走らせられるようにし、
+> sgsh に OS/2 風のジョブ制御（`start` / `detach` / `fg` / `bg` / `suspend` / `ends`、Ctrl-Z）を入れた（`6b46f8c`・`2b62e34`）。
+> 下の記述は 2026-11-04 時点の判断として残す。詳しくは末尾の「2026-11-24 複数インスタンスとジョブ制御」を見る。
+
 - 同じ言語の 2 つ目の VM は、いまの構成では安全に作れない。
   - mruby は `M`・ヒープの塊・割り当て器・`RS/R`・`rb_tcb`・キー・タイミング・`rbfh`（ファイルハンドル）・
     `rbfs`（一度に 1 操作）・`rbterm`・Machine の表示要求がすべて 1 つ。クラスオブジェクトの静的なポインタも
@@ -1580,7 +1584,7 @@ DDC の PIO2 の入れ替えハックを外して **ハード I2C1** に戻し�
   再起動しないことを確認。
 - **Ruby の 320KB x2**: 2026-11-03 の 64KB 動的ヒープで解消済み。実機で
   `big = 320000 バイト` をファイルに書き、`File.read` で 320000 バイトを読み戻す試験が
-  `BIGTEST OK 320000 320000`（7.2 秒）。`docs/DEVELOPMENT.md` / 仕様メモ（内部） / 仕様メモ（内部） の
+  `BIGTEST OK 320000 320000`（7.2 秒）。`docs/DEVELOPMENT.md` / `SPEC_mruby.md` / `SPEC_vram_alloc.md` の
   「未対処」を更新した。
 - **ローレゾのオブジェクト**: `draw_obj` の 8 画素高速路を入れた。ホスト低レゾ試験は 0 不一致、
   実機 mode5 の 24 オブジェクトで underrun 0・pair_max 約 99〜102us。負荷試験は PASS で
@@ -1746,7 +1750,7 @@ DDC の PIO2 の入れ替えハックを外して **ハード I2C1** に戻し�
    `term_out`・キーの見張りを触っていた。背景の環は `sh_bg_poll`、パイプの前の段の stderr は前景の待ちの輪（`drain_fg`）だけが読む。起動の失敗の知らせも環へ
 3. **子の Ruby が `Kernel#system` でシェルを使っている間も、シェルのタスクが端末とキーを触っていた**（`child_wait`）。`sh_system_mode` の間は眠るだけ
 4. **Ruby の `STDERR` が stdout へ書いていた**（`mrbc_hal_write` が fd を見ていなかった）。実機でパイプの前の段の `STDERR.puts` が次の段に届いた。fd 2 は `rbterm_write_err` へ
-5. **SG BASIC の誤りの知らせ（`?/0 ERROR IN 20`）が stdout へ出ていた**（仕様メモ（内部） §1 と違う）。SGX ABI 3.5 で `term_write_err` を足し、
+5. **SG BASIC の誤りの知らせ（`?/0 ERROR IN 20`）が stdout へ出ていた**（`SPEC_shell_lang.md` §1 と違う）。SGX ABI 3.5 で `term_write_err` を足し、
    `SgTarget.write_err` で stderr へ（ホスト版はこれまでどおり stdout）。実機で `2> file` に入り、`| wc -l` に数えられないことを確かめた
 6. **背景の Python の間、シェルにキーが届かなかった**（`filer_key` が `py_active()` なら全部 Python へ渡した）。シェルが走っていて前景の子を待っていないときはシェルへ
 7. **背景の Ruby の始めと終わりで、シェルの未読のキーが捨てられた**（子の `R` と入れ替える・戻すときにキーの環ごと上書き）。実機で打った最初の字や途中の字が消えた。
@@ -1762,8 +1766,8 @@ DDC の PIO2 の入れ替えハックを外して **ハード I2C1** に戻し�
 13. `fstr_msg_exact` の宣言が無かった（`sgx.c` の組み立ての警告）。`mpy-cross` の「組み込んでいない」を stdout に出していた。MicroPython の版の文字列に番号が無かった
 
 ### 直した記述（記述と実態の違い）
-- docs/DEVELOPMENT.md・仕様メモ（内部）: 「アリーナを触るのは core0 の冷たい経路だけ」（いまは core1 の多くのタスク）
-- 仕様メモ（内部）・docs/DEVELOPMENT.md: タスクの表に 10/23 以降のタスク（filer 5・compact 6・cdviz 3・python 9・SGX 9+prio・シェルの段と背景 19）
+- docs/DEVELOPMENT.md・`SPEC_vram_alloc.md`: 「アリーナを触るのは core0 の冷たい経路だけ」（いまは core1 の多くのタスク）
+- `SPEC_m33beatos.md`・docs/DEVELOPMENT.md: タスクの表に 10/23 以降のタスク（filer 5・compact 6・cdviz 3・python 9・SGX 9+prio・シェルの段と背景 19）
 - docs/DEVELOPMENT.md: ファイラーの版、シェルのコマンドの数（56 -> 58）、SGX の ABI の版（3.0 / 3.1 までの記述、申し送りは 3.2 -> いまは 3.5）
 - コメント: `sysdisk.c` の `write_block`（512 B -> 64 B ずつ比べる）、`ftask.c` のスタック（4KB -> 16KB）、`sram_report.py` の S: の番地、
   `vmem.c` の「malloc を使えば NULL が返る」（いまは SG BASIC のヒープへ行く）
@@ -1824,7 +1828,7 @@ DDC の PIO2 の入れ替えハックを外して **ハード I2C1** に戻し�
 
 ## 2026-11-06（続き 2）: SGX ABI 4.0（sgnano_povray から）
 
-ユーザー指示: sgnano_povray（POV-Ray 3.7 の移植）の素案 仕様メモ（内部） を読み、正式な ABI 4.0 を決め、インタフェースを先に渡し、そのあと実装と試し。
+ユーザー指示: sgnano_povray（POV-Ray 3.7 の移植）の素案 `SPEC_sgx4_overlay_store.md` を読み、正式な ABI 4.0 を決め、インタフェースを先に渡し、そのあと実装と試し。
 決めたこと・わけは `docs/sgx_abi.md` の §9、引き渡しは `~/Project/sgnano_povray/docs/SGX_ABI4_FORMAL.md`。
 
 - **入れたもの**: ブロックストア（`store_open/close/get/release/prefetch/flush/stats/error`、§5.16）・`fb_lend_spare`（§5.17）・`SGX_EBUSY`。表は 3.5 の末尾に足しただけで、ファームは 3.x のプログラムも読み込む
@@ -2226,3 +2230,353 @@ sgnano_povray の試しが済んだら ABI に組み込む。
 - **設定の窓は Alt+F8**（2026-11-16 に Ctrl+Alt+F11 から移した）。以前の記述の「F10 設定」は古い。**F10 は USB のエンドポイントと LAN の状態**の一覧。
 - 表示言語は **62 言語**（2026-11-17 に EU の公用語・欧州・境の 34 言語を追加。`nn` ニーノシュクと `rm` ロマンシュは重い地域言語として保留）。訳は機械翻訳で未検証。S: には `SystemFiles/Locale/locales.7z`（61 言語）を置き、Alt+F8 で選んだ言語だけを `S:/SystemFiles/Locale/<code>.txt` へ平文で展開する。**言語を選ぶと「読んでいます...」の窓を出し、切り替わったら設定の初段へ戻る**（2026-11-17 ユーザー指示）。
 - **S:/testapp の文字装飾の見本**: `fontdemo.rb` / `fontdemo.py` / `fontdemo.bas` が 4096 バイトで切れていた（古い転送の取りこぼし。Ruby は 84 行目で `unexpected end of file`）。`samples/` の元のファイル（5275 / 5197 / 5188 バイト）を入れ直した。`fontdemo.rb` は実機でコンパイル・実行・キーで終了まで確認（3817 バイトのバイトコード、heap 389,516 / 524,288）。
+
+## 2026-11-19 EP 一覧の U・時計の s・ヘルプの頁分け
+
+- **EP 一覧の U**: F10 の一覧を出している間、`U` で USB を列挙し直す（`usbkbd_restart()`、`overlay_key`）。連打を避けるため **10 秒に 1 度**だけ（`USBEP_ENUM_WAIT_MS`）。待っている間は 29 行目に `USB: wait N s` を出す。
+- **時計の s**: NTP をすぐ合わせ直す `s` は **3 分に 1 度**だけ（`NTP_WAIT_MS`）。`netstack_ntp_sync()` が受け付けたときだけ次の 3 分を数え、LAN が無くて断られたときは待たない。待っている間は案内の行に `s  NTP: wait N s` と残りを出す。
+- **ヘルプ**: 「画面と機器」が 23 行あり、描く側の上限 22 行を越えて最後の 1 行が入っていなかった。**「画面」（9 行）と「USB・時計・設定」（10 行）に分けて 6 頁**にした。キー欄 20 桁・説明欄 55 桁を越えていた文言も短くした。
+- **検査**: `scripts/test_help_layout.py` を足し、`test_all.sh` で頁の行数・キー欄・説明欄を数える。
+- **実機（2026-11-19、`FKEY` で確認）**: EP 一覧で `U` を 2 回続けると `[filer] usb: enumerating again (U)` は 1 回だけで、29 行目に `USB: wait 7 s`。10.5 秒後は再び通った。時計の `s` は 2 回目に `[clock] NTP: wait 131 s`、181 秒後に `[clock] NTP: sync requested` に戻った。ヘルプは左右で 6 頁送れて F1 / ESC で閉じた。操作後の `USBINFO` は `host_restart=5`・`wedged=0`、WD の HDD は読めた。
+
+## 2026-11-19 SGCALC R02.003（色と国際化）とファイラーのキー表示
+
+- **SGCALC の頭のメニュー**: 黄地（14）に青文字（1）。選んでいる項目は青地に黄文字。訳した見出しの幅で間隔を取るので、長い訳でも重ならない。
+- **SGCALC のメッセージ**: `app_alert` / `app_confirm` / `app_confirm3` は書式を先に訳してから埋める。`Folder: %s`、セルの型の行、About の Version / SGX ABI / Sheet、マクロのエラーも訳す。ヘルプと About は行末の `\n` 付きの鍵も引く（`tr_line`）。
+- **データは訳さない**: `scr_puts_raw` を足し、セルの値・ファイル名・系列名・範囲などはそのまま描く。UI の文だけ `scr_puts` で訳す。
+- **外部の `sgcalc.sgx`**: `build_sgx.sh` のフラグを 25（ESC | FULL_TEXT | LOCALIZE）に。ファームの組み込みは前から 25。
+- **ファイラーのキー表示**: Shift+F2 = `2Drv情報`、Shift+F5 = `5 ﾌｫﾙﾀﾞ`。F キーの欄は 8 桁なので `2Drv情報` は詰めて 8 桁。ロケールは 62 言語ぶん新しい鍵に移した（古い訳を引き継ぐ）。`make_locale.py --strict` は 369/369。
+- **SGCALC R02.003**、ファイラー Rev01.134。`apps/sgcalc` のホスト試験と `build_sgx.sh` は OK。`build/locale/locales.7z` を作り直した（61 言語、826,819 B）。
+
+## 2026-11-20 終わったあとの `fifo_stall`（積み残し #70）
+
+- 2026-11-05 に「描画の重いアプリで `fifo_stall` が残る」として積んだもの。測り直すと（アプリを走らせ、4 秒待ってから 10 秒、
+  SWD で `vga_fifo_stall_count` を読む）blit.rb +53・lowres.bas +233・m640.sgx +75・hat.sgx +61、mode5.rb・mode2.rb は +0。
+- `lowres.bas` は数行で終わるプログラムで、描画の負荷は無い。増えていたのは**終わって FB を出したまま「何かキーで」を待つ間**。
+  Ruby・SGX（`sgx_finish`・Ruby の終わり・始められなかったとき、`rbrun.c`）と Python（`py_app_time`・`py_free`、`pyrun.c`）は、
+  終わると `render_park_on = false` にしていた。待つ間も core1 のタスクが PSRAM に触り、FB の取得とぶつかる
+  （2026-11-04 のファイラーと同じ形。ファイラーはそれ以来いつも立てている）。PNG の表示（`fpng.c`）も解読のあと下ろしていた。
+- 対処: どれも立てたままにした（シェルの子は今までどおり親の値へ戻す）。
+- 実機: 上の 6 本とも 10 秒で +0、描いている最中（0.5 秒後から 3 秒: blit.rb・m640.sgx・hat.sgx・MANDEL.RB）も +0。
+  underrun・recover も 0。測る道具はアプリを RBRUN / PYRUN で走らせて前後の数を読むだけのもの（このノートの手順で作れる）。
+
+## 2026-11-21 走らせた時間の表示を表示の言語で
+
+- Ruby・MicroPython・SGX・SG BASIC の終わりの行（「コンパイル … 秒  実行 … 秒」）は、日本語を C に書いたままで、どの言語でも日本語で出ていた。
+- 時間の文は `src/ruby/rbrun.c` の `timing_text()` 1 か所で作る。表示の文（`rb_timing_disp`、`L()` を通す）と、遠隔の `RSTAT` が返す決まった形（`rb_timing`、日本語のまま）の 2 つを作る。MicroPython は `rb_set_timing()` を呼ぶ（以前は `pyrun.c` が同じ文を別に作っていた）。
+- 訳す文は「0.001 秒未満」「%s 秒」「コンパイル %s  実行 %s」「コンパイル %s」「実行 %s」の 5 つ。数は言語によらず `1.234` の形。`scripts/make_locale.py` はファイラーの外の `L("...")` も `L_FILES` から集める（いまは `rbrun.c` だけ）。訳は `resources/locale/src/review/timing.py`。
+- 実機（英語）: `MANDEL.RB` が `compile 0.006 s  run 0.482 s`、`mandel.py`・`mandel.bas`・`mandel.sgx` も英語。`RSTAT` は `コンパイル 0.006 秒  実行 0.482 秒` のまま。日本語の表示は前と同じ。
+
+## 2026-11-23 M33BEATOS タスクサスペンド・ミューテックス排他ロック循環待ちデッドロック解消と実機検証
+
+- **背景・問題**:
+  - `task_suspend(t)` や `SIGSTOP` によって、タスクがミューテックス（`mb_mutex_t`）を1つ以上保持したままサスペンド（`TASK_SUSPENDED`）されると、そのミューテックスを取得しようとする他のタスク（優先度上位タスクやメモリコンパクションタスク等）が永久ブロックに陥る潜在デッドロックが存在した。
+  - M33BEATOS は推移的 PIP（Priority Inheritance Protocol、深さ最大 16）を備えているが、ロック所有タスク自身がサスペンド状態（`ready_map` から除外）になると優先度を引き上げても実行権が回らず、起床・アンロックが行われずシステム全体が停止する。
+- **対策（`src/rtos/mb_kernel.c`, `src/rtos/m33beatos.h`）**:
+  1. `mb_task_t` に `sigstop_pending` フラグを追加。
+  2. `task_suspend(t)`: 対象タスクがミューテックスを1つでも保持している場合（`t->owned != NULL`）、サスペンド要求を拒否して `false` を返す（安全でない停止を即座にブロック）。
+  3. `SIGSTOP` シグナル処理: ミューテックスを保持しているタスクへ `SIGSTOP` が送られた場合、即座にサスペンドせず `t->sigstop_pending = true` として保留（deferred）。
+  4. `mb_mutex_unlock(m)`: タスクが保持するすべてのミューテックスを解放した瞬間（`t->owned == NULL`）、`sigstop_pending` が立っていればフラグを倒してタスクを安全にサスペンド（`TASK_SUSPENDED`）へ移行させる。
+  5. `SIGCONT` シグナル処理: 再開シグナル受信時、保留中の `sigstop_pending` も確実にクリアする。
+- **ホストテスト（`scripts/host_rtos/test_kernel.c`）**:
+  - 項目 23f2〜23f5（ミューテックス保持時のサスペンド拒否、SIGSTOP保留と全アンロック時の遅延サスペンド、SIGCONTによる保留キャンセル、サスペンド防止による別タスクのロック取得保証）および 12b を追加。
+  - `python3 scripts/test_rtos.py` 実行:
+    - Host RTOS unit test: **7,098,873 assertions passed** (0 failures).
+    - QEMU mps2-an505 (Arm Cortex-M33, `-cpu cortex-m33`): 14 項目全パス (PASS).
+- **実機検証（RP2350B 実機）**:
+  - `bash scripts/flash_swd.sh` にてビルドおよび SWD 経由でのファームウェア書き込み。
+  - `python3 scripts/test_device.py`: **20 / 20 PASS** (0 fail, 0 skip)。
+  - `python3 scripts/test_launch.py`: **102 / 102 START** (全 102 種の SGX アプリ起動・終了正常)。
+  - `bash scripts/stress_sgx.sh -d A:`: **STRESS RESULT: PASS** (39 rounds file I/O, 4992 KB read/write, 0 errors, objects 122)。
+
+## 2026-11-23 メモリコンパクション（vmem_compact）排他ロック循環待ちデッドロック防止と実機検証
+
+- **背景・問題**:
+  - `src/mem/vmem.c` の SRAM アリーナコンパクションは、安全点（`vmem_compact_point()`）で全タスクが `acked` になるまでスリープ待機（`mb_sleep_us(1000)`）する設計になっている。
+  - もしタスクが `ar_mutex`（アリーナ排他ミューテックス）や `usb_lock` などの排他ロックを保持したまま `vmem_compact_point()` を呼んで待機に入った場合、コンパクタタスクがコンパクション終了時に `ar_lock()` を取得しようとした際、あるいは他タスクがその排他ロックを取得しようとした際に循環待ち（永久デッドロック）に陥る潜在リスクが存在した。
+- **対策（`src/mem/vmem.c`, `src/mem/vmem.h`）**:
+  1. `vmem_compact_point()`: タスクがミューテックスを1つでも保持している場合（`self->owned != NULL`）、クリティカルセクション中であるため安全点とはみなさず、`cmp_acked` を増やさずに直ちに戻る（待機スキップ）よう修正。タスクがロックを解放した後の次の安全点で待機に入る。
+  2. `vmem_compact_mutex_skips()` を追加し、ロック保持による安全点スキップ回数を診断・検証可能にした。
+  3. `compact_request()`: 呼び出し元タスク自身がミューテックスを保持した状態でコンパクションを要求した場合、デッドロック防止のため拒絶（`false` 返却）。
+- **ホストテスト（`scripts/host_vmem/main.c`）**:
+  - ミューテックス保持タスクによる `vmem_compact_point()` スキップ、およびミューテックス保持中の `compact_request()` 拒絶を検証するテストケースを追加。
+  - `python3 scripts/test_vmem.py`: PASS（`compact mutex: holding mutex skips safe point and refuses request, errors 0`）。
+- **実機検証（RP2350B 実機）**:
+  - `flash_chunks.sh`（`ADAPTER_SPEED=2000`）にて実機書き込み完了。
+  - `python3 scripts/test_device.py`: **20 / 20 PASS** (0 fail, 0 skip)。
+  - `python3 scripts/test_launch.py`: **102 / 102 START** (全 102 本の SGX アプリの起動・終了正常、デグレードなし)。
+
+
+
+## 2026-11-24 複数インスタンスとジョブ制御（3 言語の同時実行・OS/2 風の start / detach / fg / bg / suspend / ends）
+
+- **背景**: 2026-11-04 に「同じ言語の 2 つ目の VM は安全に作れない」として見送った（`docs/notes/system.md` の同じ年の節）。
+  言語ごとに状態が 1 組しか無く、シェルも同じ言語の同時実行を断っていた。多数のアプリを並べて走らせる用途が増えたため、
+  状態をスロットに分けて同時に走らせられるようにした（2026-11-24 ユーザー指示）。
+
+- **SG BASIC（`6b46f8c`）**:
+  - `sgb_slot()`（`program_id()` を鍵にしたスロット、最大 8）で、SGX のヒープ・文字列ヒープ・字句/構文の前段・組み込み（`COMMAND$`）・
+    本体の状態（`basic_interrupt`）を分離した。
+  - SGX の `MAX_PROGS` を 4 -> 8、`MAX_TASKS` を 16 -> 24 に広げた。
+
+- **MicroPython（`6b46f8c`）**:
+  - `MICROPY_PER_TASK_STATE=1` を入れ、`mp_state_ctx`（qstr・GC・NLR・main thread）・GC ヒープ・ソケット・`cwd`・`argv`・キーの状態を、
+    PSRAM 上のタスクごとの独立スロット（最大 4）へ移した。以前は MicroPython 本体の単一の大域が障壁だった。
+
+- **mruby（`6b46f8c`）**:
+  - VM・TLSF ヒープ（`rb_heap_mx` で排他）・すべてのバインディングのクラスと状態（`mrb->ud`）・`rbfh`・`rbtick`（参照カウントで全 VM へ配布）を複数 VM 化した。
+  - シェルの子 Ruby は独立したスロット（最大 4）で直接起動する形にし、`RS` の退避ハックを廃止した。
+
+- **sgsh（`6b46f8c`・`2b62e34`・`a1c7768`）**:
+  - `SH_JOBS_MAX` を 6 -> 8 に広げ、**同じ言語の同時実行の禁止**と**同じ言語のパイプの制限**（`a.rb | b.rb`・`a.py | b.py`）を撤廃した。
+    `sh_bg_shutdown()` の最後のスロットの回収漏れも直した。
+  - **OS/2 風のジョブ制御**: `start [/f | /b] [/s] cmd [args...]`（`/f` 前景・`/b` 背景・`/s` 止めた状態で開始）、
+    `detach cmd`（背景で開始）、`jobs`、`fg`、`bg` / `resume`、`suspend` / `stop`、`ends [-9|-f] id|%id`（旧 `kill`。2026-11-24 に改名）、`wait`。
+    **Ctrl-Z** で前景の子を止めてシェルへ戻る（前景直描画の SGX は画面モードを退避して戻す）。
+  - ジョブは 1 つの表で扱い、前景/背景/停止の移り変わりを `sh_child.c` が受け持つ。
+
+- **確かめ（実機、`6b46f8c`）**: 各言語 3 本ずつの独立サスペンドと並行実行、3 言語 x 2 = 6 インスタンスの同時稼働、
+  `rb | rb`・`py | py` のパイプが通った。PSRAM の増分 0 B、underrun 0、`SRAM_FREE_BYTES` 190,119 B、cppcheck 0 件。
+  ホスト試験 `scripts/test_all.sh`（54 本）と実機の `test_device.py`・`test_launch.py` も通した。
+
+- **残り**: 同時に走らせられる本数は枠（mruby 4・MicroPython 4・SG BASIC 8）で決まる。枠を超えた起動はシェルが断る。
+  同じ言語の子どうしは端末・FS の下回り・Machine の表示要求を共有する（独立した VM だが、機械の資源は 1 つ）。
+
+## 2026-11-27 テストのあとに SRAM が残り、ファイラーが「一覧のためのメモリが足りません」
+
+**症状**: 起動の試し（`S:/testapp` を順に走らせる）のあと、ファイラーが一覧の置き場（いちばん小さい形で約 1.3KB）を取れなかった。
+`MEM` で見ると SRAM の空きは合計 1,936 B・最大 712 B で、ローレゾ面（パターン 32KB・マップ 16KB・パレット 16KB・作業 7.4KB）が
+ファイラーのモード 2（ローレゾ面を使わない）のまま開いていた。
+
+**切り分け**: リセットしてから 1 本ずつ走らせ、そのたびに `MEM` を取った。残したものと原因は 3 つ。
+
+| 残したもの | どこで | 原因 | 直し |
+|---|---|---|---|
+| ローレゾ面（14〜72KB） | `mode6_15k.sgx`（11/24 の 18271ac で入った 15kHz / 24kHz の SGX） | `rbrun.c` の SGX のモードの頼みで、`screen_set_timing`（15kHz の 320 幅はローレゾだけのタイミングなので、ここでローレゾ面を開く）のあとに「前から開いていたか」（`lr_was_open`）を読んでいた。前から開いていたことになり `R.lr_opened` が立たず、終わっても閉じなかった。プログラムの終わりは「自分が開いた面」だけを閉じるので、あとのプログラムも引き継いで誰も閉じなかった | タイミングを替える前に面の様子を控え、切り替えが開いた面もそのプログラムが開いたものとする |
+| モード 7 のビットマップ（64KB） | `mode7.py`（11/24 の 6b46f8c で `py_free` が変わった） | `py_free` がモードを戻す前（表示中）に `bm8_close` を呼び、「the bitmap is shown」で断られていた | 表示から外してから閉じる |
+| `sgx task`（340 B）と、止まらないタスク | `stress.sgx`（今週より前から） | 止めたとき I/O のタスクが USB の読み書きの途中でミューテックスを持っており、セッションの終わりの 2 秒で止まらず、`mb_task_delete` も断る（`did not stop`）。次のセッションの始めの `memset(S)` で S から外れ、置き場が残った。タスクは返したプログラムの置き場のコードを走り続けうる | ミューテックスに関わるタスクが残る間はさらに 20 秒まで待つ。そのタスクがアプリの持つミューテックス（`usb_lock`）を待っているなら、待つ間だけ手放す。あわせて `task_new` で `mb_task_create` が失敗したとき置き場とスタックを返していなかった（注釈と食い違い）のを直した |
+
+**保険**: プログラムの終わり（`rbrun.c` の `close_now`）で、ほかの言語・SGX が走っていないのに、表示していないローレゾ面・ビットマップが
+残っていたら閉じてログを出す（`[ruby] the lowres plane was left open ...`）。
+
+**再発の見張り**: `scripts/test_launch.py` が、プログラムを 1 本走らせるごとに `MEM` を読み、ローレゾ面の残り・30 行を超えるグリフの行・
+試しの始めより増えた置き場の名前を `LEAK` として出し、1 つでもあれば終わりの番号を 1 にする。
+
+**確かめ**: 直したファーム（HEAD 8d6a74f に直しを載せたもの）で `test_launch.py` が `RESULT 105/105 START`・`LEAKS 0`、
+試しの前後で SRAM の空き 47,404 B -> 46,120 B（差はグリフの行 1 つ）。直す前は `mode6_15k.sgx` で `LOWRES LEFT OPEN`、`mode7.py` で
+`bitmap 320x200x8`、`stress.sgx` で `sgx task` が残った。
+
+## 2026-12-01 起動時のカレントドライブ（S: 優先）
+
+- **ユーザー指示**: 起動バナー後のファイラーのカレントドライブは **S:**。S: が準備できていなければ
+  準備のできている最初の USB など。どれも無ければドライブ無しの画面。
+- `src/filer/filer.c` の `drive_poll` で、初期選択を「S:（`DRV_SYS` かつ ready）→ 最初の ready」に
+  変え、S: に居る間に USB が見えたら自動で移る古い処理を削除した。手動で選ぶ・フォルダに入ると
+  `cur_auto` は下りる（従来どおり）。
+- 実機（2026-12-01、A:/B: の USB HDD を接続）: `CWD` が `S:/`、画面は `S:\bin`。
+
+## 2026-12-01 F ボードのピンマップとバックパック I2C
+
+- **ユーザー決定**: P ボードを解体し、以後は **F ボード**（C ボードから音の出力・音の ADC・
+  MIDI・DDC・VGA 5V を省いたもの）として扱う。GP30/31 は直結していないので「C でなければ F」。
+- **ピンの予定**は [`docs/board_pinmap.md`](../board_pinmap.md) に 1 枚でまとめた。
+  - F: GP18〜43 をユーザーに開放。GP44/45 はコンソール UART0。GP46/47 はバックパック I2C1。
+    GP40〜43 は単発 ADC も使える。音の連続取り込みは `SGX_ENODEV`。
+  - C: GP18〜29 は PT8211 4 声、GP30/31 は KEY、GP32/33 は **バックパック I2C0**
+    （以前の RESERVED を転用）、GP34〜41 はユーザー GPIO、GP42/43 は MIDI、
+    GP44/45 はコンソール、GP46/47 は ADC L/R。
+- **バックパック I2C**: 実物はまだ無い。`src/backpack/backpack.{h,c}` に、ボードごとの
+  I2C の初期化（100kHz・内部プルアップ）と `backpack_i2c_write/read/write_read` の土台を置いた。
+  アドレス・レジスタ・割り込みは実物が来たら決める。ピンと決めごとは
+  [`docs/backpack.md`](../backpack.md)。
+- **コード**: `board_is_f()` / `board_has_audio()` / `board_has_ddc()` / `board_has_midi()` を追加。
+  `fw_pin` は F で GP18〜43 を開き、C で GP46/47（ADC）も予約する。`audio_init` は F で
+  何もせず、`sndmgr` は声 0 で初期化する。C の DDC は `board_has_ddc()` が false なので動かない。
+  音の無い F では、CD の再生（`usbufi_play_track`）と音楽（`music_play` / `music_play_mem`）が
+  「no audio」で早く止まり、SGX の `music_play` は `SGX_ENODEV` を返す。
+- **C ボードの実機（2026-12-01、`build-t021`、500 kHz）**: `BOARD` は `C`、`DRIVES` は
+  A:/B:/S:、`NET` は DHCP `192.168.1.9/24`。`test_device` 20/20、`AUDCAP 0` / `AUDCAP 1` OK、
+  `test_launch` 118/118 START・LEAKS 0。USB は CD・パッド 2 台・キーボード・LAN・カードリーダー・
+  ハブ 3 個の 10 台（`docs/notes/usb.md` の 2026-12-01 の節）。**MIDI のループバックと ADC の値は
+  未確認**（`test_launch` でアプリは起動したが、値は見ていない）。
+- **未確認**: F ボードの実機（ガーバーも未受領）。バックパックの実物も未確認。
+
+## 2026-12-01 IME の学習データ（コーパスの相談・結論）
+
+- 依頼（ユーザー）: IME の強化学習用に、公的機関が公開しているフリーでコピーレフトでない日本語の
+  文章（ビジネス・日常）を探したい。エージェントにテキストエディタから IME で打たせ、ユーザー辞書を
+  強化する。→ 2026-12-01 ユーザー指示で、コーパスの件は「ユーザーの選択履歴を増やす」項目として
+  `TODO.txt` に積み、ここで閉じる。
+- 使える資料（いずれもコピーレフトではない。条件は出典表示と、加工した旨の表示）:
+  - 政府広報オンライン（内閣府）: 公共データ利用規約（PDL）1.0（CC BY 4.0 と互換）。ビジネス＋日常。
+    HTML の記事本文。 <https://www.gov-online.go.jp/>
+  - 中小企業白書・小規模企業白書（中小企業庁）: PDL 1.0。HTML 版に全文がある。ビジネス長文。
+    <https://www.chusho.meti.go.jp/pamflet/hakusyo/2025/chusho/index.html>
+  - 自治体の広報紙テキスト版: CC BY 4.0。日常文。大阪市西成区・住吉区などは UTF-8 の .txt。
+    横浜市はテキストが CC BY 4.0、PDF が CC BY-ND 4.0 なのでテキスト版を使う。
+    <https://www.city.osaka.lg.jp/nishinari/page/0000295181.html>
+  - 古いページは政府標準利用規約 2.0 のこともあるが、これも CC BY 4.0 と互換。
+  - 写真・イラスト・第三者記事・引用（`出典：` / `資料：` / `撮影：`）は除く。
+- 避ける: BCCWJ（有償。商業利用は別契約）、国会会議録（発言者に著作権）、Wikipedia（CC BY-SA）、
+  livedoor ニュースコーパス（CC BY-ND）、日本銀行（商用転載は事前相談・改変禁止）。
+- 技術的な結論: いまの `learn.dat` は 2,048 語 + 1,024 連接（約36KB）で、辞書の項目数が変わると
+  読まない。コーパスをそのまま打たせると、ユーザー本人の選択履歴を押し流す。コーパスは
+  `ime_extra.tsv` / `user.tsv` の材料と評価用に回し、普段の学習はユーザー自身の選択で育てる。
+  やることは `TODO.txt` の 2026-12-01 の項目。
+
+## 2026-12-05 第 2 回監査（HANDOFF_audit2_2026-12-04.md）の高い 17 件の実機の確かめ
+
+- 直したコミット: `b9aadd1f`（シェル・SGX H2-1〜6）・`a0e4ccd5`（RTOS H2-7〜9、ミューテックスの MB_ERR_INTR を
+  見ない 15 か所を `mb_mutex_lock_always` に）・`865cf574`（GFX H2-10〜14）・`2e3433fa`（動的ロード・I2C・CD H2-15〜17）。
+- 実機: `test_device` 20/20、USB 7 台・host_restart 0・underrun 0。
+  - シェル: `python -c ... &`・`ruby -e ... &` の背景（H2-1、以前は argv[0] の定数を sh_free して止まりうる）が
+    `42`・`121` を出して終わり、シェルは続く。前景の Python のあとで背景の Python を走らせても、打った `echo` は
+    シェルに届く（H2-2）。背景の Ruby の `system` は `nil`、前景は `fginner` / `true`（H2-5）。
+  - SGX の起動: 常駐コードを下ろしてから約 0.5 秒で始まる（3 回）。スタックを見て返すのを延ばす（H2-15）で、
+    打ち切り（`freeing it anyway`）は出なかった。
+  - CD: ふつうに再生。`SRAMHOG ON 20000` で受け場が取れないときに、コンパクションを実際に頼むようになった
+    （`compact 37632: abort`。以前は usb_lock を持っているので必ず断られて何も起きなかった）。止まらない。
+- 気づいたこと（【済み 2026-12-05、ユーザー指示で記録して直した】）:
+  - シェルの背景の仕事の名前が `[2] -c &` のように出た。ファイルの無い実行（`-e`・`-c`）は名前が「-e」「-c」
+    だけだったので、ジョブの一覧・Done の表示では言語のコマンド名を前に付ける（`[2] micropython -c &`。
+    `sh_lang_run`。Ruby の `$0`・Python の `sys.argv[0]` は変えない）。
+  - 前景の Ruby の `system` の結果の `true` が右にずれた。`system` の出力（`sys_out_shell`）が LF をそのまま
+    端末へ書き、端末の LF は行を送るだけなので桁が戻らなかった。ふだんの出力（`tty_write`）と同じく `\r\n` に。
+
+## 2026-12-05 シェルで Ctrl-Z で止めた直後の 1 行目が消える件（ユーザー報告）
+
+- **症状**: 前景の Python（`python -c ...`）を Ctrl-Z で止めた直後にシェルで打った 1 行目は、字が消えて Enter だけが
+  届いた。2 行目からは通る。Ruby では起きない。
+- **原因**: シェルの子の Python が 1 つでもいると（止めていても）、アプリ時間の `py_app_time` が「このフレームは済んだ」
+  （true）を返し、ファイラーの側が `rb_app_time` を回さなかった。そのためシェル（SGX のセッション）の画面の頼み
+  （`set_fb_visible` / `set_text_visible`）が 2 秒ずつ時間切れになり、止めたあと画面を戻すのに 4 秒かかった。
+  その間に打った字は、戻したあとの `key_clear` で消えていた。時刻つきのログで、止める -> キーの片づけが 4,002ms、
+  `set_fb_visible` だけで 2,001ms と分かった。
+- **直し**（`src/python/pyrun.c`）: シェルの子は「済んだ」と数えない（画面はシェルが持つので、`rb_app_time` も回す）。
+  あわせて、Ctrl-Z で止めた子にはキーを渡さない（`py_key_target`）。
+- **実機**: Ctrl-Z の直後の `jobs` が `[1] Suspended Python micropython -c` を出す、`fg` で戻る。`test_device` 20/20、
+  `test_micropython` OK。
+- **別に見つけたもの（未対処、直す前の版でも同じ）**: シェルの前景で `python -c "print(input())"` を走らせると、UART から
+  打った字が `input()` に届かず止まったままになる（Shift+ESC か本体のリセットで戻る）。
+  【済み 2026-12-05】前景の子でも、標準入力をシェルから受ける子（`has_sink`。`python -c` など）にキーを直に渡していた
+  （`py_key_target`）。シェルが行を打たせて子へ渡す作りなので、シェルに字が届かず `input()` が待ち続けた。そういう子には
+  直に渡さない（REPL の `python` は今までどおり直に受ける）。実機: `input()` が `got hello`、Ctrl-Z -> `jobs` -> `fg`、
+  Ctrl-C、REPL の `print(1+2)` と Ctrl-D。
+
+## 2026-12-05 PDF ビュアー（`apps/pdfview/`、α3）
+
+- **形**: SGX のアプリ `pdfview.sgx`。PDF を解く芯（`pdf_obj.c` オブジェクトと xref・`pdf_page.c` 中身の解釈と画像・`pdf_font.c` フォント・`pdf_crypt.c` 暗号・`pdf_ras.c` 塗り）はふつうの C で、PC の試し `scripts/host_pdf/main.c`（`pdftest file.pdf 頁 倍率 out.ppm`、zlib）と同じソース。実機の展開はファームの `arc_mem`。
+- **できること**: xref の表とストリーム・オブジェクトストリーム・壊れた xref の作り直し、Standard の暗号 R2〜R4（RC4・AESV2、空のユーザーパスワード）、Type1（CFF）・TrueType・CID フォント（CMap・W・CIDToGIDMap、stb_truetype。CFF は OTF の殻をかぶせて渡す）、パスの塗りと線（4 本の副走査線の AA）、色空間（Gray・RGB・CMYK・Indexed・ICC など。Pattern・シェーディングは近い色で塗るだけ）、画像（Flate・DCT（stb_image）・SMask は閾値）、頁の回転。
+- **キー**: PgDn / Space・PgUp / BS で頁、Home / End、矢印でスクロール（端で次の頁へ）、`+` / `-` で倍率（頁全体・幅・1.5 倍）、`r` で描き直し、ESC / `q` で終わる。描いている途中のキーは描くのをやめて受ける。
+- **速さ（実機、C ボード）**: 002.pdf（縦書きの日本語）1 頁 0.8 秒、暗号つきの雑誌（写真 3 枚）1 頁 2.8 秒、718 頁の ESP32 の手引きは開くのに 0.39 秒・1 頁 0.5 秒。効いた直し:
+  - 描く間と開く間は FB を隠す（出していると PSRAM の読み書きが表示の取得と取り合って何倍も遅い）。
+  - 描くのは自分のヒープ（キャッシュの窓）で、終わってから画像へ写す。
+  - AES は表引き（以前は掛け算をその場で計算していて全体の 84%）。
+  - **xref の表を 1 つずつ広げない**（番号順に realloc して 22 秒）。頁は木の `Count` をたどって使うときに読む（全部の頁を読んで 4.5 秒）。
+  - 塗りの面積の配列は使った所だけ 0 に戻す。傾きの無い画像は行と列の対応を先に表にする。画像の展開は大きさの見込み（幅 x 高さ）を渡す。
+- **置き場とファイラー**: 実機は `A:/bin/pdfview.sgx`（ユーザー指示）。`S:/SystemSettings/FileTypes.cfg` に `pdf = A:/bin/pdfview.sgx %f`、`ContextMenu.cfg` に `pdf : PDF ビュアーで開く = A:/bin/pdfview.sgx %f` を足した（実機の設定だけ。ファームの見本は変えていない）。
+- **残り**: シェーディングの本物のグラデーション、Type3 フォント、R5 / R6 の暗号（AES-256）、注釈・リンク、文字の選択と検索。
+
+## 2026-12-05 画像: WebP・EXIF・書き出し・変形（SGX ABI 5.36）
+
+ユーザー指示「jpeg、webp、tiff、gif のマニュピレーションをファームに」「exif にも対応」。
+
+- **読み**: PNG / JPEG / GIF / TIFF に **WebP**（libwebp 1.5.0、BSD 3 条項、C の版だけ。`third_party/libwebp`）と **BMP**（stb_image）を足した。
+  EXIF の向き（JPEG の APP1・TIFF・WebP の EXIF・PNG の eXIf）は読むときに直す。`GFX_LOAD_NO_ORIENT`（0x100）で直さない。
+- **書き出し**（`src/gfx/gfx_save.c`）: PNG・JPEG は stb_image_write、GIF は自前（15 ビットのヒストグラムでメディアンカット・LZW、
+  透明は 1 色）、TIFF は無圧縮、BMP は 24 / 32 ビット（α があれば V4 の頭）、WebP は libwebp（品質 101 で可逆）。
+- **EXIF**（`src/gfx/gfx_exif.c`）: IFD0・Exif IFD・GPS IFD から向き・メーカー・機種・ソフト・日時・露出・F 値・焦点距離・ISO・
+  フラッシュ・大きさ・緯度経度高さ。ファイルは頭の 256KB だけ読む（PNG で頭に無ければ全部）。
+- **変形**（`src/gfx/gfx_xform.c`）: 回転 90/180/270・反転・切り抜き・拡大縮小（RGB555 は縮小が面積平均・拡大が双線形、CLUT は最近傍）・
+  EXIF の向き 1〜8。どれも新しい画像を作る。
+- **口**: SGX ABI 5.36 `gfx_image_save` / `gfx_image_exif` / `gfx_image_xform`（`docs/sgx_abi.md` §5.48）、3 言語の
+  `save` / `Image.exif` / `rotate` / `flip_h` / `flip_v` / `crop` / `resize` / `orient`（`docs/machine_api.md`）。
+- **SRAM**: libwebp のガンマの表 2 つ（6KB、起動時に計算して .bss）を、前もって計算した定数の表（フラッシュ）にした
+  （`sharpyuv_gamma_sgnano.inc`・`picture_csp_enc_sgnano.inc`、`WEBP_SGNANO_ALLOC` のときだけ。C の計算と全部一致）。
+  残りの増えは約 1.6KB（libwebp の関数の表など）。
+- **前からの不具合を直した**: stb_image の GIF の読みが約 34KB の作業場（`stbi__gif`、LZW の表）をスタックに置き、
+  Ruby（32KB）・SGX（16KB）のタスクで GIF を読むと UsageFault / STKOF で再起動した。ヒープに取る手直し（`third_party/stb/UPSTREAM.md`）。
+- **試し**: ホスト `scripts/test_gfx.py`（WebP の読み・アニメの 1 枚目・EXIF のタグと GPS・向き 1〜8 を PIL の `exif_transpose` と
+  照らし合わせ・6 形式の書き出しを PIL で読み戻し・α・大きい GIF・変形、全部で 197 項目）、`scripts/test_mruby.py`（`gfx.rb`）。
+  実機: `samples/{ruby,python,basic}/gfx.*` が 3 言語とも all ok、EXIF 付き JPEG・WebP・6 形式の往復（Ruby・Python）。
+
+
+## 2026-12-05 公開文書の見直し（α3 RC1 の前、ユーザー指示）
+
+α3 RC1 の前に、追加した文書 9 本（getting_started_filer_guide・apps_suite_guide・sgx_app_dev_guide・hardware_io_guide・
+lesson_mruby_45min・fonts_gfx_image_guide・fumit_pdfview_guide・lowres_extended_guide・sgx_ime_guide）と、
+更新した文書（3 言語のガイド・multitask_architecture・job_control）をソースと照らし合わせた。
+やり方: 文中の `…` の名前がソースにあるか（機械で）、コード例の `Machine` / `M` のメソッドが 3 言語に定義されているか（機械で）、
+キー・上限・定数・引数の順を `filer.c` の `list_key`・`sgx_api.h`・各アプリのソースで確かめた。
+
+直したもの（PDF も `scripts/md2pdf.py` で作り直した）:
+
+| 文書 | 誤り | 直し |
+|---|---|---|
+| `getting_started_filer_guide` | IME 辞書「約 7.1 MB」 | 約 8.7 MB（α1 の配布物の `sgnanoime.dic` は 9,150,184 B） |
+| `apps_suite_guide` | SGCALC の関数「28 種」 | 29 種（`apps/sgcalc/src/core/sheet.c` の並び。列挙は 29 個で正しかった） |
+| `hardware_io_guide` | Ruby の例の `Machine.sleep_ms(200)`（無いメソッド） | `sleep_ms(200)`（mruby-task の Kernel） |
+| `fonts_gfx_image_guide` | `SGX_GFX_BM`（無い定数） | `SGX_GFX_BITMAP` |
+| `fonts_gfx_image_guide` | Ruby の例で EXIF を `ex[:model]` と記号で引く（Hash のキーは文字列なので nil で何も出ない） | `ex["model"]` |
+| `sgnano_ruby_guide`・`sgnano_python_guide` | `font_file(path[, height, flags, escapement])`・`text_alpha(a)`・`text_shadow(dx, dy, c, a)`・`text_texture(img)`・`text_rotate(deg15)`（実装と引数の順・意味が違う） | `font_file(path[, height, weight, flags, escapement])`・`text_alpha(body[, aa])`・`text_outline(c[, w])`・`text_shadow(c, dx, dy[, strength])`・`text_texture(img[, scale, angle])`・`text_rotate(angle8)`（0..239、1 段 1.5 度）。Ruby は EXIF の Hash のキーが文字列であることも書いた |
+
+確かめて合っていたもの: ファイラーのキーの表（`list_key`）、設定ファイルの書式と上限（FileTypes 48 行・ContextMenu 112 行・DriveLetters 8 件）、
+SGX のフラグの値・終わりの番号 137 / 139・ヒープ 64KB x 48・Core 0 で呼べる API、ローレゾのフラグの値と画面モードの定数、
+Mode 7 / オブジェクトの変形の API、IME の窓の状態の値、Fumit の上限（scene 64 個・1 つ 128KB）とキー、PDF ビュアーのキー・ズーム・暗号・フィルタ、
+トラッカー・sidplay・smf2vgm の数とキー、授業の教材の例（使うメソッドは全部 mruby にあり、`rgb` は 0〜255）。内部の言葉は無かった。
+
+## 2026-12-06 α3 の全件テスト: 意地悪テスト（壊れた入力）で見つけたもの
+
+ユーザー指示（全機能に意地悪テスト）。ホストのファジング（PDF・EXIF・画像・TrueType・IVS の索引・書庫・PNG・FAT12/16・SMF/SGT・VGM）と、
+実機の `scripts/test_device_adv.py`（材料は `scripts/make_adv_corpus.py` の 144 本を A:/!sgadv に置き、1 本ずつファイラーで開く。
+再起動・PING・一覧へ戻れるか・書庫の外へ書かないか・recover を見る）。見つけて直したもの:
+
+| 何 | 症状 | 直し |
+|---|---|---|
+| ZIP の目次 | 名前・extra・注釈が目次の外まで伸びる項目でヒープの外を読んだ | 進めたあと `pos > cd_size` なら ARC_EDATA（`arc_zip.c`） |
+| VGM の PCM（OKIM6295・C140・C352） | 負の値の左シフト（未定義動作） | `* 256` に |
+| TIFF・巨大な画像・TrueType | 0 割り・巨大な確保・範囲外の読み出し | 4c1dad03 |
+| PDF の入れ子 | `[` を 5 万段重ねた PDF で再帰がスタックをあふれた | 配列・辞書の入れ子を 32 段まで（`pdf_parse_obj`、`pdf_lex_t.depth`） |
+| PDF の座標 | 壊れた行列で NaN・無限の辺が切り抜きをすり抜け、塗りの配列の外を書いた | NaN・無限の辺は捨てる（`pdf_ras.c` の `add_edge`） |
+| MicroPython の再帰 | 終わりの無い再帰でタスクのスタック 64KB があふれ、STKOF で再起動 | `MICROPY_STACK_CHECK` を有効に、上限はスタック - 12KB（`pyrun.c`）。RuntimeError（maximum recursion depth）になる |
+| .vgz の展開（PSRAM に丸ごと） | 末尾の大きさが中身より小さいと HAS_MORE_OUTPUT のまま回り続けた | 入力も出力も進まなければ抜ける（`music.c`・`vgm_wav.c`） |
+| .vgz の展開（ページで引く道） | 4KB の壊れた .vgz が 1.9GB と名乗り、作業ファイルをその大きさで作りに行って戻らなかった | 入力の 1032 倍 + 64KB か 256MB を越える大きさは断る（`vgm_unpack.c`） |
+| VGM のチップのクロック | 十数個のチップに数億 Hz を名乗る VGM で、合成が実時間の 1/5 以下になりウォッチドッグで再起動 | 64MHz を越えるクロックのチップは無いものとする（`vgm_engine.c` の `clk()`） |
+| SGX の頭の stack_size | 0xFFFFFFF0 の .sgx で確保の大きさの計算があふれ、ウォッチドッグで再起動 | 頭の検査で 4MB を越えるスタックを断る（`bad stack size`）、`task_new` でも同じ上限、`vmem` の確保は 1GB 超を断る |
+| テキストビュアーを閉じる（Rev01.165） | 改行だけ 30 万行のファイルを読み終えてから ESC で閉じると HardFault（読み終わる前に閉じると出ない） | 索引を返したあとの `vlog("closed")` が `total_rows()` で `NULL` + 行の数 x 4（0x124f80）を読んでいた。索引が無いときは読まない・閉じたら行の数を 0 に |
+| exFAT・NTFS のキャッシュの置き場（Rev01.166） | SGX を走らせたあと、ZMODEM で 2MB のファイルを受け取れない（空きは 3.6MB あるのに最大の塊が 1.9MB） | SGX の始めに返したキャッシュを、プログラムが exFAT を読んだとき像の下（真ん中）に取り直し、終わっても残っていた。SGX の終わりにも返す（`sgx_session_end`）、ZMODEM の受け取りは足りなければキャッシュを返して取り直す |
+| ファイラーの窓の文 | 書庫の進み具合の窓などで、文が枠線（属性の線）のセルに掛かって線を消していた | 枠の内側に収める（Rev01.163・164） |
+| LAN と VGM（RC1 にもある） | LAN をつないで起動すると、貸せる区画（VGM の合成の置き場）に一覧や LAN の受け場が入り、ファイラーで VGM が鳴らなかった | 区画を貸すのは足りないときだけに（`vmem.c` の最初の周は貸している範囲を避ける）、LAN の受け場は貸せる区画を借りない（`ecm.c`） |
+
+実機の試しの道具の注意: 書庫の窓で展開したあと Space で書庫の一覧の窓に戻るので、閉じるときは何かキー -> ESC を 2 回。
+【訂正 2026-12-06】PDF の「30 秒で終わらない」は試しの見分け方の誤り（実機も 0.8 秒で描き終え、ビュアーは表示したまま待つ）。
+試しは UART の `pdfview: render` の行で終わりとみる。`prg_hdr*.sgx` の WARN も、動いた hello が最後に「press a key for mode 7」でキーを待っているだけ（その文も終わりとみる）。
+ホスト試験の `test_locale_ui`・`test_modes` は実機を使うので、実機の意地悪テストと同時に回すと NG になる（単独で OK）。
+結果（2026-12-06、直したファーム）: 音楽 34・言語 10・PDF 8・プログラム 21 の各組で再起動 0・recover 0・underrun 0。
+
+## 2026-12-06 正式版（alpha3-2026.12）の組み直しと、ウォッチドッグ 500ms で出た再起動
+
+- **既定でない設定で組んでいた**: 本体の `build/` の CMake の控えに、診断で入れた `SGNANO_WATCHDOG_MS=2000`・`SGNANO_USB_LOG_BYTES=16384` が残っていた。
+  RC1 とその後の全件テストはこの設定のファーム（ウォッチドッグが既定の 4 倍ゆるい）。公開のソースを `docs/BUILDING.md` のとおりに組んで比べたら
+  SRAM が 14KB 違って分かった。`build/` を退けて既定の設定で組み直した（`build_old_2026-12-06/` に控え）。手順は `docs/release/RELEASE_PROCESS.md` の 4。
+- **既定（500ms）で全件を回し直した**: 起動 132/132・負荷・音のモジュール 22・test_device 20 は PASS。意地悪テストは `mus_allchips.vgm`（頭の全チップを 4MHz で名乗る VGM）で
+  ウォッチドッグの再起動（止まった印はアプリのループの段階 6 = ログの吐き出し）。
+- **原因**: 合成が実時間に追いつかない曲では、音楽のタスク（17）の送り出しが 16 塊（約 720ms）回り続け、あいだの眠りは 0.5ms だけ。
+  低い曲の読み込みのタスク（20）が `printf` の途中（`... 1 voic`）で止まって stdio の排他を持ったままになり、ログを吐くアプリのタスク（16）が待たされた。
+  切り分け: ウォッチドッグを切ったファーム（`build_wdt0/`）で再現させ、SWD で RTOS のタスクの表（`all_tasks` から `all_next` をたどる）とアプリのスタックを読んだ。
+- **直し**（`src/audio/music/music.c`）: 1 回の送り出しを 20ms で区切り、追いつけないときは 2ms 譲る。`mus_allchips.vgm` は 3 回とも PASS（送り出しの最長 720ms -> 約 50ms）、
+  音のモジュール 22・意地悪テストの音の分 34・test_device 20 は PASS。
+- 【残り】stdio の排他（`print_mutex`）には優先度の継承が無い。低いタスクが `printf` の途中で長く止まると、ログを吐く高いタスクが待たされる形は残る。
+
+### 起動の試しで出た stress.sgx の置き去り（2026-12-06、`abcd3e04`）
+- **症状**: 正式版の組み直しのあとの起動の試し（132 本）で `LEAK stress.sgx: lan rx x1, lan tx x4, sgx task x1`。
+  起動して 2.5 秒で止める操作を続けると、止めるたびに `sgx task`（SRAM 340 B）が 1 つ増え、止まるのに約 30 秒かかった（`[sgx] task stress io did not stop`）。
+  `lan rx` / `lan tx` は、負荷の試しが止めた LAN の受け場が開き直されたもので、漏れではない（前の試しの終わりの数と比べて増えて見えただけ）。
+- **原因**: `sgx_session_end` は止めたタスクを 2 秒待つ間 `mb_sleep_us` で眠っていた。ファイルの読み書きはアプリのループ（アプリ時間の `fs_poll` など）で進むので、
+  書き込みの途中で止められた I/O のタスク（`op_mx` を持って `rbfs` の完了を待つ）が進めず、後ろの 20 秒の待ちでも止まらずに置き去りになり、
+  次のセッションの `memset(S)` で管理表とスタック（PSRAM 16KB）を見失った。切り分けは SWD で RTOS のタスクの表を止めずに読み、残ったタスクのスタックの戻り番地を引いた。
+- **直し**（`src/sgx/sgx.c`・`src/main.c`）: 2 秒の待ちは眠らずに、読み書きだけを進める `app_yield_io()`（S: の書き溜め・描画の区切り・`fs_poll`・ウォッチドッグ）を回す。
+  止める操作 6 回で止まるまで 7.7〜9 秒・`did not stop` 0・残った管理表 0。
+- 【訂正】はじめは `app_yield()`（アプリのループ 1 周）を回した（`abcd3e04`）。ループの中でプログラムの後片づけ（`rb_work`）と遠隔コマンドが走り、
+  片づけの途中で次の `RBRUN` が新しいセッションを始めて古い片づけと重なった（管理側からは見えない `stress` が走り続け、正常系の試しが 14 本落ちた）。
+  **プログラムの後片づけの中では `app_yield()` を呼ばない**（入れ子になる）。

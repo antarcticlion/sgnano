@@ -4,8 +4,8 @@
 アナログ RGB の画面、PT8211 の 4 声ウェーブテーブル音源「Zack」、USB キーボード・マウス・ストレージを備え、
 電源を入れるとファイラーが立ち上がり、その場で mruby・MicroPython・SG BASIC のプログラムを書いて走らせられます。
 
-> いまは **α版** です。最新は **α3 のリリース候補 `alpha3-2026.12-rc1`**（pre-release）で、全件の試しのあとに α3 の本番を出します。
-> ファームウェアはバイナリ（UF2）で配っています。**ソースは α3 の本番で公開する予定**です。
+> いまは **α版** です。最新は **α3 `alpha3-2026.12`**（pre-release）です。
+> ファームウェアのバイナリ（UF2）に加え、**α3 からファームウェアのソースコードも公開しています**（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
 > SGX の ABI は **5.x を凍結**しています（追加のみ）。文書も順次更新します。
 
 ![起動バナー](images/boot_banner.jpg)
@@ -14,16 +14,16 @@
 
 ## ダウンロードと書き込み
 
-**最新は α3 のリリース候補 [alpha3-2026.12-rc1](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12-rc1)（pre-release）です。**
+**最新は α3 [alpha3-2026.12](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12)（pre-release）です。**
 α2 の最後の版は [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
 
 | 何を入れるか | ファイル |
 |---|---|
-| **α3 RC1 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-full.uf2) |
-| **α3 RC1 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-firmware.uf2) |
-| **α3 RC1 の S: とフォント**（後半 8MB。**S: は初期化されます**） | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-system-font.uf2) |
+| **α3 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2) |
+| **α3 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-firmware.uf2) |
+| **α3 の S: とフォント**（後半 8MB。**S: は初期化されます**） | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-system-font.uf2) |
 | **IME の辞書**（α1 と同じ） | [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
-| 文書・SDK・見本（zip） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-sdk.zip)・[見本](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12-rc1/sgnano-alpha3-2026.12-rc1-samples.zip) |
+| 文書・SDK・見本（zip） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-sdk.zip)・[見本](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip) |
 | α2 の最後の版 | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) |
 
 1. BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **全体 UF2** をコピーします。**S: は初期化されます。**
@@ -58,7 +58,8 @@ SHA-256 は各 Release の `SHA256SUMS` にあります。
 
 | フォルダ | 中身 |
 |---|---|
-| `docs/` | 3 言語のコーディングガイド、SGX の ABI、`Machine` の対応表、キー操作の早見表、ジョブ管理の詳細（α3）、遠隔コマンド |
+| `src/`・`boards/`・`ld/`・`patches/`・`third_party/`・`tools/` | ファームウェア本体のソースコードとビルド一式（α3 から公開。組み方は [`docs/BUILDING.md`](docs/BUILDING.md)） |
+| `docs/` | 3 言語のコーディングガイド、SGX の ABI、`Machine` の対応表、キー操作の早見表、ジョブ管理の詳細（α3）、遠隔コマンド、ビルド手順、開発の記録（`docs/notes/`） |
 | `samples/` | mruby・MicroPython・SG BASIC の見本（3 言語で同じものがそろったテスト用アプリ、ベンチマーク、デモ） |
 | `sdk/sgx/` | C で外部実行ファイル（`.sgx`）を組むための SDK（ABI はα版の間に変わることがあります） |
 | `apps/` | SGX の見本（`hello`）と CPU の計測 `cpubench`（α2 から。alpha2-2026.11.2 から 1 コア + 2 コア）。Doom と wav2mp3 のソースは別のリポジトリ（`sgnano_doomgeneric`・`sgnano_wav2mp3`） |
@@ -101,10 +102,9 @@ C で組んだ外部実行ファイル（SGX）、PDF ビュアーやワープ�
 | ![CD のスペクトログラム](images/cd.jpg)<br>**CD のスペクトログラム**。44.1kHz ステレオ、128x128 を 2 面。 | ![時計](images/clock.jpg)<br>**時計**（F11）。NTP で合わせた日本時間。 |
 | ![シェル](images/shell.jpg)<br>**シェル sgsh**。csh のサブセット、組み込みコマンド 70 個。 | ![About](images/about.jpg)<br>**About**（F1 のあと → を 5 回）。ビルド ID・ABI・フォント・言語数。 |
 
-## α3 リリース候補（alpha3-2026.12-rc1）で変わったこと
+## α3（alpha3-2026.12）で変わったこと
 
-α2（パッチ 3 まで）から約 230 のコミットです。**機能の追加はここで止め、これから全機能の試し（壊れた入力・境界・異常系の「意地悪テスト」を含む）を回します。**
-RC は試しの前に出すもので、見つかった不具合は RC2 か α3 の本番で直します。詳しくは Release のリリースノートを見てください。
+α2（パッチ 3 まで）から約 245 のコミットです。RC1 のあとに全機能の試し（壊れた入力・境界・異常系の「意地悪テスト」を含む）を回し、見つかった不具合を直して本番としてまとめました。α3 からファームウェアのソースコードも公開しています（[`docs/BUILDING.md`](docs/BUILDING.md)）。詳しくは Release のリリースノートを見てください。
 
 - **PDF ビュアー**（`S:/bin/pdfview.sgx`）: 暗号つき・埋め込みの TrueType / CFF / CID のフォント・画像・図形。718 頁の本を 0.39 秒で開きます。ファイラーで `.pdf` を Enter
 - **日本語ワープロ Fumit**（`S:/bin/fumit.sgx`）: Scrivener に倣う scene と binder、ルビ、**縦書き**、PDF の書き出し（選べるベクタの文字）
@@ -278,6 +278,11 @@ USB メモリの `<ドライブ>:/SoundFonts/` に置いてください（S: の
 
 入口は [`docs/README.md`](docs/README.md) です。
 
+- **詳細設計**: ファームウェアのソースから Doxygen で作った HTML です（`doxygen Doxyfile.public` で作り直せます）。
+- **開発の記録**: [`docs/notes/`](docs/notes/) に、分野ごとの調査・実測・判断の経緯があります（個人の情報にかかわる所は除いています）。
+- **内部の文書について**: ソースのコメントやノートには、内部の仕様（`SPEC_*.md`）・計画（`PLAN_*.md`）・申し送り（`HANDOFF_*.md`）・
+  開発の手引き（`CLAUDE.md`）を指す箇所があります。これらは公開していない内部の文書です。コメントは開発の経緯の記録として、そのまま残しています。
+
 ## 関連プロジェクト
 
 ### このプロジェクトのリポジトリ
@@ -333,7 +338,7 @@ sgnano を使ったこと、または使えなかったことによって生じ�
 
 詳しくは [`LICENSE`](LICENSE) を見てください。本体のファイラーで表示しているライセンスとクレジットと同じ内容も、そこに載せています。
 
-- ファームウェアは**フリーソフトウェア**（無償で使える。バイナリの配布）として公開します。ソースは α3 の本番で公開する予定です。
+- ファームウェアは**フリーソフトウェア**（無償で使える。バイナリの配布）として公開しており、α3 からファームウェアのソースコードも公開しています（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
 - ファームウェアに入っている外部の部品のライセンス文は `LICENSES/` にあります。一覧は [`LICENSES/README.md`](LICENSES/README.md)。
 - Doom（GPL-2.0）と wav2mp3（LGPL-2.0-or-later、LAME）のソースとビルドの手順は、別のリポジトリ [`sgnano_doomgeneric`](https://github.com/antarcticlion/sgnano_doomgeneric) と [`sgnano_wav2mp3`](https://github.com/antarcticlion/sgnano_wav2mp3) にあります。
 - `samples/` の見本のプログラムは **MIT** です（`samples/LICENSE`。`neon_c/` も MIT）。`samples/sound/WTF4CH.mid` は **CC0** です（`samples/sound/LICENSE`）。

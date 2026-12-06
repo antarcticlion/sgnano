@@ -250,3 +250,14 @@ m640.py 94.0 秒（M640.RB 50.6・m640.bas 69.3）。`samples/python/bench.py`�
   `machine.Music.playing()` / `position()` が動くことを確認した。
 - PIO2 の自己テストは `pull block` / `mov isr, osr` / `push block` の 3 語（`0x80A0`, `0xA0C7`, `0x8020`）。
   `pull` だけでは OSR が ISR に移らず、RX に 0 が出る。
+
+## 2026-11-24 複数インスタンス同時実行（最大 4 本）と CPU・タスク監視 API
+
+- **複数インスタンス同時実行（`PY_MAX_INST=4`）**:
+  - 以前は SRAM の `.bss` に 1 つだけあった `mp_state_ctx` を PSRAM 上のインスタンス単位コンテキストへ分離し、実行切替時に現在のタスクに紐づく `mp_state_ctx_t` を差し替える構成へ拡張した。
+  - シェル `sgsh` から最大 4 本の MicroPython を独立した RTOS タスクとして同時に実行でき、統一ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）で個別に操作できる。各インスタンスは独立した可変ヒープ（初期 64KB〜最大 4MB）と 64KB スタックを持つ。詳細は `docs/multitask_architecture.md`。
+- **CPU・タスク監視 API（ABI 5.17 / 5.19）**:
+  - `machine.core_stat()` / `M.core_stat()`: Core 0 の余裕度・描画負荷・サブタスク稼働率を dict（`idle_pct` `busy_pct` `sub_pct` `idle_us` `busy_us` `sub_us` `pair_max` `pairs` `min_ready`）で返す。
+  - `machine.core_id()` / `M.core_id()`: 実行中コア番号（Python スクリプトは常に `1`）。
+  - `machine.tasks()` / `M.tasks()`: M33BEATOS および Core 0 サブタスクの一覧を dict の list（`name` `state` `core` `prio` `base_prio` `current` `suspended` `qmi` `stack_size` `stack_unused` `run_us` `switches`）で返す。
+  - Core 0 サブタスクの生成（`task_create_core0`）は SGX 外部プログラム（C/C++）専用。

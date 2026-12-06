@@ -3,7 +3,7 @@
 // 元の linpack() と同じく n = 100 を rolled と unrolled で 1 回ずつ解き、時間は dgefa + dgesl だけを足す。演算の数は 2/3·n^3 + 2·n^2（1 回あたり）。
 // 配列は lda = n + 1 に詰める（元は lda = 200。SRAM に置くため、bench.h）
 #define main LP_UNUSED_MAIN                 // 元の main（大きさを標準入力から読む）は使わない
-#include "third_party/linpack/linpack.c"
+#include "../../third_party/linpack/linpack.c"
 #undef main
 #include <stdint.h>
 #include "bench.h"

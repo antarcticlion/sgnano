@@ -6,49 +6,62 @@
 #include <stdint.h>
 #include "bench.h"
 
-int dhry_main(void);                     // third_party/dhrystone/dhry_1.c の main（-Dmain=dhry_main）
-int dhry0_main(void);                    // Core 0 用独立インスタンス（dhry0_1.c）
+int dhry_main(
+    void); // third_party/dhrystone/dhry_1.c の main（-Dmain=dhry_main）
+int dhry0_main(void); // Core 0 用独立インスタンス（dhry0_1.c）
 
-static int      want_runs;
-static uint8_t *pool;                    // Rec_Type 2 つ（1 つ 60 バイトほど）。置き場（SRAM / PSRAM）は呼び手が渡す（2026-11-20）
+static int want_runs;
+static uint8_t *
+    pool; // Rec_Type 2 つ（1 つ 60 バイトほど）。置き場（SRAM / PSRAM）は呼び手が渡す（2026-11-20）
 static unsigned pool_used;
 
-static int      want_runs0;
+static int want_runs0;
 static uint8_t *pool0;
 static unsigned pool_used0;
 
 char *dhry_malloc(size_t n) {
-    n = (n + 7u) & ~(size_t)7u;
-    if (!pool || pool_used + n > BENCH_DHRY_POOL) return NULL;
-    char *p = (char *)pool + pool_used;
+    n = (((n + 7u) & (~(size_t)7u)));
+    if (((!pool) || ((pool_used + n) > BENCH_DHRY_POOL)))
+        return NULL;
+    char *p = (((char *)pool + pool_used));
     pool_used += n;
     return p;
 }
 int dhry_scanf(const char *fmt, ...) {
     (void)fmt;
-    va_list ap; va_start(ap, fmt);
+    va_list ap;
+    va_start(ap, fmt);
     int *p = va_arg(ap, int *);
     va_end(ap);
     *p = want_runs;
     return 1;
 }
 char *dhry0_malloc(size_t n) {
-    n = (n + 7u) & ~(size_t)7u;
-    if (!pool0 || pool_used0 + n > BENCH_DHRY_POOL) return NULL;
-    char *p = (char *)pool0 + pool_used0;
+    n = (((n + 7u) & (~(size_t)7u)));
+    if (((!pool0) || ((pool_used0 + n) > BENCH_DHRY_POOL)))
+        return NULL;
+    char *p = (((char *)pool0 + pool_used0));
     pool_used0 += n;
     return p;
 }
 int dhry0_scanf(const char *fmt, ...) {
     (void)fmt;
-    va_list ap; va_start(ap, fmt);
+    va_list ap;
+    va_start(ap, fmt);
     int *p = va_arg(ap, int *);
     va_end(ap);
     *p = want_runs0;
     return 1;
 }
-int dhry_printf(const char *fmt, ...) { (void)fmt; return 0; }
-long dhry_time(long *t) { if (t) *t = 0; return 0; }
+int dhry_printf(const char *fmt, ...) {
+    (void)fmt;
+    return 0;
+}
+long dhry_time(long *t) {
+    if (t)
+        *t = 0;
+    return 0;
+}
 
 void bench_dhry_runs(int runs, void *pool_mem) {
     want_runs = runs;

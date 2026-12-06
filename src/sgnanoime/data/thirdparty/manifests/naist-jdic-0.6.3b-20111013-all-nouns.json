@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "date": "2026-11-02",
+  "source": {
+    "name": "naist-jdic",
+    "version": "0.6.3b-20111013",
+    "url": "http://sourceforge.jp/projects/naist-jdic/",
+    "files": [
+      {
+        "path": "naist-jdic.csv",
+        "bytes": 57277787,
+        "sha256": "5f61f50e1cf02daf263ff7ed5a83d086233f70fd7843ad6b412adcd7ff4bf199"
+      },
+      {
+        "path": "COPYING",
+        "bytes": 1542,
+        "sha256": "44702a15d9c0da7e3d1a5c1ad78e2e9ca7abc798587ce41b9df3516937d2d0f9"
+      }
+    ]
+  },
+  "license": {
+    "name": "NAIST-jdic (BSD 3-clause)",
+    "file": "data/thirdparty/naist-jdic/COPYING",
+    "sha256": "44702a15d9c0da7e3d1a5c1ad78e2e9ca7abc798587ce41b9df3516937d2d0f9",
+    "bytes": 1542
+  },
+  "tool": {
+    "name": "tools/import_naist_jdic.py",
+    "version": "",
+    "git_commit": "4d84f0a"
+  },
+  "transformations": [
+    {
+      "step": "decode",
+      "from": "euc-jp",
+      "to": "utf-8"
+    },
+    {
+      "step": "parse",
+      "format": "naist-jdic-csv",
+      "rows_read": 485863
+    },
+    {
+      "step": "reading",
+      "column": 11,
+      "rule": "katakana_to_hiragana"
+    },
+    {
+      "step": "filter",
+      "rule": "surface_ok + kana reading",
+      "dropped": 116
+    },
+    {
+      "step": "pos_map",
+      "to": "UniDic-style classes",
+      "skipped": 212525,
+      "verbs": false
+    },
+    {
+      "step": "cost",
+      "rule": "source+3000 / proper+2500 / noun+1500 / adj+1000 / katakana+1500 / latin+2500",
+      "source_penalty": 3000
+    },
+    {
+      "step": "dedup",
+      "key": [
+        "reading",
+        "surface",
+        "pos",
+        "ctype",
+        "cform"
+      ],
+      "kept": 267973
+    }
+  ],
+  "output": {
+    "path": "naist-jdic.tsv",
+    "bytes": 17739951,
+    "sha256": "4c3a7bdf8c44c6e119cb8b2c07e28339fa2df9446664d637238fc92895e1d9d5"
+  },
+  "notes": "Intermediate TSV for review.  Keep COPYING verbatim and record this manifest with the generated dictionary."
+}

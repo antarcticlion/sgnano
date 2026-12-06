@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "date": "2026-11-02",
+  "source": {
+    "name": "training",
+    "version": "textsim",
+    "url": "",
+    "files": [
+      {
+        "path": "training.tsv",
+        "bytes": 3590,
+        "sha256": "343798a0a9f468b2d37a0431081b1346a71e5754168e16beb1d3afe911dbff34"
+      }
+    ]
+  },
+  "license": {
+    "name": "LLM-generated training words (provenance in source_model/source_kind/source_ref)"
+  },
+  "tool": {
+    "name": "tools/merge_training.py",
+    "version": "",
+    "git_commit": "06a7dd2"
+  },
+  "transformations": [
+    {
+      "step": "parse",
+      "format": "training.tsv",
+      "rows": 27
+    },
+    {
+      "step": "dedup",
+      "key": [
+        "reading",
+        "surface"
+      ],
+      "kept": 27
+    },
+    {
+      "step": "reject",
+      "rule": "missing provenance",
+      "count": 0
+    },
+    {
+      "step": "reject",
+      "rule": "proper noun",
+      "count": 0
+    },
+    {
+      "step": "reject",
+      "rule": "invalid/cost/reading",
+      "count": 0
+    },
+    {
+      "step": "keep",
+      "count": 27
+    }
+  ],
+  "output": {
+    "path": "curated-27.tsv",
+    "bytes": 1702,
+    "sha256": "a3622a4158cccd52d659dd74537837ba386af1be74705904442ef4f54db1b594"
+  },
+  "notes": "Use this TSV with tools/build_dict.py --extra-tsv. Keep the original training.tsv for provenance.",
+  "sources": {
+    "deepseek-v4.1-flash": 27
+  },
+  "source_kinds": {
+    "newspaper": 8,
+    "business": 5,
+    "letter": 9,
+    "conversation": 2,
+    "novel": 3
+  }
+}

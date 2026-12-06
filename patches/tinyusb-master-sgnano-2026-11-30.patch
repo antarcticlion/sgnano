@@ -1,0 +1,109 @@
+diff --git a/src/class/msc/msc_host.c b/src/class/msc/msc_host.c
+index ea486fd..7141f7f 100644
+--- a/src/class/msc/msc_host.c
++++ b/src/class/msc/msc_host.c
+@@ -598,7 +598,10 @@ uint16_t msch_open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_interface_t
+   TU_VERIFY(tu_desc_in_bounds((const uint8_t *) desc_itf, desc_end) &&
+               tu_desc_len(desc_itf) >= sizeof(tusb_desc_interface_t), 0);
+   TU_VERIFY(MSC_SUBCLASS_SCSI == desc_itf->bInterfaceSubClass && MSC_PROTOCOL_BOT == desc_itf->bInterfaceProtocol, 0);
+-  TU_VERIFY(2 == desc_itf->bNumEndpoints, 0);
++  // sgnano: the MO (Fujitsu MCF3064AP + Cypress 04B4:6830) is BOT but reports a third,
++  // interrupt status endpoint after the bulk pair.  BOT only needs the bulk pair, so accept
++  // the extra endpoint and ignore it (0.18 did; the strict == 2 refused the whole drive).
++  TU_VERIFY(desc_itf->bNumEndpoints >= 2, 0);
+ 
+   // the state is per device: a second Bulk-Only interface would overwrite the first one's, so leave it unclaimed
+   msch_interface_t *p_msc = get_itf(dev_addr);
+diff --git a/src/portable/raspberrypi/rp2040/hcd_rp2040.c b/src/portable/raspberrypi/rp2040/hcd_rp2040.c
+index 39aedeb..6c8b665 100644
+--- a/src/portable/raspberrypi/rp2040/hcd_rp2040.c
++++ b/src/portable/raspberrypi/rp2040/hcd_rp2040.c
+@@ -40,7 +40,12 @@
+ //--------------------------------------------------------------------+
+ 
+ // Host mode uses one shared endpoint register for non-interrupt endpoint
+-static hw_endpoint_t  ep_pool[USB_MAX_ENDPOINTS];
++// sgnano: 端点プールの大きさ。各機器の EP0 もここから取るので、機器の多いハブ構成では 16 枠では足りない
++// （1 枠 24 バイト）。tusb_config.h で CFG_TUH_RP2_EP_POOL を定義すると大きくできる。
++#ifndef CFG_TUH_RP2_EP_POOL
++  #define CFG_TUH_RP2_EP_POOL USB_MAX_ENDPOINTS
++#endif
++static hw_endpoint_t  ep_pool[CFG_TUH_RP2_EP_POOL];
+ static hw_endpoint_t *epx = &ep_pool[0]; // current active endpoint
+ 
+ // Between hcd_init() and hcd_deinit(). tuh_deinit() calls hcd_deinit() before it removes the devices, so
+@@ -1464,4 +1469,24 @@ bool hcd_edpt_clear_stall(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr) {
+   return true;
+ }
+ 
++// sgnano: 診断用（EP 一覧）。端点プール ep_pool を 1 枠ずつ読む。確保済み（max_packet_size > 0）なら true。
++// slot 0 は dev_addr 0（列挙中）の EP0 用、1 以降が機器の端点（各機器の EP0 を含む）。
++unsigned hcd_rp2040_ep_pool_size(void) { return TU_ARRAY_SIZE(ep_pool); }
++bool hcd_rp2040_ep_info(unsigned slot, uint8_t *dev_addr, uint8_t *ep_addr, uint8_t *xfer, uint8_t *interval,
++                        uint16_t *mps) {
++  if (slot >= TU_ARRAY_SIZE(ep_pool)) {
++    return false;
++  }
++  const hw_endpoint_t *ep = &ep_pool[slot];
++  if (ep->max_packet_size == 0) {
++    return false;
++  }
++  *dev_addr = ep->dev_addr;
++  *ep_addr  = ep->ep_addr;
++  *xfer     = ep->transfer_type;
++  *interval = ep->interval;
++  *mps      = ep->max_packet_size;
++  return true;
++}
++
+ #endif
+diff --git a/src/portable/raspberrypi/rp2040/rp2040_usb.c b/src/portable/raspberrypi/rp2040/rp2040_usb.c
+index c0e41d9..bb11551 100644
+--- a/src/portable/raspberrypi/rp2040/rp2040_usb.c
++++ b/src/portable/raspberrypi/rp2040/rp2040_usb.c
+@@ -27,7 +27,7 @@ static bool e15_is_critical_frame_period(void);
+ static uint8_t rp2040_chipversion = 2;
+   #endif
+ 
+-critical_section_t rp2usb_lock;
++uint32_t rp2usb_critical_save;
+ 
+ //--------------------------------------------------------------------+
+ // Implementation
+@@ -81,12 +81,9 @@ void rp2usb_init(void) {
+   #endif
+ 
+   TU_LOG2_INT(sizeof(hw_endpoint_t));
+-
+-  critical_section_init(&rp2usb_lock);
+ }
+ 
+ void rp2usb_deinit(void) {
+-  critical_section_deinit(&rp2usb_lock);
+ }
+ 
+ void __tusb_irq_path_func(rp2usb_reset_transfer)(hw_endpoint_t *ep) {
+diff --git a/src/portable/raspberrypi/rp2040/rp2040_usb.h b/src/portable/raspberrypi/rp2040/rp2040_usb.h
+index 2c5805d..c722b50 100644
+--- a/src/portable/raspberrypi/rp2040/rp2040_usb.h
++++ b/src/portable/raspberrypi/rp2040/rp2040_usb.h
+@@ -168,13 +168,16 @@ TU_ATTR_ALWAYS_INLINE static inline uint32_t rp2usb_ep_bit(uint8_t ep_addr) {
+   return TU_BIT((tu_edpt_number(ep_addr) << 1) | (tu_edpt_dir(ep_addr) == TUSB_DIR_IN ? 0u : 1u));
+ }
+ 
+-extern critical_section_t rp2usb_lock;
++// sgnano では USB を単一コア（core1 の USB タスク）からしか触らないため、スピンロック
++// （空き範囲 24-31 を 1 本食う）を使わず割り込みマスクで排他する。0.21.0 以降が rp2usb_lock を
++// 足したことで sgnano は「No spinlocks are available」で起動できなくなった（2026-11-30）。
++extern uint32_t rp2usb_critical_save;
+ 
+ TU_ATTR_ALWAYS_INLINE static inline void rp2usb_critical_enter(void) {
+-  critical_section_enter_blocking(&rp2usb_lock);
++  rp2usb_critical_save = save_and_disable_interrupts();
+ }
+ TU_ATTR_ALWAYS_INLINE static inline void rp2usb_critical_exit(void) {
+-  critical_section_exit(&rp2usb_lock);
++  restore_interrupts(rp2usb_critical_save);
+ }
+ 
+ //--------------------------------------------------------------------+

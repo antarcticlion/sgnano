@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "date": "2026-11-02",
+  "source_manifest": "data/thirdparty/manifests/naist-jdic-0.6.3b-20111013-proper.json",
+  "build_tool": "tools/build_dict.py",
+  "scope": "NAIST-jdic proper nouns only",
+  "output": {
+    "path": "data/sgnanoime.dic",
+    "revision": "R01.003",
+    "bytes": 6240584,
+    "sha256": "0aa782c15371b69007e6856737311cfe8525b63b2e7513024823534ef05bf672"
+  },
+  "notes": "First-stage NAIST-jdic integration. Common nouns/verbs/adjectives are not included yet."
+}

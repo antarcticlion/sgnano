@@ -1,0 +1,27 @@
+build_host/
+build_arm/
+data/.unidic_cache.pkl
+host_sd/
+__pycache__/
+*.pyc
+host_sd_test/
+
+# third-party dictionary sources and generated intermediates
+/data/thirdparty/naist-jdic/*
+!/data/thirdparty/naist-jdic/README.md
+!/data/thirdparty/naist-jdic/COPYING
+!/data/thirdparty/naist-jdic/LICENSE
+!/data/thirdparty/naist-jdic/LEGAL
+/data/thirdparty/mecab/*
+!/data/thirdparty/mecab/README.md
+!/data/thirdparty/mecab/COPYING
+!/data/thirdparty/mecab/LICENSE
+!/data/thirdparty/mecab/LEGAL
+/data/thirdparty/sudachi/*
+!/data/thirdparty/sudachi/README.md
+!/data/thirdparty/sudachi/COPYING
+!/data/thirdparty/sudachi/LICENSE
+!/data/thirdparty/sudachi/LEGAL
+/data/thirdparty/**/*.tsv
+/data/thirdparty/**/*.dic
+/data/thirdparty/**/*.bin

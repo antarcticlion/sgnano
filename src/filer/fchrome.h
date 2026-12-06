@@ -1,0 +1,55 @@
+// ファイラーとビュアーの共通の枠（2026-10-17）: 見出し（0・1 行目）・ファンクションキー（27・28 行目）・知らせと版（29 行目）。
+// フラッシュに置き、アプリ時間にだけ呼ぶ。割り付けは filer.c の冒頭
+#ifndef SGNANO_FILER_FCHROME_H
+#define SGNANO_FILER_FCHROME_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "video/text.h"
+
+#define FILER_REV_MAJOR 1
+#define FILER_REV_MINOR                                                        \
+    166 // ファイラー（src/filer/）に手を入れるたびに 1 つ上げる（2026-10-17 ユーザー指示）
+        // 155: 2026-12-02 フォントのインストール（@fontinstall）
+        // 156: 2026-12-04 遠隔の CORESTAT の返事の受け場を 256 B に（draw_max）
+        // 157: 2026-12-04 遠隔の HUBSTAT / HUBRESET / HUBPOWER の番号を潰さずに渡す（監査 H3）
+        // 158: 2026-12-04 F10 の端点の一覧の見出し（F10・HCD の枠。監査・低）
+        // 159: 2026-12-05 フォントのインストールで索引のパスが切れたら断る（監査 M2-24）
+        // 160: 2026-12-05 TTC の途中の失敗で索引を消す・書体 0 の知らせ・ドライブ直下の / の 2 重（監査・低）
+        // 161: 2026-12-05 ライセンスの一覧に libwebp・stb_image_write
+        // 162: 2026-12-05 ライセンスの一覧に stb_truetype を足す（RC1 の後）
+        // 163: 2026-12-05 書庫の進み具合の窓の文を全角 1 字ぶん右へ（枠を潰していた）
+        // 164: 2026-12-05 窓の文が枠（外周のセル）にかからないように（消す確かめの案内・コピー・SMF・VGM・WAV・PNG 保存・行き先の木・S: の検査・知らせ・再起動・EDID・USB EP）
+        // 165: 2026-12-06 テキストビュアーを閉じたあと索引を読まない（30 万行で HardFault。意地悪テスト）
+        // 166: 2026-12-06 ZMODEM の受け取りで連続した空きが足りなければ exFAT・NTFS のキャッシュを返して取り直す
+
+#define CH_ROW_B1 27u
+#define CH_ROW_B2 28u
+#define CH_ROW_B3 29u
+#define CH_HEAD_RIGHT 24u // 0 行目の右の欄（項目の数・位置など）
+#define CH_B3_LEFT 56u    // 29 行目の左の、知らせの欄（右は版の表示）
+
+#define CH_C_TITLE TATTR(15, 1)
+#define CH_C_DRIVE TATTR(10, 15) // 見出しのドライブ文字: 白地に赤
+#define CH_C_FNAME TATTR(1, 14)  // 見出しの名前: 黄地に青
+#define CH_C_FKEY                                                              \
+    (TATTR(0, 14) | TATTR_UNDER) // ファンクションキー: 黄地に黒、下線
+#define CH_C_BAR TATTR(15, 1)    // 27〜29 行目の空き: 紺地
+#define CH_C_SHIFT TATTR(14, 1)
+#define CH_C_REV TATTR(7, 1)
+
+// 見出し: drive（'A'..、0 なら "(no drive)"）・dir（ドライブの中のフォルダ。"" はルート、'/' 区切り）・name（黄地。NULL なら無し）・
+// right（0 行目の右 24 桁に右詰め）
+void chrome_header(char drive, const char *dir, const char *name,
+                   const char *right);
+// ファンクションキー: labels[mods] = 修飾キーの組み合わせごと（mods = bit0 Shift・bit1 Ctrl・bit2 Alt。keycode.h の KEY_MOD_* >> 8）。
+// 各 8 桁（全角は 2 桁）。NULL の段・項目は空き。B2 行の左に、押している修飾キーを [SHIFT][CTRL][ALT] と出す（2026-10-18）
+#define CH_MODS 8u
+void chrome_fkeys(const char *const labels[CH_MODS][12], unsigned mods);
+unsigned chrome_mods(
+    void); // いま押している修飾キー（同じ形。USB キーボードだけ。UART では分からないので 0）
+void chrome_b3(const char *text,
+               uint32_t attr); // 29 行目の左（紺地で消してから text）
+void chrome_rev(void);         // 29 行目の右（SGNANO FILER RevMM.mmm）
+
+#endif

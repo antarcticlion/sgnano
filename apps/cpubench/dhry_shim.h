@@ -3,6 +3,6 @@
 // bench_dhry.c のつなぎへ名前を替える。時間は Dhrystone の中では測らず、外側（cpubench.c）が sgx->us() で測る
 #include <string.h>
 char *dhry_malloc();
-int   dhry_scanf(const char *fmt, ...);
-int   dhry_printf(const char *fmt, ...);
-long  dhry_time();
+int dhry_scanf(const char *fmt, ...);
+int dhry_printf(const char *fmt, ...);
+long dhry_time();

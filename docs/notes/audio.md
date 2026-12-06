@@ -230,8 +230,8 @@ extern volatile uint32_t audio_stream_underruns, audio_stream_consumed;
   入力にバイアスが無い（何もつながっていない）。音声は 0V より下が切れるので、**回路でピンを 1.65V あたりに持ち上げる（入力側で 3.3V 中心）か、
   コンデンサで受けてバイアスを掛ける**必要がある（ソフトでは直せない）
 
-## 2026-10-18 発音マネージャ・シーケンサー・Ruby の Sound（仕様メモ（内部））
-- 方向性はユーザーの指示（`C:\Temp\sgnano_sound.txt`）: マネージャは core0、シーケンサーは core1 の独立したタスク。モードは WT・PCM（今回は未実装）・ストリーム。
+## 2026-10-18 発音マネージャ・シーケンサー・Ruby の Sound（`SPEC_sound.md`）
+- 方向性はユーザーの指示（手元のファイル）: マネージャは core0、シーケンサーは core1 の独立したタスク。モードは WT・PCM（今回は未実装）・ストリーム。
   エンベロープは SID の特性で、パラメタの解像度は MIDI。曲データは SMF（将来 MIDI と統合するため）。見本の曲 `WTF4CH.mid`（GM の音色）を `samples/sound/` に入れた
 - エンベロープの時間は、SID の 16 段の間を対数で補間した 128 段を前もって表にした（その場で浮動小数点・libm を使わない）。ホストの試しで表と 1% 以内
 - ノートオンのたびにピッチベンドの命令も送っていたので、ポートのいまの値と違うときだけ送るようにした
@@ -432,12 +432,12 @@ OKIM6258・SegaPCM。2026-11-08 に SN76489・YM2612・NES APU・AY-3-8910・YM2
 - **実機（2026-11-08、WeAct RP2350B）**:
   - `G:/BurningLove08.mp3` 24 秒: `underruns 1` のまま。60 秒: `underruns 2` のまま（開始時のみ）。`fifo_stall=0`、
     load 32%、`read_waits 0`、produce max 20.5ms、feed max 28.6ms、space max 38（環はほぼ満杯）。
-  - `A:/SGATEST/long.ogg`（120 秒・44.1kHz）: 最後まで `underruns 1`（開始時のみ、load 36%）。
-    `A:/SGATEST/long.mp3`（108 秒・32kHz）: `underruns 2`（最後の 1 回は曲の終わりに鳴らし切る前の停止）。
-  - `S:/bin/vgmplay.sgx A:/SGATEST/t_ym2203.vgm`: 4.6 秒、`underruns 1`、load 18〜22%。
+  - `A:` の `long.ogg`（120 秒・44.1kHz）: 最後まで `underruns 1`（開始時のみ、load 36%）。
+    `A:` の `long.mp3`（108 秒・32kHz）: `underruns 2`（最後の 1 回は曲の終わりに鳴らし切る前の停止）。
+  - `S:/bin/vgmplay.sgx` で `A:` の `t_ym2203.vgm`: 4.6 秒、`underruns 1`、load 18〜22%。
   - 比較: 修正前のファーム（`cad8601` の `music.c`）でも A: の `long.ogg` / `long.mp3` は 35〜38 秒で `underruns 1`
     （開始時）のままで、この 2 本では差が出なかった。差が出たのはユーザーの G: の 48kHz のファイル。
-  - 確かめの `long.mp3`・`long.ogg` は A:/SGATEST に置いたまま（消してよい）。
+  - 確かめの `long.mp3`・`long.ogg` は当時 A: に置いた（もう使わない。2026-11-19 に参照を片付けた）。
 
 ### 2026-11-08（追記）YM2203 の SSG を FM より 25% 下げる（設定ファイル + ABI 4.5）
 
@@ -456,7 +456,7 @@ OKIM6258・SegaPCM。2026-11-08 に SN76489・YM2612・NES APU・AY-3-8910・YM2
   `settings_work` に移した。既知の設定（`SystemSettings.cfg`・`Startup.cfg`・`kiosk.cfg`・`locale.cfg`・`ime.cfg`）は
   復旧済み。`sgsh_history` と Doom の設定の中身は失われた（履歴・設定は作り直し）。
 - ホスト: `scripts/test_vgm.py` は all OK（`t_ym2203` の RMS 9585。音階・長さ・打ち直しは不変）。
-- 実機（2026-11-08）: `S:/bin/vgmplay.sgx A:/SGATEST/t_ym2203.vgm` が 4.6 秒で最後まで鳴り、load 18〜22%、underrun は
+- 実機（2026-11-08）: `S:/bin/vgmplay.sgx` で `A:` の `t_ym2203.vgm` が 4.6 秒で最後まで鳴り、load 18〜22%、underrun は
   開始時と終わりに 2〜3 回（従来と同じ）。`Music.cfg` を 68% にして再生中に `m` を押すと、ABI の読み直しで
   `[music] ym2203_ssg=68%` と画面の `mix: YM2203 SSG 68%` が出て、S: の一覧も無事だった。FM と SSG の音量比は耳で確かめること。
 
@@ -1094,13 +1094,13 @@ OKIM6258・SegaPCM。2026-11-08 に SN76489・YM2612・NES APU・AY-3-8910・YM2
   単音（0.5〜1.5 秒）はピアノ 210（FluidSynth 202）・弦 451（375）、弦は L/R とも 419、
   リリース後 168 -> 4。64KB 超の弦（0.5〜4.5 秒）は C352/C140/SegaPCM とも
   3.5〜4.0 秒で RMS 456/457/477、音程は 260〜262Hz で安定。
-  `C:/Temp/MS_Basic.sf2` は別の版でも試験した。VSCO 2 CE は大きいので今回は使っていない。
+  手元のファイル は別の版でも試験した。VSCO 2 CE は大きいので今回は使っていない。
 - **音源の実物**: apt の lossless 版を既定にした。VSCO 2 CE は今回は使っていない。VSCO が SFZ の場合は
   SF2 版を用意するか、SFZ の読み手を次に足す。
 
 ## 2026-11-14 sol_midi の一括変換（実機向け compact）
 
-- **ユーザー指示**: `c:\Temp\sol_midi` の SMF をすべて C352 VGZ にし、ZMODEM で実機の
+- **ユーザー指示**: 手元のファイル の SMF をすべて C352 VGZ にし、ZMODEM で実機の
   `G:\sol_midi` へフォルダごと転送する。実機は 8MB PSRAM。
 - **変換**: `--compact --max-sample 32768`（1 レイヤー・長い標本を 2 のべき乗で間引き・
   ROM 4MB）。33 曲を `sol_midi/vgz_c352/` に出力。VGZ 合計 52.93MB、展開後 1.4〜6.7MB。
@@ -1388,3 +1388,213 @@ OKIM6258・SegaPCM。2026-11-08 に SN76489・YM2612・NES APU・AY-3-8910・YM2
 - 組み立て: 隣に `sgnano_wav2mp3` を置くと、`apps/CMakeLists.txt` の ExternalProject がそちらの手順のまま組み、`build/sgx/wav2mp3.sgx` に写す（単体と sha256 が同じ）。`scripts/test_wav2mp3.py` はそちらの `tests/test_wav2mp3.py` を走らせる。
 - SDK の `sgx_add_program` の `LIBS`（静的ライブラリを m / c / gcc より先に置く）は、そちらの SDK で足されたものをこちらの `sdk/sgx/sgx.cmake` にも入れた。
 
+
+## 2026-11-19 音楽の口 #75: MP3 のシークと MP3 / OGG の長さ
+
+- **MP3 の `music_seek` が効かなかった原因**: `music.c` の `do_seek` は `sgn_codec_seek()` を呼び、`SGN_OK` 以外なら黙って戻っていた。sgnano-audio の `sgn_codec_seek()` は WAV だけを実装していて、MP3 / OGG は `SGN_EUNSUP` を返す。MPLAY で → を押しても位置が変わらず、実時間ぶんだけ進んで見えたのはこれ。
+- **長さ**: MP3 / OGG はストリームで開くとデコーダの `frames` が 0 なので、`len_ms` を「読んだバイト数と経過」から見積もっていた（OGG が 0:12 -> 0:17 に伸びた）。
+- **直し**（`src/audio/music/music_meta.c` / `.h`、`music.c`）:
+  - MP3: ID3v2 を飛ばして最初の MPEG フレームを探し、Xing / Info / VBRI のフレーム数と TOC を読む。無ければ頭の 256KB を走査して CBR / VBR を見分け、CBR は「オーディオのバイト数 x 8 / ビットレート」、VBR は窓の平均フレーム長から出す。窓が曲の終わりまで届いた（小さいファイル）ときはフレーム数をそのまま使う。
+  - OGG: ファイルの尻 128KB を読み、最後の Ogg ページの granule position（総標本数）を長さにする。先読みのタスクを始める前に読む（`rbfs_ra` を 2 つのタスクから同時に使わない）。**連鎖した OGG（1 つのファイルに複数の論理ストリーム）は最後のストリームの長さだけ**になる。
+  - MP3 のメタ情報は先読みの環の頭から読む（ファイルを二度読まない）。頭が読めなかったときだけ、これまでの経過からの見積もりに戻る。
+  - MP3 のシーク: Xing / VBRI の TOC は 1% 刻みなので、目標の TOC の位置へ飛び、フレームヘッダへそろえて（次のフレームもヘッダか確かめる）、残りをデコードして捨てる。CBR は時間とバイト数が比例するので同じ形。捨てる間は 8 塊ごとに 2ms 眠り、アプリとウォッチドッグに回す。
+  - Xing / VBRI の無い VBR と OGG は、頭から開き直して目標までデコードして捨てる。正しいが長い曲では時間がかかる（OGG は granule を使ったページ単位の飛び先までは作っていない）。
+  - `music_seek` は「受けた」時点で 0 を返す（実際に飛ぶのは音楽のタスクの次の塊の前）。デコーダを開き直せなかったときは `[music] seek: could not restart the decoder` を出す。
+- **ホスト試験**（`scripts/test_music_meta.py`・`scripts/test_music_seek.py`、`test_all.sh` に入れた）:
+  - 合成した CBR（48kHz / 128kbps）、ID3v2 付き、Xing + TOC の VBR、Xing の無い VBR、実ファイル `l3-he_32khz.mp3`、`test_sine.ogg`、最後のページを落とした OGG で、長さ・`exact`・シーク位置・フレームヘッダを確かめる。
+  - 実ファイルの 150 フレームに Xing（TOC 付き）を足した MP3 で、`music.c` と同じ「TOC -> そろえる -> 開き直す -> 捨てる」を行い、頭から目標までデコードした PCM と比べる。20 フレーム（MP3 のビットの貯金が落ち着くまで）を飛ばしたあと **1 塊がバイト単位で一致**（1000 / 3000 / 5000ms）。
+  - `scripts/test_sound.py`・`scripts/test_vgm.py`・`scripts/test_wav2mp3.py` も OK（2026-11-19）。
+- **3 言語の口**: `Machine::Music` / `machine.Music` / `Machine.Music*` は 2026-11-11 からそろっている（`play` / `stop` / `pause` / `playing?` / `paused?` / `volume` / `seek` / `position` / `length` / `format` / `title` / `underruns` / `load`、定数も同じ）。`docs/machine_api.md` の音量を 0..254 に直し、`samples/machine_api/api.rb`・`api.py`・`api.bas` に定数と「鳴っていないとき」の行を足した。
+- **当時の A: の試しの置き場**: コード・スクリプトからは参照が無い（元から無かった）。文書の「消してよい」と申し送りの項目を片付けた。実機のそのフォルダの中身はこの作業では触っていない（**未確認**）。
+- **実機確認（2026-11-19、`alpha2` + `fix/music75`、1a0ad34）**: `WTF4CH.mp3`（CBR 96kbps 32kHz）は `length` = **45,324ms**（ホストの `meta_test` と一致）、`seek(22,662)` の 1 秒後 `position` = **23,214ms**。`noise_10s.ogg` は `length` = **10,000ms**、`seek(5,000)` は頭から捨てる道で約 3 秒後に **5,528ms** へ着地し、そのまま 10,000ms まで進んだ。MP3 は即時、OGG は「捨てる」ぶん待つ（仕様どおり）。`Machine::Music` と `machine.Music` の両方で確認。
+- **試験の待ち方**: Ruby の `Time.now` を使った忙しい待ちでは、アプリのタスクが音楽のタスクに回らず `position` が進まなかった。MicroPython の `time.sleep`（`mb_sleep_us`）に変えると進んだ。ファームの不具合ではなく、試験側の待ち方の問題。
+- **残り**: Xing / VBRI の無い VBR の MP3 シーク（頭から捨てる道）、長い OGG のシーク時間、シーク中の underrun。実機では今回の 2 ファイルだけ確認した。
+## 2026-11-19 音のホットパスを M33 のアセンブラに（fix/audioasm）
+
+- **目的**: 音の標本周期（2kHz）の割り込み `snd_tick_isr`（C 版 1,292 B）と、PIO の TX FIFO の枯渇を見る
+  `audio_poll_fifo`（C 版 508 B）を、Cortex-M33 の DSP 命令（`PKHBT`・`SMLAD`）と展開を使って小さく・速くする。
+  実機のリセット・SWD・`/dev/ttyACM0` は使っていない（比較はホストと qemu-arm だけ）。
+- **どこが asm か**
+  - `src/audio/sndmgr_tick.S` … `snd_tick_isr`。タイマーの再装填、`snd_ticks++`、`audio_poll_fifo()`、
+    `snd_tick_drain()`（C、cold）、4 声ぶんのエンベロープ（`snd_env_step` を展開）、`gain_now`（表引き＋
+    `audio_gain_q15()`）、波形・パン・音量段の切り替えの判定と `audio_set_*()` の呼び出し。
+    ゲインの「レベル + ベロシティ + マスター」は `PKHBT` で 2 つの halfword にまとめ、`SMLAD` で 1 命令で足す
+    （C の 3 回の 32bit 加算と同じ値）。
+  - `src/audio/audio_poll.S` … `audio_poll_fifo`。voice 0〜3（PIO1）と 4〜5（PIO2）を展開し、
+    枯渇していない common case を `ldr / tst / beq` の 3 命令にした。
+  - `src/audio/sndmgr_layout.h` … asm が使う struct の番地とタイマー/PIO の番地。`sndmgr.c` の
+    `_Static_assert` が実際の struct とのずれを見張る（ずれたらビルドが止まる）。
+- **C 版との関係**: C 版は残してある。`snd_tick_isr` は `sndmgr.c` の `#if !SGNANO_AUDIO_ASM`、
+  `audio_poll_fifo` は `src/audio/audio_poll.c`（`sndmgr.c` の外へ出した。C 版と asm 版を同じ試験で
+  組めるようにするため）。CMake の `SGNANO_AUDIO_ASM`（既定 ON）がファームで asm、ホストの試しは C を選ぶ。
+  `OFF` にするとファームも C 版だけになる（`-DSGNANO_AUDIO_ASM=OFF`）。
+- **命令の待ち行列**: 割り込みの中の `snd_apply`（C）の展開をやめ、`snd_tick_drain()`（C、96 B）に分けた。
+  ふだんは空なので、tick の熱い道は「tick 本体 658 B + drain の空チェック」だけを通る。`snd_apply` は
+  命令があるときだけ呼ばれる（548 B、cold）。
+- **ビット一致の試験**: `scripts/test_audioasm.py` が `scripts/host_audioasm/harness.c` を
+  ホスト（C 版）と `arm-none-eabi-gcc` + `qemu-arm-static`（asm 版）で組み、状態と音声側の呼び出しを
+  32bit ワードの列にしてバイト単位で比べる。乱数 1,500 tick・無音・フルスケール・4 声同時・パン・
+  エンベロープの境界（0 / 1 / 0xFEFFFF / 0xFF0000 / 相殺・サステイン・リリース）・STREAM のスキップ・
+  命令の待ち行列（NOTE_ON / ATTEN / ATT_DEC / REL_SUS / PAN / MASTER / ENABLE / ALL_OFF など）・
+  PIO の FDEBUG の TXSTALL の入れ替わり（voice_count 0〜6、1 回目と 2 回目）を入れてある。
+  結果: 1,391,976 バイト（347,994 ワード）が一致。
+- **大きさ**（同じ GCC 10.3.1、`arm-none-eabi-nm -S`。元は alpha2 のファーム、いまは asm のファーム）:
+  - `snd_tick_isr` 1,292 B -> **658 B**（約半分。`SGNANO_AUDIO_ASM=OFF` の C のみのファームでは 720 B）
+  - `audio_poll_fifo` 508 B -> **156 B**（約 1/3）
+  - 参考: `snd_tick_drain` 96 B + `snd_apply` 548 B（cold）に分かれた。元は `snd_apply` が ISR に
+    展開されていたので、tick の熱い道のコードは 1,292 B -> 754 B。3 つを足すと 1,458 B で、
+    元の 1,800 B（ISR + poll）より約 340 B 小さい。
+- **速さ**（`scripts/bench_audioasm.py`、qemu-arm-static のゲスト命令数。起動ぶんは引いた。
+  ハーネスと共通の C スタブを含むので、差は ISR と poll のぶん）:
+  - 音色・音量とも変えない steady: C 482 -> asm 469 命令/tick（約 1.03 倍）
+  - 左右別の波形を作り直す switch: C 670 -> asm 677 命令/tick（ほぼ同じ）。
+    この試験の `audio_set_voice_lr_gain()` はスタブなので、32 標本を作る中身は含まない
+    （中身は C のままで、C 版/asm 版とも同じ関数を呼ぶ）。
+  - 実機のサイクル数・フラッシュ・DMA の待ちは測っていない（実機は使わない約束）。
+- **実機確認（2026-11-19、ヘッドホン）**: `B:/sound.rb` の 8 音上行・3 音和音・ノイズ 3 発・PCM の左/右/中央を確認し、すべて OK。
+  40 秒の通し（SMF の曲の頭まで）で再起動・`[wdt]`・FAULT なし。`[audio]` は ticks ≈ 2,003/s、`queue_full=0`、
+  `fifo_stall=0/0/0/0/0/0`、timeouts 1〜3。`retry` は増える（40 秒で 60）が、音の途切れは聞こえなかった。
+- **残り**: `SGNANO_AUDIO_ASM=OFF` のファームはビルド・リンクまで確認した（`snd_tick_isr` 720 B・
+  `audio_poll_fifo` 508 B）。GCC 14 でのビルドは #66 の担当に任せる。
+
+
+## 2026-11-27 動的 SRAM ローダブルドライバー基盤 (`sgmod`) と ymfm 全チップ動的化
+
+名前で引ける再配置可能モジュール目録・動的 SRAM ローダー (`src/mod/sgmod.{h,c}`) を実装し、従来の固定アドレス VGM オーバーレイ（`.music_ovl` 46.3 KB + `.music_ovl_opl` 12.0 KB = 計 58.3 KB）から **FM 音源（`ymfm` 全チップ）をすべて独立した動的 SRAM ドライバーへ移行**した。
+
+- **仕組み（基盤）**:
+  - `src/mod/sgmod.{h,c}`: 64 B ヘッダ（マジック `SGMD`、版、種別、フラグ、名前、イメージ長、BSS 長、再配置数、エントリ、IEEE CRC32）、目録（最大 16）、32bit 絶対再配置（`R_ARM_ABS32`）、参照カウント共有、SRAM 不足時の自動フラッシュフォールバック。
+  - `src/mod/sgmod.ld` + `scripts/sgmod_pack.py`: `-fno-pic -mword-relocations -nostdlib -Wl,-q,-T,src/mod/sgmod.ld,--gc-sections -DNDEBUG` で番地 0 ベース ELF を組み、ヘッダ充填＋再配置表＋CRC32 付き C 配列を自動生成してフラッシュへ埋め込む。
+  - 曲再生時に `music.c` の `vgm_head_mods()` が VGM ヘッダから実際に使うチップ群（`VGM_MOD_OPL | VGM_MOD_OPM | VGM_MOD_OPN`）を検出し、必要なドライバーだけを空き SRAM の任意番地へロードする。SRAM に連続空きが足りなければフラッシュ版（`SGNANO_{OPL,OPM,OPN}_FLASH_FALLBACK=1`）へ自動フォールバックし、クラッシュ・再生不能にならない。
+- **実装した 3 ドライバーと実測サイズ**:
+  - `ymfm.opl`（YM3526 / YM3812 / YMF262）: `18,856 B + 16 B bss = 18,872 B`, 114 relocs（埋込 19,312 B）
+  - `ymfm.opm`（YM2151）: `9,848 B + 8 B bss = 9,856 B`, 53 relocs（埋込 10,060 B）
+  - `ymfm.opn`（YM2203 / YM2608 / YM2610 / YM2610B / YM2612 / AY-3-8910 / YM2149）: `21,736 B + 40 B bss = 21,776 B`, 162 relocs（埋込 22,384 B）。YM2608 リズム ROM（8 KB）はフラッシュ上の既存配列をホスト API 経由で直接参照（重複ゼロ）、`ym2203_ssg` 音量設定はディスパッチャが保持しロード時に自動同期。
+- **固定オーバーレイ（`.music_ovl`）削減実測**:
+  - 移行前 **58,304 B** → OPL 動的化後 **46,063 B** → OPM 動的化後 **38,823 B** → OPN 動的化後 **23,365 B**（**-34.9 KB / 60% 削減**、`ymfm` 全撤去）。
+  - 静的検査: `[sramfn] OK`（133 関数）、`music overlay: 43 outside callers, 0 not allowed`。
+- **発生した不具合と修正（ハマりどころ）**:
+  1. **`-nostdlib` 自前 `memset()` の GCC 自己再帰による実機 `STKOF` (`UsageFault`)**:
+     - 初回実機テストで `ymfm.opl` が `0x2005FDC0` へ正常ロードされた直後、`ymf262_open` 内の `memset` で `cfsr=00100000 (STKOF)` が発生。
+     - 逆アセンブルの結果、GCC の `-ftree-loop-distribute-patterns` が自前 `memset` ループを `bl memset` の無限再帰に最適化していた。
+     - 全モジュールの `memset` / `memcpy` に `__attribute__((optimize("no-tree-loop-distribute-patterns")))` と `__asm__ volatile("" ::: "memory")` を付与し、全 ELF で純粋なバイト転送ループ（`strb.w` / `ldrb.w`）となることを逆アセンブルで確認して解決。
+  2. **`sgmod.c` の境界防御ガード追加**:
+     - `image_size + bss_size` の 32bit 整数オーバーフロー拒否、`at < sizeof(sgmod_hdr_t)` のヘッダ内再配置拒否、`ref_count` 飽和（`0xFFFF`）チェックを追加。
+  3. **複数ドライバーでの `sgmod_init()` 競合**:
+     - 共通の `vgm_sgmod_ensure_init()` に統一し、後続ドライバー登録時に既存目録が消えないように修正。
+  4. **`.music_ovl` 縮小に伴う MP3 共有枠アサート**:
+     - OPM/OPN 撤去で VGM オーバーレイが共有 MP3 枠（`__music_mp3_end__ + 16384 + 2048 = 45,312 B`）より小さくなったため、`ld/placement.cmake` で `__music_ovl_code_end__`（VGM コピー長）と `__music_ovl_end__`（貸出区画末尾 = `MAX`）を分離。
+- **テストスイート（プロジェクト＆実機の両方に保存）と結果**（確認ファーム: `alpha2` コミット `5c80a21`・`b802477`・`d66daff`・`8ad2758`）:
+  - **ホスト単体＆意地悪エッジケース** (`scripts/test_sgmod.py`, `test_all.sh` 組込済): ヘッダ破壊全種・32bit オーバーフロー・不正再配置（リーク 0）・Thumb bit 0 維持・BSS 0xAA→0x00 ゼロ化・多重共有・二重アンリンク拒否・初期化/フォールバック失敗ロールバック・目録満杯境界・実ビルド済み 3 バイナリ同時ロード検証すべて PASS。`scripts/test_all.sh` 全 55 項目 PASS（55 OK, 0 NG）。
+  - **PC → 実機 自動エッジケース** (`scripts/test_sgmod_hw.py`): OPL×3・OPM×2・OPN×5（YM2608 リズム ROM / YM2610 ADPCM 含む）の動的ロード＆`underrun=0`・`late_lines=0`・0 B リーク、非 FM 曲（`t_sn76489.vgm`）未ロード確認、6 連続切替 0 B リーク、60ms 即時中断レース ×3、`SRAMHOG ON` 自動フラッシュフォールバック完走、`SRAMHOG OFF` 後の全 3 ドライバー SRAM 復帰、実機単体テスト起動まで **全 16 項目 PASS**。書き込み後の `scripts/check_cores.sh` も `ok`（両コア正常稼働）。
+  - **実機単体 MicroPython テスト** (`samples/python/testapp/test_sgmod.py` → 実機 `S:/testapp/test_sgmod.py` + `S:/testapp/vgmchips/` 全テスト VGM 配備済): 全 14 項目 PASS。
+- **未確認事項**:
+  - ファイラー内蔵プレイヤー（`fvgm`）のメニュー手動操作経由での各チップ再生は未確認（`vgmplay.sgx` および MicroPython `M.Music` 経由で確認）。
+  - 実機での WAV / MP3 書き出し経路（`music_render_wav` / `music_pcm_open`）経由の `ymfm.opm`・`ymfm.opn` 動的ロードは未確認。
+  - 1 曲の中で複数の `ymfm.*` モジュールを同時に使う VGM（例: OPL + OPM 併用曲）の実機再生は未確認（ホスト側 `test_sgmod.py` での同時ロード＆解放のみ確認済み）。
+
+
+## 2026-11-27 sgmod の起動時登録・MODS コマンド・`codec.mp3` / `vgm.pcm2` 動的化
+
+前回の FM 音源 3 本（`ymfm.opl` / `ymfm.opm` / `ymfm.opn`）に続き、固定オーバーレイの蓋になっていた MP3 デコーダ（`.music_ovl_mp3` 45.3 KB）および大型 PCM チップ群（OKIM6295 / K054539 / C352）も 動的 SRAM ローダブルモジュールへ移行し、起動時登録と診断コマンドを整備した。
+
+- **起動時登録と遠隔診断コマンド `MODS`**:
+  - `src/audio/music/music.c` の `music_init()` で 5 モジュールすべてを起動時に `sgmod` 目録へ登録するように変更。
+  - `src/filer/sgremote_work.c` に遠隔コマンド `MODS` を追加（各モジュールを `@SG\tMOD\t<name>\t<kind>\t<state>\t<refs>\t<base>\t<image>\t<bss>` で出力し、`@SG\tOK\tMODS\t<count>` で終端）。`docs/remote_commands.md` 更新、`src/filer/fchrome.h` の `FILER_REV_MINOR` を `145 → 146` へ更新。
+- **新規動的ドライバー 2 本と実測サイズ**:
+  - `codec.mp3`（`minimp3`、`src/audio/music/codec_mp3_{mod.h,mod.c,dispatch.c}`）: `18,760 B + 8 B bss = 18,768 B`, 40 relocs（埋込 18,920 B）。`mp3dec_scratch_t`（16 KB）は SRAM 優先・不足時は PSRAM フォールバック、入力バッファ（2 KB）は空きがあれば SRAM 確保。これにより `.music_ovl_mp3` および `.music_ovl_tail`（45,312 B の蓋）を完全廃止。
+  - `vgm.pcm2`（OKIM6295 / K054539 / C352、`src/audio/music/vgm_pcm2_{mod.h,mod.c,dispatch.c}`）: `14,036 B + 1,600 B bss = 15,636 B`, 72 relocs（埋込 14,324 B）。`vgm_extra2.c` を `SGNANO_PCM2_MOD=1` で直接 `#include` してコード重複を排除し、`-nostartfiles -nodefaultlibs -lgcc` で 64bit 除算・double 演算を自己完結化。
+- **固定オーバーレイ（`.music_ovl`）削減実測**:
+  - 移行前 **58,304 B** → `ymfm` 3 本後 **45,312 B**（MP3 共有枠）→ `codec.mp3` 後 **23,584 B** → `vgm.pcm2` 後 **15,872 B**（**-42.4 KB / 73% 削減**）。
+  - 静的検査: `[sramfn] OK`（133 関数）、`music overlay 0x20055380..0x20059180 (15872 B): 44 outside callers, 0 not allowed`。
+  - 逆アセンブル確認: `sgmod_codec_mp3.elf`（`memset`/`memcpy`/`memmove`）・`sgmod_vgm_pcm2.elf`（`memset`/`memcpy`）いずれも自己再帰なしのバイト転送ループを確認。
+- **ホスト検証結果**:
+  - `scripts/test_sgmod.py`: 実ビルド済み 5 バイナリ（`ymfm.opl` / `ymfm.opm` / `ymfm.opn` / `codec.mp3` / `vgm.pcm2`）の直接検証および `ymfm.opm` + `vgm.pcm2` 同時ロード＆0 リーク検証を含め全アサーション PASS。
+  - `scripts/test_vgm.py` / `scripts/test_sgnano_audio.py` / `scripts/test_music_meta.py` / `scripts/test_music_seek.py` / `scripts/test_vmem.py`: すべて OK。
+- **未確認事項（他エージェントが実機使用中のため実機未書き込み・未実行）**:
+  - 新ファームの書き込み・`scripts/check_cores.sh`・`@SG MODS` の実機応答。
+  - `codec.mp3`（MP3 再生・SRAM ロードおよび `SRAMHOG ON` 時のフラッシュ＋PSRAM scratch フォールバック）の実機再生。
+  - `vgm.pcm2`（OKIM6295 / K054539 / C352、および `skyward_pulse.vgz` 等での `ymfm.opm` + `vgm.pcm2` 同時動的ロード）の実機再生。
+  - 前回からの未確認 3 経路（`fvgm` メニュー手動再生、WAV/MP3 書き出し経路、複数 `ymfm.*` 同時使用 VGM）、および `cpubench` / ローレゾ 32KB + VGM 併用の実機効果測定。
+
+
+## 2026-11-27 sgmod 全 5 モジュール実機検証・テストスイート拡充・ローレゾ 32KB 共存確認
+
+実機が空いたため、最新 HEAD（`e18910c`、コミット `7bffb42` の `sgmod` ステップ A・B を含む）をビルド・書き込みし、全 5 モジュール・`MODS`・未確認経路・ローレゾ 32 KB 併用効果を実機で検証した。
+
+- **ビルド・書き込み・起動確認**:
+  - ビルド: `[sram] 349,048 / 524,288 B used, 175,240 B free`（固定オーバーレイ `15,872 B`）、`[sramfn] OK`（133 関数）、`music overlay: 44 outside callers, 0 not allowed`。
+  - 書き込み: `scripts/flash_swd.sh` → `Verified OK`。`scripts/check_cores.sh` → `ok`（両コア正常稼働）。
+  - 起動直後 `MODS`: 全 5 モジュール（`ymfm.opl` 18,856+16 B / `ymfm.opm` 9,848+8 B / `ymfm.opn` 21,736+40 B / `vgm.pcm2` 14,036+1,600 B / `codec.mp3` 18,760+8 B）が `idle / refs=0` で登録済みを確認。
+  - 起動直後 `MEM`: `music engine (idle, lendable) 15,904 B`、空き SRAM `47,404 B`（最大連続 `46,604 B`）。
+- **実機テストスイート拡充・配備と結果**:
+  - テスト用ファイル 5 本（`t_c352.vgm`, `t_k054539.vgm`, `t_okim6295.vgz`, `t_opm_c352.vgm`, `t_mp3.mp3`）と 19 項目版 `samples/python/testapp/test_sgmod.py` を実機 `S:/testapp/` へ配備。
+  - **PC → 実機 自動エッジケース** (`scripts/test_sgmod_hw.py`): **全 22 項目 PASS**（0 B リーク、`underrun=0, late_lines=0`）。`MODS` 状態遷移（`idle` ↔ `sram` / `flash`）、8 連続切替、60ms 即時中断レース ×3、`SRAMHOG ON` 全モジュール自動フラッシュフォールバック、`SRAMHOG OFF` 後 SRAM 復帰、実機単体 MicroPython 19 項目テスト実行まで完走。
+  - **実機単体 MicroPython テスト** (`S:/testapp/test_sgmod.py`): **全 19 項目 PASS**。通常状態では全 5 モジュールすべて SRAM ロード（`ymfm.opl` 18,872 B / `ymfm.opm` 9,856 B / `ymfm.opn` 21,776 B / `vgm.pcm2` 15,636 B / `codec.mp3` 18,768 B + `scratch=SRAM`）、さらに `t_opm_c352.vgm` で `ymfm.opm` (`200591A0`) + `vgm.pcm2` (`2005B840`) の**2 モジュール同時 SRAM 動的ロード**と解放を確認。
+  - **副次的な実機発見（64 KB ビットマップの SRAM 昇格）**: `.music_ovl` を 58.3 KB → 15.9 KB へ縮小した結果、`vgmplay.sgx`・`mplay.sgx`（モード 7）の 320x200x8 ビットマップ（64,028 B）が従来の PSRAM から **SRAM (`0x200591A0`) へ昇格**した。この状態では残り連続 SRAM が約 19.2 KB となるため、`ymfm.opl` / `ymfm.opm` / `vgm.pcm2` は SRAM ロード、`ymfm.opn` (21.7 KB)・`codec.mp3` (18.8 KB + 16 KB scratch) は自動フラッシュフォールバック（`mplay.sgx` では `scratch=PSRAM`）、`t_opm_c352.vgm` は `ymfm.opm` = SRAM + `vgm.pcm2` = FLASH のハイブリッド同時動作となることを確認（いずれも `underrun=0`）。
+- **未確認経路と効果の実機確認**:
+  - **`fvgm`（ファイラー内蔵プレイヤー）**: `FSEL S:/testapp/vgmchips/t_ym2612.vgm` → Enter で `ymfm.opn loaded in SRAM (200591A0, 21776 B)`、`MODS` で `sram / refs=1`、`COUNTS` で `underrun=0, late_lines=0`、ESC 終了後に `idle / refs=0` を確認。
+  - **WAV 書き出し（`vgmplay.sgx -wav`）**: `t_ym3812.vgm` → `A:/_sgmod_test.wav`（96 kHz / 24 bit、393,600 frames、2,361,644 B）を `ymfm.opl loaded in SRAM (200591A0, 18872 B)` で 6,237 ms で正常生成、`MODS` 全 `idle` 復帰、一時 WAV は `DEL` で削除確認済み。
+  - **ローレゾ 32 KB + VGM 併用効果**: 2026-11-13 時点で「テキスト面の SRAM が足りないでモードを開けない」だった `A:/testapp/mode3_vgm.sgx`（CLUT8 FB + ローレゾ 32 KB + VGM）および `A:/testapp/mode5_vgm.sgx`（テキスト + ローレゾ 32 KB + VGM）が、いずれも **ローレゾ 32 KB パターン + `ymfm.opm`（9,856 B SRAM 動的ロード）共存で開いて鳴る**ことを確認（`COUNTS`: 両方とも `underrun=0, late_lines=0`）。
+- **ホスト試験再確認**: `test_sgmod.py` / `test_vgm.py` / `test_sgnano_audio.py` / `test_music_meta.py` / `test_music_seek.py` / `test_vmem.py` 全 OK。
+- **残る未確認事項**:
+  - `cpubench` の全組み合わせ再計測（今回の実機接続は `A:`/`S:` のみで `B:/bench` および `S:/bin/cpubench.sgx` 未配備のため未実施）。
+  - ファイラーの `Alt+F8` メニュー経由の WAV 書き出し（同じ `music_render_wav` を使う `vgmplay.sgx -wav` は確認済み）。
+
+
+## 2026-11-27 sidplay の残作業（音質 3 点・RSID 強化・無音打ち切り WAV バグ修正・ESC 中断実機確認）
+
+`HANDOFF_sidplay_2026-11-22.md` と `SPEC_sidplay.md` §13 の残作業を引き継ぎ、音質・RSID 互換性・実機書き出し中断の修正と検証を行った（申し送り `HANDOFF_sidplay_2026-11-22.md` は役目を終えたため削除）。
+
+- **SID 音質改善（`apps/sidplay/sid.h`, `sid.c`）**:
+  - **フィルター曲線**: 6581 は 17 点区分線形補間の S 字カットオフ曲線（220 Hz〜14.2 kHz）、8580 は直線曲線（20 Hz〜12.5 kHz）とし、SVF を 2 倍オーバーサンプリング化して高域カットオフ＋共振時の安定性を確保（6581 と 8580 の Q 特性も分離）。
+  - **ADSR 巻き戻りバグ（ADSR delay bug）**: 15 ビットレートカウンタ（`0..32767`）と指数分周カウンタを導入し、長い周期から短い周期へ切り替わった際にカウンタが一周巻き戻る実機特有の遅延を再現。
+  - **ノイズの閉じ込め**: ノイズ (`0x80`) と他波形 (`0x10`/`0x20`/`0x40`) の同時選択時に LFSR が 0 へロックアップし、テストビット (`0x08`) で復帰する実機挙動を再現。
+- **RSID 互換性強化（`apps/sidplay/c64.c`、ROM 不使用）**:
+  - KERNAL の `$EA81` / `$FEBC`（レジスタ復帰＋`RTI` のみの出口）、`$FFE4` (`GETIN`) / `$FFCF` (`CHRIN`) / `$FFE1` (`STOP`) の最小スタブを追加。
+  - RSID で `init == 0`（`sidfile_parse` で `0x0801` に展開される BASIC 起動型）の場合、`$0801` の BASIC 行から `SYS` トークン (`0x9E`) の 10 進開始番地を取り出して起動する `parse_basic_sys()` を実装。
+- **実機テストで発見・修正した不具合（`apps/sidplay/wavout.c`）**:
+  - 無音 5 秒打ち切りで途中終了した際、`wavout_end()` が 512 バイト未満の端数ブロックをそのまま `ra_write()` へ渡して `sidplay: write error at the end` になる不具合を発見。ファイル末尾を超えない範囲で 512 バイトへ 0 埋めパディングしてからフラッシュするよう修正。
+- **検証結果**（ファーム: `alpha2` `e18910c`、`S:/bin/sidplay.sgx` 64,584 B）:
+  - **ホスト試験** (`scripts/test_sidplay.py`): 6 項目追加（フィルター 6581/8580 差×2、ノイズロックアップ＆テストビット復帰×2、ADSR 巻き戻り遅延、BASIC `SYS` RSID＋`$EA81` 出口）を含め **70 OK, 0 NG**。
+  - **実機検証**:
+    - ファイラー Enter 起動（モード 7 スペクトログラム）: `COUNTS` `underrun=0, late_lines=0`、ESC で `code 0` 終了し元の `A:/` へ復帰。
+    - `-wav` ESC 中断（4aff3b2 確認）: `create_file` 完了直後に ESC 受理、`A:/_sidtest_tone.wav` 自動削除。
+    - `-mp3` 1/2 段（WAV 生成中）ESC 中断: `0% 0:48` で ESC → 即 `canceled (code 4)`、`A:/~sidwork.wav`・出力 MP3 とも自動削除。
+    - `-mp3` 無音 5 秒打ち切り → 2/2 段（`wav2mp3.sgx` サブタスク）ESC 中断: `wavout.c` 修正後 `sidplay: wrote A:/~sidwork.wav (1234844 bytes, 7.0 s)` で正常完了 → `wav2mp3.sgx` 起動中に ESC → 即 `canceled`、`~sidwork.wav`・出力 MP3 とも自動削除、一時テスト `.sid` も全削除しファイラー待機復帰（`PONG SGNANO`, `view=0 ftask=1`）。
+- **未確認事項**:
+  - 実機での音質試聴評価（エージェントは音を聴けないため、ドラム・声・フィルター曲の試聴はユーザー確認待ち）。【追記 2026-11-27】試聴用 9 本（`A:/sid_check/`：三角波・2SID・3SID・6581/8580 フィルタースイープ・ADSR・`$D418` デジ・ハードシンク・ノイズロック＆復帰・BASIC `SYS` RSID）にてユーザー実機官能試験 OK を確認（試聴後に `A:/sid_check/` は片づけ済み）。
+  - ファイラーのコンテキストメニュー（`!` ポップアップ窓）経由での完了後カーソル位置確認（Enter 再生では元の `A:/` へ復帰、`RBRUN` 経由では `S:/bin` へ移る仕様を確認）。
+  - `build/locale/locales.7z`（805 KB）の実機 `S:/SystemFiles/Locale/locales.7z`（現在 802,157 B）への更新（日本語はファーム内蔵のため急ぎではない）。
+
+## 2026-12-05 `test_sgmod_hw.py` の取り直し（第 2 回監査の M2-21・M2-22 のあと）
+
+- **試しの間合いを直した**: SGX が終わったあと、常駐コードの pad・ufi は SRAM の連続した空きができてから載り直すので、
+  2 秒ほど遅れる（iso・filer はすぐ戻る）。終わった直後に空きを測っていて、載り直す前の値（+33,296 B = pad + ufi）を
+  「漏れ」と数えていた。空きが元に戻るまで 6 秒まで待つ `mem_settled` と、連続して走らせる段・戻りの段では
+  モジュールの読み込みの行が出るまで 3 秒まで待つようにした。【確かめ】下ろした区画を返すのを延ばす H2-15 の印
+  （`[dyn] ... freeing it later`）は一度も出ていない（延ばしは起きていない）。
+- **結果**: Test 0〜6 と、実機の Python の試し（19/19 PASS）は通る。VGM の 5 種のモジュール・同時読み込み・
+  SRAMHOG のときのフラッシュへの落とし・止め・再生の underrun 0。
+- **残り（未対処）**: Test 7 の「Python の試しの中で `codec.mp3` が SRAM に載ること」だけ通らない。Python の
+  ヒープなどで SRAM の最大の空きが 6.5〜13KB しかなく、`codec.mp3`（18.8KB）はフラッシュの版へ落ちる（正しい動き。
+  鳴る）。11/27 は通っていた。α3 で SRAM の使い方が増えたためで、今日の直しの分（数バイト）ではない。
+- 【済み 2026-12-05、ユーザー判断で案 1】Test 7 が通らなかった原因は、11/28 の常駐コードの動的ロードのあと、Python を
+  走らせている間も pad・filer・iso（約 21KB）が SRAM に載ったままだったこと（SGX は始める前に下ろしていた）。MP3 の部品
+  18.8KB・作業場 16.4KB・読み込みの受け場 16.4KB・入力 2KB（合わせて 53.6KB）が、空き約 52KB に入らなかった。
+  **Ruby（ファイラーから）と Python（シェルの子でないもの）も、走らせる前に常駐モジュールをフラッシュへ下ろす**
+  （`rbrun.c` の `rb_dynhold_begin` / `rb_dynhold_end`。SGX・Ruby・Python の使い手を数え、最後の使い手が終わったら元の
+  hold に戻す。Ruby は SGX と同じく全部下りるまで待つ。Python は待たない）。
+  あわせて **常駐コードを載せ直す条件を直した**（`dynload.c` の `load`）: 「いまの最大の空き >= 大きさ + 16KB」で見ていて、
+  最大の空きでない穴に入る小さい区画（iso 3KB・filer 6KB）まで断り、言語・SGX のあとフラッシュのままになっていた。
+  実際に取ってから「残りの最大の空き >= 16KB」で決める。試しの側は、Test 5 を DYN HOLD のあとに SRAMHOG を掛ける形にし、
+  基準の空きは 2 秒続けて同じになるまで待つ。
+  実機: `test_sgmod_hw.py` 22/22 PASS を 2 回続けて（Test 7 の codec.mp3 と作業場が SRAM）、`test_device` 20/20、
+  Ruby の MANDEL.RB が下ろす -> 走る -> 載せ直す。
+- 【訂正 2026-12-05、同じ日のうちに戻した】上の「Ruby・Python も常駐モジュールを下ろす」は**やめた**（ユーザー判断で案 2）。
+  下ろしている間、USB のタスクがパッド・CD の部品をフラッシュから読み、Ruby のフラッシュの読み出しとぶつかって計算が遅く
+  なった（`MANDEL.RB` 5 回: 下ろす 0.541〜0.609 秒、下ろさない 0.510〜0.514 秒、約 16%）。いま常駐モジュールを下ろすのは
+  SGX だけ（`rb_dynhold_begin` / `end` の使い手の数え方は残した）。**載せ直しの条件の直し**（取ってから残りの最大の空き
+  >= 16KB）は残した。これで iso・filer も SRAM に戻り、`MANDEL.RB` は 0.428〜0.448 秒（直す前の 0.512 秒より速い）。
+  Test 7 の期待は、`codec.mp3` は SRAM でもフラッシュの版でもよい（Test 1e と同じ）に緩めた。実機: `test_sgmod_hw.py`
+  22/22 を 2 回。

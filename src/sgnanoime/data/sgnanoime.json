@@ -1,0 +1,51 @@
+{
+  "entries": 395132,
+  "readings": 162924,
+  "surfaces": 360336,
+  "classes": 144,
+  "bytes": 9150184,
+  "reading_records": 1303392,
+  "reading_pool": 772988,
+  "surface_pool": 3865678,
+  "matrix_bytes": 41472,
+  "revision": "R01.007",
+  "cwj": "/mnt/c/Temp/unidic-cwj-202512",
+  "csj": "/mnt/c/Temp/unidic-csj-202512",
+  "unique_before_selection": 736463,
+  "stats": {
+    "/mnt/c/Temp/unidic-cwj-202512/sys.dic": {
+      "entries": 1022568,
+      "kept_unique": 379311,
+      "seconds": 78.2
+    },
+    "/mnt/c/Temp/unidic-csj-202512/sys.dic": {
+      "entries": 1022568,
+      "kept_unique": 569509,
+      "seconds": 87.6
+    }
+  },
+  "cost_limits": {
+    "名詞": 11000,
+    "動詞": 14000,
+    "形容詞": 14000,
+    "形状詞": 14000,
+    "副詞": 13000,
+    "代名詞": 16000,
+    "連体詞": 16000,
+    "接続詞": 16000,
+    "感動詞": 16000,
+    "接頭辞": 16000,
+    "接尾辞": 16000,
+    "助詞": 18000,
+    "助動詞": 18000,
+    "記号": 14000,
+    "補助記号": 14000,
+    "空白": 18000
+  },
+  "max_per_reading": 8,
+  "kanji_per_reading": [
+    16,
+    12,
+    8
+  ]
+}

@@ -1,0 +1,9 @@
+G_CNT = 10
+FOR I = 1 TO 200
+  G_CNT = G_CNT + 10
+  IF (I MOD 20) = 0 THEN Machine.Vsync 1
+NEXT I
+OPEN "A:/p2test/b1_b2.out" FOR OUTPUT AS #1
+PRINT #1, "B2="; G_CNT
+CLOSE #1
+PRINT "[B1-B2] DONE"; G_CNT

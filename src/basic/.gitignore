@@ -1,0 +1,8 @@
+/sgbasic
+build/
+*.a
+*.sgb
+*.sgx
+src/*.o
+*.bas.tmp
+__pycache__/
