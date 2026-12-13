@@ -16,8 +16,6 @@
 extern const sgx_api_t *sgx;
 #define FB SGX_GFX_FB
 
-#include "gj9420.h"
-
 #define DOC_MAX (128u * 1024u)
 #define PROJ_DIR "A:/Fumit"
 #define SCENE_MAX 64u
@@ -54,7 +52,7 @@ enum {
 };
 
 // ビュー
-enum { V_EDIT = 0, V_LAYOUT, V_BINDER, V_CHARLIST };
+enum { V_EDIT = 0, V_LAYOUT, V_BINDER };
 
 static char *doc;
 static uint32_t doc_len;
@@ -136,6 +134,10 @@ static unsigned scene_count, scene_index, binder_sel;
 // binder の題の入力（2026-12-05）: R で始め、Enter で決める・ESC でやめる。題は scene の先頭の `#` の行
 static bool title_edit;
 static char title_buf[96];
+// IME の確定文字列の受け場。128 バイトでは 50 かな余りの文の末尾が切れた。
+// かなは 64 字まで、半角カタカナの濁点つきで 384 バイト。ユーザー辞書の長い
+// 表記も入るように、エディタ（fedit.c）と同じ大きさにする（2026-12-11）。
+static char commit_buf[1024];
 // 一覧の題の控え。binder を開いたとき・scene を足す・消す・題を変えたときに読み直す（ra_open は開くたびに
 // SRAM を 16KB 使うので、キーごとに全部の題を読まない）
 static char title_cache[SCENE_MAX][96];
@@ -143,8 +145,6 @@ static bool titles_valid;
 
 // 文字一覧（F3）
 static int return_view;   // 一覧から戻るビュー
-static int block_i;       // いまのブロック
-static uint32_t list_page, list_sel; // ページ・ブロック内の選んでいる位置
 
 // 前方宣言（文字一覧・PDF から使う）
 static void draw_layout(void);
@@ -156,7 +156,21 @@ static void enter_edit(void);
 static bool wide_cp(uint32_t cp) {
     return ((cp >= 0x2E80u));
 }
+static uint32_t utf8_get(uint32_t p, uint32_t *cp);
+// 異体字セレクタ（VS1..16・VS17..256）。前の字とひとまとめに動かす
+static bool is_vs(uint32_t cp) {
+    return ((((cp >= 0xFE00u) && (cp <= 0xFE0Fu)) ||
+             ((cp >= 0xE0100u) && (cp <= 0xE01EFu))));
+}
+static uint32_t utf8_step(uint32_t p);
 static uint32_t utf8_next(uint32_t p) {
+    p = utf8_step(p);
+    uint32_t cp = 0;
+    while ((((p < doc_len) && utf8_get(p, (&cp))) && is_vs(cp)))
+        p = utf8_step(p);
+    return p;
+}
+static uint32_t utf8_step(uint32_t p) {
     if ((p >= doc_len))
         return doc_len;
     const unsigned char c = (unsigned char)doc[p];
@@ -171,12 +185,19 @@ static uint32_t utf8_next(uint32_t p) {
         n = 1;
     return ((p + n));
 }
-static uint32_t utf8_prev(uint32_t p) {
+static uint32_t utf8_back(uint32_t p) {
     if ((!p))
         return 0;
     p--;
     while (((p > 0u) && ((((unsigned char)doc[p]) & 0xC0u) == 0x80u)))
         p--;
+    return p;
+}
+static uint32_t utf8_prev(uint32_t p) {
+    uint32_t cp = 0;
+    p = utf8_back(p);
+    while ((((p > 0u) && utf8_get(p, (&cp))) && is_vs(cp)))
+        p = utf8_back(p);
     return p;
 }
 static uint32_t utf8_get(uint32_t p, uint32_t *cp) {
@@ -306,7 +327,7 @@ static void scene_visit(const sgx_dirent_t *e, void *user) {
     if ((strncmp(((n + e->name_len) - 3u), ".md", 3u)))
         return;
     unsigned num = 0;
-    bool ok = ((e->name_len > 3u));
+    bool ok = true;
     for (unsigned i = 0; ((i + 3u) < e->name_len); (i++)) {
         const char c = n[i];
         if (((c < '0') || (c > '9'))) {
@@ -423,13 +444,15 @@ static void scene_delete(unsigned idx) {
         binder_sel = ((scene_count - 1u));
 }
 
-// ---- UNDO（1 操作 128 バイトまで）----
+// ---- UNDO（1 件 128 バイト。長い操作は何件かに分けて 1 組にする）----
 #define UNDO_N 64u
+#define UNDO_DATA 128u
 typedef struct {
     uint32_t pos;
     uint16_t len;
     uint8_t del;
-    char data[128];
+    uint8_t cont; // 1 = 前の件の続き（1 つの操作を分けたもの）
+    char data[UNDO_DATA];
 } undo_t;
 static undo_t undo_buf[UNDO_N];
 static unsigned undo_n, undo_i;
@@ -437,23 +460,49 @@ static void undo_clear(void) {
     undo_n = 0;
     undo_i = 0;
 }
+// 古い操作を 1 つ捨てる。組の途中だけを残すと半分だけ戻るので、組ごと捨てる。
+static void undo_drop_oldest(void) {
+    unsigned k = 1;
+    while (((k < undo_n) && undo_buf[k].cont))
+        k++;
+    memmove((&undo_buf[0]), (&undo_buf[k]),
+            ((undo_n - k) * sizeof undo_buf[0]));
+    undo_n -= k;
+}
+// s の頭から 1 件に入るバイト数。UTF-8 の字の途中では分けない。
+static uint32_t undo_chunk(const char *s, uint32_t len) {
+    if ((len <= UNDO_DATA))
+        return len;
+    uint32_t n = UNDO_DATA;
+    while (((n > 0u) && ((((unsigned char)s[n]) & 0xC0u) == 0x80u)))
+        n--;
+    return ((n ? n : UNDO_DATA)); // UTF-8 でない並びはそのまま分ける
+}
+// 128 バイトを越える操作は、以前は記録せずに本文だけを変えていた。すると前の
+// 記録の位置がずれ、Ctrl+Z が別の所を消した（2026-12-11）。
 static void undo_push(uint32_t pos, const char *s, uint32_t len, bool del) {
-    if ((len > sizeof undo_buf[0].data))
+    unsigned need = 0;
+    for (uint32_t o = 0; (o < len); (need++))
+        o += undo_chunk((s + o), (len - o));
+    if ((need > UNDO_N)) { // 記録しきれない操作。位置の合わない記録は残さない
+        undo_clear();
         return;
+    }
     if ((undo_i < undo_n))
         undo_n = undo_i;
-    if ((undo_n >= UNDO_N)) {
-        memmove((&undo_buf[0]), (&undo_buf[1]),
-                ((UNDO_N - 1u) * sizeof undo_buf[0]));
-        undo_n = ((UNDO_N - 1u));
+    while (((undo_n + need) > UNDO_N))
+        undo_drop_oldest();
+    for (uint32_t o = 0; (o < len);) {
+        const uint32_t c = undo_chunk((s + o), (len - o));
+        undo_t *u = (&undo_buf[(undo_n++)]);
+        // 消すときは前の件を消した後なので、位置はどの件も同じ
+        u->pos = ((del ? pos : (pos + o)));
+        u->len = (uint16_t)c;
+        u->del = (uint8_t)(del ? 1 : 0);
+        u->cont = (uint8_t)((o > 0u) ? 1 : 0);
+        memcpy(u->data, (s + o), c);
+        o += c;
     }
-    undo_t *u = (&undo_buf[undo_n]);
-    u->pos = pos;
-    u->len = (uint16_t)len;
-    u->del = (uint8_t)(del ? 1 : 0);
-    if ((len))
-        memcpy(u->data, s, len);
-    undo_n++;
     undo_i = undo_n;
 }
 static void insert_raw(uint32_t pos, const char *s, uint32_t len) {
@@ -490,7 +539,9 @@ static void do_delete(uint32_t pos, uint32_t len) {
     cursor = pos;
 }
 static void undo_apply(const undo_t *u, bool redo) {
-    const bool remove = (((u->del != 0u) != redo));
+    // 抜くのは「入れたのを戻す」と「消したのをやり直す」。最初の版から向きが
+    // 逆で、Ctrl+Z で入れた字がもう一度入っていた（2026-12-11）。
+    const bool remove = (((u->del != 0u) == redo));
     if ((remove))
         delete_raw(u->pos, u->len);
     else
@@ -498,16 +549,22 @@ static void undo_apply(const undo_t *u, bool redo) {
     cursor = u->pos;
 }
 static void undo_do(void) {
-    if ((!undo_i))
-        return;
-    undo_i--;
-    undo_apply((&undo_buf[undo_i]), false);
+    while (undo_i) {
+        undo_i--;
+        undo_apply((&undo_buf[undo_i]), false);
+        if ((!undo_buf[undo_i].cont)) // 組の頭まで戻した
+            break;
+    }
 }
 static void redo_do(void) {
     if ((undo_i >= undo_n))
         return;
-    undo_apply((&undo_buf[undo_i]), true);
-    undo_i++;
+    const uint32_t head = undo_buf[undo_i].pos;
+    do {
+        undo_apply((&undo_buf[undo_i]), true);
+        undo_i++;
+    } while (((undo_i < undo_n) && undo_buf[undo_i].cont));
+    cursor = head; // 何件かに分けた操作でも、カーソルは操作の頭へ
 }
 
 // ---- 色 ----
@@ -543,11 +600,10 @@ static void draw_status(void) {
     char b[160];
     sgx->gfx_fill_rect(FB, 0, STATUS_Y, 640, 480, C(0, 0, 16));
     set_rom(16, 0);
-    sgx->gfx_text_color(FB, C(31, 31, 31), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+    sgx->gfx_text_color(FB, C(31, 31, 31), SGX_TA_LEFT, 0);
     const char *vn = (((view == V_LAYOUT)   ? "LAYOUT"
                         : ((view == V_BINDER) ? "BINDER"
-                                              : ((view == V_CHARLIST) ? "LIST"
-                                                                      : "EDIT"))));
+                                              : "EDIT")));
     char vt[16];
     if (((view == V_LAYOUT) && vertical))
         snprintf(vt, sizeof vt, "縦 p%u", (unsigned)(vpage + 1u));
@@ -566,9 +622,6 @@ static void draw_status(void) {
     else if ((view == V_BINDER))
         snprintf(b, sizeof b,
                  "Up/Down select  Enter open  N new  D delete  R title  F6 back");
-    else if ((view == V_CHARLIST))
-        snprintf(b, sizeof b,
-                 "PgUp/PgDn page  F7/F8 block  Enter insert  Esc back");
     else
         snprintf(b, sizeof b,
                  "F2 save F5 layout F6 binder F3 list F7 pdf F8 tate Ctrl+Z undo Esc quit");
@@ -578,9 +631,9 @@ static void draw_cell(uint32_t p, uint32_t cp, uint32_t n, int x, int y,
                       bool cur) {
     if ((cur)) {
         sgx->gfx_fill_rect(FB, x, y, ((x + CELL) - 1), ((y + CELL) - 1), C(0, 0, 31));
-        sgx->gfx_text_color(FB, C(31, 31, 31), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+        sgx->gfx_text_color(FB, C(31, 31, 31), SGX_TA_LEFT, 0);
     } else {
-        sgx->gfx_text_color(FB, C(0, 0, 0), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+        sgx->gfx_text_color(FB, C(0, 0, 0), SGX_TA_LEFT, 0);
     }
     const int ox = ((x + (wide_cp(cp) ? 0 : 4)));
     sgx->gfx_text_out(FB, ox, y, (doc + p), n);
@@ -612,7 +665,7 @@ static int ime_cells(const char *s, int x, int y, bool sel, int xmax) {
         sgx->gfx_fill_rect(FB, x, y, ((x + CELL) - 1), ((y + CELL) - 1),
                            (sel ? C(0, 0, 31) : C(31, 31, 31)));
         sgx->gfx_text_color(FB, (sel ? C(31, 31, 31) : C(0, 0, 31)),
-                            (SGX_TA_LEFT | SGX_TA_TOP), 0);
+                            SGX_TA_LEFT, 0);
         sgx->gfx_text_out(FB, (x + (wide_cp(cp) ? 0 : 4)), y, s, k);
         s += k;
         x += CELL;
@@ -662,10 +715,10 @@ static void draw_ime_window(void) {
         if (((i == sel) && (win != 2))) {
             sgx->gfx_fill_rect(FB, (cx + 2), (y - 1), ((cx + colw) - 2),
                                (y + 16), C(0, 0, 31));
-            sgx->gfx_text_color(FB, C(31, 31, 31), (SGX_TA_LEFT | SGX_TA_TOP),
+            sgx->gfx_text_color(FB, C(31, 31, 31), SGX_TA_LEFT,
                                 0);
         } else
-            sgx->gfx_text_color(FB, C(0, 0, 0), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+            sgx->gfx_text_color(FB, C(0, 0, 0), SGX_TA_LEFT, 0);
         // 大きな窓は列ごとに切り抜く（長い候補が右の列へはみ出していた。監査・低）
         if (big)
             sgx->gfx_clip(FB, (cx + 4), (by + 2), ((cx + colw) - 4),
@@ -680,7 +733,7 @@ static void draw_ime_window(void) {
             sgx->gfx_fill_rect(FB, (bx + 2), (y - 1), ((bx + bw) - 2),
                                (y + 16), C(0, 0, 31));
         sgx->gfx_text_color(FB, ((win == 2) ? C(31, 31, 0) : C(20, 12, 0)),
-                            (SGX_TA_LEFT | SGX_TA_TOP), 0);
+                            SGX_TA_LEFT, 0);
         char t[48];
         snprintf(t, sizeof t, "  \xe2\x86\x92\xe2\x86\x92\xe2\x86\x92  %d/%d",
                  (sel + 1), n);
@@ -697,7 +750,7 @@ static void draw_ime(void) {
         int x = (int)((cc - hscroll) * CELL);
         const int y = (int)((cl - top_line) * CELL);
         set_rom(16, SGX_FF_UNDERLINE);
-        sgx->gfx_text_color(FB, C(0, 0, 31), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+        sgx->gfx_text_color(FB, C(0, 0, 31), SGX_TA_LEFT, 0);
         // 先に候補の並びを作らせる（変換した直後は先頭の文節を選ぶ）。でないと 1 フレーム目は文節の
         // 色地が無いまま、先頭の文節の候補の窓が出た（2026-12-04、監査 M6）
         if (ime_has_view())
@@ -756,8 +809,12 @@ static void draw_edit(void) {
                 break;
             const int x = (int)(col * CELL);
             const int y = (int)(row * CELL);
+            const uint32_t all = ((utf8_next(p) - p)); // セレクタまで
+            if (((all > n) && (p != cursor)))
+                sgx->gfx_fill_rect(FB, x, y, ((x + CELL) - 1),
+                                   ((y + CELL) - 1), C(31, 31, 0));
             draw_cell(p, cp, n, x, y, (p == cursor));
-            p += n;
+            p += all;
             col++;
         }
         if ((((cursor >= ls) && (cursor <= le)) && ((cursor == le) || (p >= le)))) {
@@ -788,11 +845,11 @@ static void scene_title(unsigned n, char *out, unsigned cap) {
     int err = 0;
     sgx_file_t *f = sgx->ra_open(path, (&err));
     if (f) { // ra_read は成功で 0 を返す（読んだ数ではない）。大きさは ra_size から
-        uint32_t n = sgx->ra_size(f);
-        if ((n > (sizeof buf - 1u)))
-            n = ((sizeof buf - 1u));
-        if (((n == 0u) || (sgx->ra_read(f, 0, buf, n) == 0)))
-            got = (int)n;
+        uint32_t sz = sgx->ra_size(f);
+        if ((sz > (sizeof buf - 1u)))
+            sz = ((sizeof buf - 1u));
+        if (((sz == 0u) || (sgx->ra_read(f, 0, buf, sz) == 0)))
+            got = (int)sz;
         sgx->ra_close(f);
     }
     if ((got >= 0)) {
@@ -801,7 +858,7 @@ static void scene_title(unsigned n, char *out, unsigned cap) {
         int e = got;
         while (((e > 0) && ((((unsigned char)buf[(e - 1)]) & 0xC0u) == 0x80u)))
             e--;
-        if (((e > 0) && ((((unsigned char)buf[(e - 1)]) & 0x80u) != 0u)) && (e < got))
+        if ((((e > 0) && ((((unsigned char)buf[(e - 1)]) & 0x80u) != 0u)) && (e < got)))
             e--;
         if (((got == (int)(sizeof buf - 1u)) && (!strchr(buf, '\n'))))
             buf[e] = 0;
@@ -814,6 +871,20 @@ static void scene_title(unsigned n, char *out, unsigned cap) {
         snprintf(out, cap, "%s", t);
     } else
         snprintf(out, cap, "%03u", n);
+}
+// 題の欄の後ろに足す。入りきらない分は字の境目で切る（以前は丸ごと捨てていて、
+// 打った題が何も入らなかった。2026-12-11）。
+static void title_append(const char *s) {
+    const size_t l = strlen(title_buf);
+    size_t n = strlen(s);
+    const size_t room = (((sizeof title_buf - 1u) - l));
+    if ((n > room)) {
+        n = room;
+        while (((n > 0u) && ((((unsigned char)s[n]) & 0xC0u) == 0x80u)))
+            n--;
+    }
+    memcpy((title_buf + l), s, n);
+    title_buf[(l + n)] = 0;
 }
 // scene の題を変える（2026-12-05）。先頭の行が `#` で始まればその行を「# 題」に置き換え、無ければ頭に
 // 「# 題」の行を足す。いま開いている scene なら文書の上で替える（Ctrl+Z で戻せる）。ほかの scene は
@@ -858,7 +929,7 @@ static void draw_binder(void) {
     sgx->gfx_aa(FB, false);
     sgx->gfx_fill_rect(FB, 0, 0, 640, 480, C(31, 31, 31));
     set_rom(16, 0);
-    sgx->gfx_text_color(FB, C(0, 0, 0), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+    sgx->gfx_text_color(FB, C(0, 0, 0), SGX_TA_LEFT, 0);
     sgx->gfx_text_out(FB, 8, 8, "Fumit — scenes", 15);
     for (unsigned i = 0; ((i < scene_count) && (i < 24u)); (i++)) {
         const int y = ((40 + ((int)i * 18)));
@@ -867,7 +938,7 @@ static void draw_binder(void) {
         snprintf(line, sizeof line, "%03u  %s", (unsigned)scene_nums[i], title);
         if (((i == binder_sel) && title_edit)) { // 題の入力欄（黄地）。後ろに IME の組み立て中の字
             sgx->gfx_fill_rect(FB, 8, (y - 2), 632, (y + 16), C(31, 31, 0)); // 16 色の黄
-            sgx->gfx_text_color(FB, C(0, 0, 0), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+            sgx->gfx_text_color(FB, C(0, 0, 0), SGX_TA_LEFT, 0);
             snprintf(line, sizeof line, "%03u  ", (unsigned)scene_nums[i]);
             sgx->gfx_text_out(FB, 12, y, line, (uint32_t)strlen(line));
             sgx->gfx_text_out(FB, (12 + (5 * 8)), y, title_buf, (uint32_t)strlen(title_buf));
@@ -899,9 +970,9 @@ static void draw_binder(void) {
         }
         if ((i == binder_sel)) {
             sgx->gfx_fill_rect(FB, 8, (y - 2), 632, (y + 16), C(0, 0, 31));
-            sgx->gfx_text_color(FB, C(31, 31, 31), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+            sgx->gfx_text_color(FB, C(31, 31, 31), SGX_TA_LEFT, 0);
         } else
-            sgx->gfx_text_color(FB, C(0, 0, 0), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+            sgx->gfx_text_color(FB, C(0, 0, 0), SGX_TA_LEFT, 0);
         sgx->gfx_text_out(FB, 12, y, line, (uint32_t)strlen(line));
     }
     draw_status();
@@ -909,36 +980,6 @@ static void draw_binder(void) {
         draw_ime_window();
 }
 
-// ---- 描く（文字一覧）----
-#define LCOLS 20u
-#define LROWS 23u
-#define LPER (LCOLS * LROWS)
-#define LCELLX 32
-#define LCELLY 18
-static const struct {
-    uint32_t start, end;
-    const char *name;
-} BLOCKS[] = {
-    {0x3000, 0x303F, "記号"},
-    {0x3041, 0x309F, "ひらがな"}, // 0x3040 は未割り当て
-    {0x30A1, 0x30FF, "カタカナ"}, // 0x30A0 は未割り当て
-    {0x4E00, 0x9FFF, "漢字"},
-};
-#define NBLOCK_BMP 4u
-#define NBLOCK 5u // 0..3 = BMP、4 = GJ の PUP 一覧
-static const char *block_name(void) {
-    return (((block_i < (int)NBLOCK_BMP) ? BLOCKS[block_i].name : "GJ"));
-}
-static uint32_t block_size(void) {
-    if ((block_i == (int)NBLOCK_BMP))
-        return ((GJ_COUNT - 1u));
-    return ((BLOCKS[block_i].end - BLOCKS[block_i].start));
-}
-static uint32_t block_cp(uint32_t sel) {
-    if ((block_i == (int)NBLOCK_BMP))
-        return GJ_PUP[sel];
-    return ((BLOCKS[block_i].start + sel));
-}
 // フォントを読む。USB ストレージが一度だけ失敗することがあるので、
 // 失敗したら少し待って 1 回だけやり直す（2026-12-04）。
 static bool font_load(const char *font, int h, unsigned weight,
@@ -948,79 +989,56 @@ static bool font_load(const char *font, int h, unsigned weight,
     sgx->sleep_us(20000);
     return (!sgx->gfx_font_file(FB, font, h, weight, flags, 0));
 }
-static void charlist_font(int h) {
-    // 常に ipa_mj。GJ の PUP は Fonts.cfg の fallback（acgjm）が描く
-    // （acgjm を主フォントにすると 5.3MB を読み直して遅い）。
-    font_load("ipa_mj", h, SGX_FW_NORMAL, 0);
-    sgx->gfx_bk(FB, SGX_BK_TRANSPARENT, 0);
+// ---- 文字の一覧と異体字（2026-12-12、ABI 5.41 の char_select）----
+// 以前は Fumit が自分で一覧を描き、GJ の字の表（9,420 字）を持っていた。
+// いまはファームの共通のダイアログを呼ぶ（GJ の字は予備のフォントの cmap から）
+static void draw_layout(void);
+static bool has_char_select(void) {
+    return ((sgx->size >= (offsetof(sgx_api_t, gfx_font_ivs) +
+                           sizeof(sgx->gfx_font_ivs))));
 }
-static void charlist_insert(void) {
-    const uint32_t cp = block_cp(list_sel);
-    char b[4];
-    const unsigned n = utf8_put(cp, b);
-    do_insert(cursor, b, n);
-}
-static void draw_charlist(void) {
-    sgx->gfx_reset(FB);
-    sgx->gfx_aa(FB, true);
-    sgx->gfx_fill_rect(FB, 0, 0, 640, 480, C(31, 31, 31));
-    charlist_font(16);
-    sgx->gfx_text_color(FB, C(0, 0, 0), (SGX_TA_LEFT | SGX_TA_TOP), 0);
-    char b[120];
-    const uint32_t base_off = ((list_page * LPER));
-    const uint32_t cp0 = block_cp(base_off);
-    if ((block_i == (int)NBLOCK_BMP))
-        snprintf(b, sizeof b, "GJ%06u  U+%05X  %u/%u", (unsigned)(base_off + 1u),
-                 (unsigned)cp0, (unsigned)(list_page + 1u),
-                 (unsigned)((block_size() / LPER) + 1u));
-    else
-        snprintf(b, sizeof b, "%s  U+%04X  %u/%u", BLOCKS[block_i].name,
-                 (unsigned)cp0, (unsigned)(list_page + 1u),
-                 (unsigned)((block_size() / LPER) + 1u));
-    sgx->gfx_text_out(FB, 8, 2, b, (uint32_t)strlen(b));
-    char s[4];
-    for (uint32_t r = 0; (r < LROWS); (r++)) {
-        for (uint32_t c = 0; (c < LCOLS); (c++)) {
-            const uint32_t off = (((r * LCOLS) + c));
-            const uint32_t sel = ((base_off + off));
-            if ((sel > block_size()))
-                break;
-            const uint32_t cp = block_cp(sel);
-            const int x = (int)(c * LCELLX);
-            const int y = (int)(22 + (r * LCELLY));
-            const unsigned n = utf8_put(cp, s);
-            if ((off == (list_sel % LPER))) {
-                sgx->gfx_fill_rect(FB, x, y, ((x + LCELLX) - 1),
-                                   ((y + LCELLY) - 1), C(0, 0, 31));
-                sgx->gfx_text_color(FB, C(31, 31, 31),
-                                    (SGX_TA_LEFT | SGX_TA_TOP), 0);
-            } else {
-                sgx->gfx_text_color(FB, C(0, 0, 0),
-                                    (SGX_TA_LEFT | SGX_TA_TOP), 0);
-            }
-            sgx->gfx_text_out(FB, (x + 8), (y + 1), s, n);
-        }
-    }
-    draw_status();
-}
-static void enter_charlist(void) {
-    const char *e = sgx->set_mode(2);
-    if (e) {
-        sgx->term_write(e, (unsigned)strlen(e));
-        return;
-    }
-    view = V_CHARLIST;
-    block_i = 0;
-    list_page = 0;
-    list_sel = 0;
-    draw_charlist();
-}
-static void leave_charlist(void) {
-    if ((return_view == V_LAYOUT)) {
+static void back_to_view(int v) {
+    if ((v == V_LAYOUT)) {
         view = V_LAYOUT;
         draw_layout();
     } else
         enter_edit();
+}
+static void open_charlist(int v) {
+    if ((!has_char_select())) {
+        snprintf(msg, sizeof msg, "char list needs SGX ABI 5.41");
+        back_to_view(v);
+        return;
+    }
+    if ((sgx->set_mode(2)))
+        return;
+    uint32_t cp = 0;
+    utf8_get(cursor, (&cp));
+    char b[16];
+    const int n = sgx->char_select("Fumit", cp, 0, b, sizeof b);
+    if ((n > 0))
+        do_insert(cursor, b, (uint32_t)n);
+    else if ((n < 0))
+        snprintf(msg, sizeof msg, "char list: install ipa_mj (%d)", n);
+    back_to_view(v);
+}
+// カーソルの字の異体字を選び、基底の字 + セレクタに置き換える
+static void open_variants(void) {
+    if (((!has_char_select()) || (cursor >= doc_len)))
+        return;
+    uint32_t cp = 0;
+    utf8_get(cursor, (&cp));
+    if ((sgx->set_mode(2)))
+        return;
+    char b[16];
+    const int n = sgx->char_select("Fumit", cp, SGX_CS_VARIANTS, b, sizeof b);
+    if ((n > 0)) {
+        const uint32_t len = ((utf8_next(cursor) - cursor));
+        do_delete(cursor, len);
+        do_insert(cursor, b, (uint32_t)n);
+    } else if ((n == -SGX_ENOENT))
+        snprintf(msg, sizeof msg, "no variants (or ipa_mj not installed)");
+    enter_edit();
 }
 
 // ---- 描く（レイアウト）----
@@ -1043,7 +1061,7 @@ static bool ruby_at(const char *p) {
     const char *end = strchr((bar + 1), '}');
     return ((((end) && (bar > (p + 1))) && (end > (bar + 1))));
 }
-static uint32_t md_utf8(const char *p, uint32_t *cp) {
+static uint32_t md_utf8_one(const char *p, uint32_t *cp) {
     const unsigned char c = (unsigned char)(*p);
     if ((c < 0x80u)) {
         *cp = c;
@@ -1075,6 +1093,19 @@ static uint32_t md_utf8(const char *p, uint32_t *cp) {
         v = (((v << 6) | (b & 0x3Fu)));
     }
     *cp = v;
+    return n;
+}
+// 1 字と、後ろに付いた異体字セレクタをひとまとめに（2026-12-12）。cp は基底の字。
+// 描くときに基底の字とセレクタを一緒に gfx_text_out へ渡すため
+static uint32_t md_utf8(const char *p, uint32_t *cp) {
+    uint32_t n = md_utf8_one(p, cp);
+    for (;;) {
+        uint32_t v = 0;
+        const uint32_t k = md_utf8_one((p + n), (&v));
+        if ((!is_vs(v)))
+            break;
+        n += k;
+    }
     return n;
 }
 static unsigned md_segments(const char *s, seg_t *out, unsigned max) {
@@ -1211,7 +1242,7 @@ static int32_t draw_rich(int x, int y, int w, const char *s, int h,
     const unsigned ns = md_segments(s, segs, 64);
     if ((!ns))
         return 0;
-    sgx->gfx_text_color(FB, color, (SGX_TA_LEFT | SGX_TA_TOP), 0);
+    sgx->gfx_text_color(FB, color, SGX_TA_LEFT, 0);
     int cx = x, cy = y;
     int rh = ((h / 2));
     if ((rh < 8))
@@ -1235,8 +1266,6 @@ static int32_t draw_rich(int x, int y, int w, const char *s, int h,
             if ((((cx + bw) > (x + w)) && started)) {
                 cx = x;
                 cy += ((lh + (line_ruby ? rh : 0)));
-                line_ruby = false;
-                started = false;
             }
             if (pdf_rec)
                 pdf_rec_str(cx, cy, h, 0, rec_style, segs[i].s, segs[i].len);
@@ -1319,7 +1348,7 @@ static int layout_draw_line(int y, const char *line, unsigned len,
                 pdf_rec_str(32, y, 16, 1, S_CODE, line, len);
             } else {
                 sgx->gfx_text_color(FB, C(0, 0, 0),
-                                    (SGX_TA_LEFT | SGX_TA_TOP), 0);
+                                    SGX_TA_LEFT, 0);
                 sgx->gfx_text_out(FB, 32, y, line, len);
             }
         }
@@ -1350,7 +1379,7 @@ static int layout_draw_line(int y, const char *line, unsigned len,
                 pdf_rec_str(20, y, 18, 0, S_TEXT, "・", 3);
             else {
                 sgx->gfx_text_color(FB, C(8, 8, 8),
-                                    (SGX_TA_LEFT | SGX_TA_TOP), 0);
+                                    SGX_TA_LEFT, 0);
                 sgx->gfx_text_out(FB, 20, y, "・", 3);
             }
         }
@@ -1504,8 +1533,8 @@ static int v_class(uint32_t cp) {
 }
 // 列の頭や行の頭に来てはいけない字（はみ出して前の列の下に置く）
 static bool v_hang(uint32_t cp) {
-    return (((v_class(cp) == VC_PUNCT) || ((cp == 0x300Du) || (cp == 0x300Fu))) ||
-            (cp == 0xFF09u));
+    return ((((v_class(cp) == VC_PUNCT) || ((cp == 0x300Du) || (cp == 0x300Fu))) ||
+            (cp == 0xFF09u)));
 }
 static void v_col_begin(int p) {
     V.p = p;
@@ -1527,7 +1556,7 @@ static void v_metrics(int h, int *asc_px, int *desc_px) {
     *asc_px = (((h * 88) / 100));
     if ((sgx->gfx_font_metrics(FB, (&m)) && ((m.ascent - m.descent) != 0)))
         *asc_px = (int)(((int64_t)m.ascent * h) / (m.ascent - m.descent));
-    *desc_px = ((h - *asc_px));
+    *desc_px = ((h - (*asc_px)));
 }
 // 1 字の送り（縦の長さ）
 static int v_adv(const char *s, uint32_t clen, uint32_t cp, int h) {
@@ -1564,8 +1593,8 @@ static void v_glyph(int xl, int y, int h, const char *s, uint32_t clen,
     }
     int x = xl, yy = ys;
     if ((cls == VC_PUNCT)) {
-        x += ((h / 2) + (h / 10));
-        yy -= ((h / 2) + (h / 10));
+        x += (((h / 2) + (h / 10)));
+        yy -= (((h / 2) + (h / 10)));
     } else if ((cls == VC_SMALL)) {
         x += ((h / 8));
         yy -= ((h / 8));
@@ -1577,8 +1606,8 @@ static void v_glyph(int xl, int y, int h, const char *s, uint32_t clen,
 }
 // 縦中横にする字（半角の英数字と ! ?）
 static bool v_tcy_ch(char c) {
-    return ((((c >= '0') && (c <= '9')) || (((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')))) ||
-            ((c == '!') || (c == '?')));
+    return (((((c >= '0') && (c <= '9')) || (((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')))) ||
+            ((c == '!') || (c == '?'))));
 }
 static bool v_digit(char c) {
     return (((c >= '0') && (c <= '9')));
@@ -1592,7 +1621,7 @@ static unsigned v_tcy_len(const char *q, uint32_t rem) {
     if ((((rem >= 2u) && (v_tcy_ch(q[0]) && v_tcy_ch(q[1]))) &&
          ((rem == 2u) || (!v_tcy_ch(q[2])))))
         return 2u;
-    if (((rem >= 1u) && v_digit(q[0])) && ((rem == 1u) || (!v_tcy_ch(q[1]))))
+    if ((((rem >= 1u) && v_digit(q[0])) && ((rem == 1u) || (!v_tcy_ch(q[1])))))
         return 1u; // 1 字だけの数字も立てる
     return 0u;
 }
@@ -1647,17 +1676,17 @@ static void v_para(const char *s, int h, unsigned weight, const char *font,
         ns = 1;
     } else
         ns = md_segments(s, segs, 64);
-    sgx->gfx_text_color(FB, color, (SGX_TA_LEFT | SGX_TA_TOP), 0);
+    sgx->gfx_text_color(FB, color, SGX_TA_LEFT, 0);
     const int bottom = ((V.H - VM_BOT));
     int rh = ((h / 2));
     if ((rh < 8))
         rh = 8;
     for (unsigned i = 0; ((i < ns) && (!V.stop)); (i++)) {
         const int st = segs[i].style;
-        const int rec_style = (((st == S_BOLD) ||
+        const int rec_style = ((((st == S_BOLD) ||
                                 (((st == S_TEXT) || (st == S_RUBY)) && (weight == SGX_FW_BOLD)))
                                    ? S_BOLD
-                                   : st);
+                                   : st));
         if (((st == S_CODE) && (fixed_style == S_CODE))) {
             font_load("ipa_gothic", h, SGX_FW_NORMAL, 0);
             cur_font_id = 1;
@@ -1757,7 +1786,7 @@ static void v_para(const char *s, int h, unsigned weight, const char *font,
                 if (V.stop)
                     break;
             }
-            if (((!V.started) && (cp == ' ')) && (st != S_CODE)) {
+            if ((((!V.started) && (cp == ' ')) && (st != S_CODE))) {
                 q += cl;
                 rem -= cl;
                 continue;
@@ -1789,7 +1818,7 @@ static void v_line(const char *line, unsigned len, bool in_code) {
         int h = ((32 - ((int)(hashes - 1u) * 4)));
         if ((h < 16))
             h = 16;
-        const int p = ((h + (h / 2)) + 4);
+        const int p = (((h + (h / 2)) + 4));
         v_col_begin(p);
         if ((!V.stop))
             v_para((line + lv), h, SGX_FW_BOLD, "ipa_mj", C(0, 0, 0), p, 0, S_TEXT);
@@ -1802,7 +1831,7 @@ static void v_line(const char *line, unsigned len, bool in_code) {
         if ((!V.stop)) {
             font_load("ipa_mj", h, SGX_FW_NORMAL, 0);
             cur_font_id = 0;
-            sgx->gfx_text_color(FB, C(8, 8, 8), (SGX_TA_LEFT | SGX_TA_TOP), 0);
+            sgx->gfx_text_color(FB, C(8, 8, 8), SGX_TA_LEFT, 0);
             v_glyph((V.xr - V.p), V.y, h, "・", 3, 0x30FBu, h, S_TEXT, false);
             V.y += h;
             v_para((line + 2), h, SGX_FW_NORMAL, "ipa_mj", C(0, 0, 0), p, h, S_TEXT);
@@ -1899,7 +1928,6 @@ static void move_lines(int n) {
             move_down();
 }
 static void edit_key(int k) {
-    char b[8];
     if ((k == SGX_KEY_LEFT)) {
         cursor = utf8_prev(cursor);
     } else if ((k == SGX_KEY_RIGHT)) {
@@ -1930,6 +1958,7 @@ static void edit_key(int k) {
     } else if ((k == SGX_KEY_TAB)) {
         do_insert(cursor, "  ", 2);
     } else if (((k >= 0x20) && (k < 0x7F))) {
+        char b[2];
         b[0] = (char)k;
         do_insert(cursor, b, 1);
     }
@@ -2685,7 +2714,7 @@ static void pdf_export(void) {
     }
     // パス 1: 各ページを描いて圧縮し、実サイズの入れ物へ写す。
     // 64KB × ページ数を先に取ると、ページが多いとき PSRAM が足りない。
-    uint32_t clen[512];
+    uint32_t clen[512] = {0};
     pdf_npages = npages;
     for (int i = 0; (i < npages); (i++)) {
         const int crc = page_compress_into((unsigned)i, pdf_cscratch, (&clen[i]));
@@ -2867,130 +2896,13 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv) {
             continue;
         k &= 0x7FFF;
 
-        if ((view == V_CHARLIST)) {
-            if ((k == SGX_KEY_ESC)) {
-                leave_charlist();
-                continue;
-            }
-            if ((k == SGX_KEY_ENTER)) {
-                charlist_insert();
-                leave_charlist();
-                continue;
-            }
-            if ((k == SGX_KEY_LEFT)) {
-                if ((list_sel > 0u))
-                    list_sel--;
-            } else if ((k == SGX_KEY_RIGHT)) {
-                if ((list_sel < block_size()))
-                    list_sel++;
-            } else if ((k == SGX_KEY_UP)) {
-                list_sel = (((list_sel >= LCOLS) ? (list_sel - LCOLS) : 0u));
-            } else if ((k == SGX_KEY_DOWN)) {
-                list_sel = ((((list_sel + LCOLS) <= block_size())
-                                ? (list_sel + LCOLS)
-                                : block_size()));
-            } else if ((k == SGX_KEY_PGUP)) {
-                list_sel = (((list_sel >= LPER) ? (list_sel - LPER) : 0u));
-            } else if ((k == SGX_KEY_PGDN)) {
-                list_sel = ((((list_sel + LPER) <= block_size())
-                                ? (list_sel + LPER)
-                                : block_size()));
-            } else if ((k == SGX_KEY_F(7))) {
-                block_i = ((((block_i + (int)NBLOCK) - 1) % (int)NBLOCK));
-                list_sel = 0;
-            } else if ((k == SGX_KEY_F(8))) {
-                block_i = (((block_i + 1) % (int)NBLOCK));
-                list_sel = 0;
-            }
-            list_page = ((list_sel / LPER));
-            draw_charlist();
-            continue;
-        }
-
-        if (((view == V_BINDER) && title_edit)) {
-            char ic[128];
-            ic[0] = 0;
-            if ((api->ime_key(k, ic, sizeof ic))) { // 組み立て中のキー（ESC・Enter も）は IME へ
-                if ((ic[0] && ((strlen(title_buf) + strlen(ic)) < sizeof title_buf)))
-                    strcat(title_buf, ic);
-            } else if ((k == SGX_KEY_ESC)) {
-                title_edit = false;
-            } else if ((k == SGX_KEY_ENTER)) {
-                title_edit = false;
-                if (title_buf[0])
-                    scene_set_title(binder_sel, title_buf);
-                titles_valid = false;
-            } else if ((k == SGX_KEY_BS)) {
-                size_t l = strlen(title_buf);
-                while (((l > 0u) && ((((unsigned char)title_buf[(l - 1u)]) & 0xC0u) == 0x80u)))
-                    l--; // UTF-8 の続きのバイトを飛ばして、字の頭まで
-                if ((l > 0u))
-                    l--;
-                title_buf[l] = 0;
-            } else if ((((k >= 0x20) && (k < 0x7F)) && ((strlen(title_buf) + 1u) < sizeof title_buf))) {
-                const size_t l = strlen(title_buf);
-                title_buf[l] = (char)k;
-                title_buf[(l + 1u)] = 0;
-            }
-            draw_binder();
-            continue;
-        }
-        if ((view == V_BINDER)) {
-            if (((k == 'r') || (k == 'R'))) {
-                snprintf(title_buf, sizeof title_buf, "%s", title_cache[binder_sel]);
-                title_edit = true;
-                draw_binder();
-                continue;
-            }
-            if (((k == SGX_KEY_ESC) || (k == SGX_KEY_F(6)))) {
-                enter_edit();
-                continue;
-            }
-            if ((k == SGX_KEY_UP)) {
-                if ((binder_sel))
-                    binder_sel--;
-                draw_binder();
-                continue;
-            }
-            if ((k == SGX_KEY_DOWN)) {
-                if (((binder_sel + 1u) < scene_count))
-                    binder_sel++;
-                draw_binder();
-                continue;
-            }
-            if ((k == SGX_KEY_ENTER)) {
-                scene_save();
-                scene_load(binder_sel);
-                enter_edit();
-                continue;
-            }
-            if (((k == 'n') || (k == 'N'))) {
-                scene_save();
-                scene_new();
-                binder_sel = scene_index;
-                titles_valid = false;
-                draw_binder();
-                continue;
-            }
-            if (((k == 'd') || (k == 'D'))) {
-                scene_save();
-                scene_delete(binder_sel);
-                scene_load(scene_index);
-                titles_valid = false;
-                draw_binder();
-                continue;
-            }
-            continue;
-        }
-
         // 【2026-12-04、監査 H11】IME で組み立て中（変換中・候補の窓を含む）は、どのキーも先に IME へ渡す。
         // 以前は ESC と F キーを先に見ていて、変換中の ESC で Fumit が終わった
         if (((view != V_LAYOUT) && api->ime_composing())) {
-            char ic[128];
-            ic[0] = 0;
-            if ((api->ime_key(k, ic, sizeof ic))) {
-                if ((ic[0]))
-                    do_insert(cursor, ic, (uint32_t)strlen(ic));
+            commit_buf[0] = 0;
+            if ((api->ime_key(k, commit_buf, sizeof commit_buf))) {
+                if ((commit_buf[0]))
+                    do_insert(cursor, commit_buf, (uint32_t)strlen(commit_buf));
                 draw_edit();
                 continue;
             }
@@ -3035,8 +2947,12 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv) {
         }
         if ((k == SGX_KEY_F(3))) {
             scene_save();
-            return_view = view;
-            enter_charlist();
+            open_charlist(view);
+            continue;
+        }
+        // メニューキー: カーソルの字の異体字（エディット）
+        if (((k == SGX_KEY_MENU) && (view == V_EDIT))) {
+            open_variants();
             continue;
         }
         if ((k == SGX_KEY_F(7))) {
@@ -3098,11 +3014,10 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv) {
             draw_edit();
             continue;
         }
-        char commit[128];
-        commit[0] = 0;
-        if ((api->ime_key(k, commit, sizeof commit))) {
-            if ((commit[0]))
-                do_insert(cursor, commit, (uint32_t)strlen(commit));
+        commit_buf[0] = 0;
+        if ((api->ime_key(k, commit_buf, sizeof commit_buf))) {
+            if ((commit_buf[0]))
+                do_insert(cursor, commit_buf, (uint32_t)strlen(commit_buf));
             draw_edit();
             continue;
         }

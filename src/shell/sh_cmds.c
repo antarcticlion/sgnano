@@ -1,5 +1,8 @@
 // sgsh の組み込みのコマンド（2026-11-01）。どれも io（stdin / stdout / stderr）を通して読み書きするので、パイプとリダイレクトがそのまま効く
 #include "sh_int.h"
+#include "filer/filer.h"
+#include "input/usbfat.h"
+#include "storage/vimg.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -162,7 +165,42 @@ static int c_echo(int argc, char **argv, io_t *io) {
     return 0;
 }
 
-// \n \t \e \033 \x1b などを直す（printf と echo -e で使う）
+// \xHH（2 桁まで）。s は x の位置、読んだ最後の字の位置を返す
+static const char *unescape_hex(const char *s, sbuf_t *o) {
+    unsigned v = 0, k = 0;
+    while (((k < 2) && (((s[1] >= '0') && (s[1] <= '9')) ||
+                        (((s[1] | 32) >= 'a') && ((s[1] | 32) <= 'f'))))) {
+        s++;
+        v = (((v * 16u) + (unsigned)(((*s) <= '9') ? ((*s) - '0')
+                                                   : ((((*s) | 32) - 'a') + 10))));
+        k++;
+    }
+    sb_addc(o, (char)v);
+    return s;
+}
+
+// \ooo（3 桁まで）。s は 1 桁目の位置、読んだ最後の字の位置を返す
+static const char *unescape_oct(const char *s, sbuf_t *o) {
+    unsigned v = (unsigned)((*s) - '0'), k = 1;
+    while ((((k < 3) && (s[1] >= '0')) && (s[1] <= '7'))) {
+        s++;
+        v = (((v * 8u) + (unsigned)((*s) - '0')));
+        k++;
+    }
+    sb_addc(o, (char)v);
+    return s;
+}
+
+// \ の後ろ 1 字の決まった置き換え（無ければ -1）
+static int unescape_char(char c) {
+    static const char from[] = "ntrabeE\\";
+    static const char to[] = {'\n', '\t', '\r', 7, 8, 0x1b, 0x1b, '\\'};
+    const char *f = ((c ? strchr(from, c) : NULL));
+    return ((f ? (int)(unsigned char)to[(f - from)] : -1));
+}
+
+// \n \t \e \033 \x1b などを直す（printf の書式と %b で使う。
+// csh の echo は -e を持たない）
 static void unescape(const char *s, sbuf_t *o) {
     for (; (*s); (s++)) {
         if ((((*s) != '\\') || (!s[1]))) {
@@ -170,65 +208,73 @@ static void unescape(const char *s, sbuf_t *o) {
             continue;
         }
         s++;
-        switch ((*s)) {
-        case 'n':
-            sb_addc(o, '\n');
-            break;
-        case 't':
-            sb_addc(o, '\t');
-            break;
-        case 'r':
-            sb_addc(o, '\r');
-            break;
-        case 'a':
-            sb_addc(o, 7);
-            break;
-        case 'b':
-            sb_addc(o, 8);
-            break;
-        case 'e':
-        case 'E':
-            sb_addc(o, 0x1b);
-            break;
-        case '\\':
-            sb_addc(o, '\\');
-            break;
-        case 'x': {
-            unsigned v = 0, k = 0;
-            while (
-                ((k < 2) && (((s[1] >= '0') && (s[1] <= '9')) ||
-                             (((s[1] | 32) >= 'a') && ((s[1] | 32) <= 'f'))))) {
-                s++;
-                v = (((v * 16u) +
-                      (unsigned)(((*s) <= '9') ? ((*s) - '0')
-                                               : ((((*s) | 32) - 'a') + 10))));
-                k++;
-            }
-            sb_addc(o, (char)v);
-            break;
-        }
-        case '0':
-        case '1':
-        case '2':
-        case '3':
-        case '4':
-        case '5':
-        case '6':
-        case '7': {
-            unsigned v = (unsigned)((*s) - '0'), k = 1;
-            while ((((k < 3) && (s[1] >= '0')) && (s[1] <= '7'))) {
-                s++;
-                v = (((v * 8u) + (unsigned)((*s) - '0')));
-                k++;
-            }
-            sb_addc(o, (char)v);
-            break;
-        }
-        default:
+        const int ch = unescape_char((*s));
+        if ((ch >= 0))
+            sb_addc(o, (char)ch);
+        else if (((*s) == 'x'))
+            s = unescape_hex(s, o);
+        else if ((((*s) >= '0') && ((*s) <= '7')))
+            s = unescape_oct(s, o);
+        else {
             sb_addc(o, '\\');
             sb_addc(o, (*s));
-            break;
         }
+    }
+}
+
+// 変換 1 つを出す。spec は % と印（長さ k）、conv は変換の字
+static void printf_conv(char *spec, unsigned k, char conv, const char *arg,
+                        io_t *io) {
+    char t[300];
+    if (((conv == 'd') || (conv == 'i'))) {
+        spec[(k++)] = 'l';
+        spec[(k++)] = 'd';
+        spec[k] = 0;
+        snprintf(t, sizeof t, spec, strtol(arg, NULL, 0));
+    } else if (strchr("uxXo", conv)) {
+        spec[(k++)] = 'l';
+        spec[(k++)] = conv;
+        spec[k] = 0;
+        snprintf(t, sizeof t, spec, (unsigned long)strtoul(arg, NULL, 0));
+    } else if ((conv == 'c')) {
+        t[0] = arg[0];
+        t[1] = 0;
+    } else if ((conv == 'b')) {
+        sbuf_t u = {0};
+        unescape(arg, (&u));
+        io_write(io, sb_str((&u)), u.n);
+        sb_free((&u));
+        return;
+    } else {
+        spec[(k++)] = 's';
+        spec[k] = 0;
+        snprintf(t, sizeof t, spec, arg);
+    }
+    io_puts(io, t);
+}
+
+// 書式を 1 回とおす。*ai は次に使う引数
+static void printf_once(const char *f, int argc, char **argv, int *ai,
+                        io_t *io) {
+    for (; (*f); (f++)) {
+        if (((*f) != '%')) {
+            io_write(io, f, 1);
+            continue;
+        }
+        f++;
+        if (((*f) == '%')) {
+            io_puts(io, "%");
+            continue;
+        }
+        char spec[16] = "%";
+        unsigned k = 1;
+        while ((((*f) && strchr("-+ #0123456789.", (*f))) && (k < 12u)))
+            spec[(k++)] = (*(f++));
+        const char conv = (*f);
+        if ((!conv))
+            break;
+        const char *arg = ((((*ai) < argc) ? argv[((*ai)++)] : ""));
+        printf_conv(spec, k, conv, arg, io);
     }
 }
 
@@ -240,56 +286,9 @@ static int c_printf(int argc, char **argv, io_t *io) {
     sbuf_t fmt = {0};
     unescape(argv[1], (&fmt));
     int ai = 2;
-    do {
-        const char *f = sb_str((&fmt));
-        for (; (*f); (f++)) {
-            if (((*f) != '%')) {
-                io_write(io, f, 1);
-                continue;
-            }
-            f++;
-            if (((*f) == '%')) {
-                io_puts(io, "%");
-                continue;
-            }
-            char spec[16] = "%";
-            unsigned k = 1;
-            while ((((*f) && strchr("-+ #0123456789.", (*f))) && (k < 12u)))
-                spec[(k++)] = (*(f++));
-            const char conv = (*f);
-            if ((!conv))
-                break;
-            const char *arg = (((ai < argc) ? argv[(ai++)] : ""));
-            char t[300];
-            if (((conv == 'd') || (conv == 'i'))) {
-                spec[(k++)] = 'l';
-                spec[(k++)] = 'd';
-                spec[k] = 0;
-                snprintf(t, sizeof t, spec, strtol(arg, NULL, 0));
-            } else if (((((conv == 'u') || (conv == 'x')) || (conv == 'X')) ||
-                        (conv == 'o'))) {
-                spec[(k++)] = 'l';
-                spec[(k++)] = conv;
-                spec[k] = 0;
-                snprintf(t, sizeof t, spec,
-                         (unsigned long)strtoul(arg, NULL, 0));
-            } else if ((conv == 'c')) {
-                t[0] = arg[0];
-                t[1] = 0;
-            } else if ((conv == 'b')) {
-                sbuf_t u = {0};
-                unescape(arg, (&u));
-                io_write(io, sb_str((&u)), u.n);
-                sb_free((&u));
-                continue;
-            } else {
-                spec[(k++)] = 's';
-                spec[k] = 0;
-                snprintf(t, sizeof t, spec, arg);
-            }
-            io_puts(io, t);
-        }
-    } while (((ai < argc) && (ai > 2)));
+    do
+        printf_once(sb_str((&fmt)), argc, argv, (&ai), io);
+    while (((ai < argc) && (ai > 2)));
     sb_free((&fmt));
     return 0;
 }
@@ -436,35 +435,59 @@ static void ls_columns(io_t *io, ents_t *E, bool color, bool classify) {
         io_puts(io, "\n");
     }
 }
-static int c_ls(int argc, char **argv, io_t *io) {
-    bool lng = false, all = false, one = false, cls = false, dironly = false;
+typedef struct {
+    bool lng, all, one, cls, dironly, tty;
+} ls_opt_t;
+
+// -l -a -1 -F -d を読む。知らない印なら知らせて -1、ほかは名前の頭の位置
+static int ls_parse(int argc, char **argv, io_t *io, ls_opt_t *o) {
     int i = 1;
     for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++))
-        for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            if (((*o) == 'l'))
-                lng = true;
-            else if (((*o) == 'a'))
-                all = true;
-            else if (((*o) == '1'))
-                one = true;
-            else if (((*o) == 'F'))
-                cls = true;
-            else if (((*o) == 'd'))
-                dironly = true;
+        for (const char *c = (argv[i] + 1); (*c); (c++)) {
+            if (((*c) == 'l'))
+                o->lng = true;
+            else if (((*c) == 'a'))
+                o->all = true;
+            else if (((*c) == '1'))
+                o->one = true;
+            else if (((*c) == 'F'))
+                o->cls = true;
+            else if (((*c) == 'd'))
+                o->dironly = true;
             else {
-                io_eprintf(io, "ls: unknown option -%c\n", (*o));
-                return 1;
+                io_eprintf(io, "ls: unknown option -%c\n", (*c));
+                return -1;
             }
         }
-    const bool tty = io_out_tty(io);
-    const bool color = tty;
-    const char *def[1] = {"."};
-    char **paths = (((i < argc) ? (argv + i) : (char **)def));
-    const int np = (((i < argc) ? (argc - i) : 1));
+    return i;
+}
+
+static void ents_free(ents_t *E) {
+    for (unsigned k = 0; (k < E->n); (k++))
+        sh_free(E->v[k].name);
+    sh_free(E->v);
+}
+
+// 1 行ずつ・長い形・桁に並べる、のどれかで出す。intr なら長い形の途中で
+// 中断を見る（フォルダの中身のとき）
+static void ls_print(io_t *io, ents_t *E, const ls_opt_t *o, bool intr) {
+    if (o->lng) {
+        for (unsigned k = 0; ((k < E->n) && ((!intr) || (!sh_intr()))); (k++))
+            ls_long(io, (&E->v[k]), o->tty);
+    } else if ((o->one || (!o->tty)))
+        for (unsigned k = 0; (k < E->n); (k++)) {
+            ls_name(io, (&E->v[k]), o->tty, o->cls);
+            io_puts(io, "\n");
+        }
+    else
+        ls_columns(io, E, o->tty, o->cls);
+}
+
+// ファイルの引数を files に集める（-d ならフォルダも）。誤りがあれば 1
+static int ls_collect_files(char **paths, int np, const ls_opt_t *o,
+                            io_t *io, ents_t *files) {
     int st = 0;
-    ents_t files = {0};
-    files.all = true;
-    for (int k = 0; (k < np); (k++)) { // ファイルの引数を先に
+    for (int k = 0; (k < np); (k++)) {
         char abs[SH_PATH];
         sgx_stat_t s;
         if ((!resolve_or_err(io, "ls", paths[k], abs))) {
@@ -476,73 +499,74 @@ static int c_ls(int argc, char **argv, io_t *io) {
             st = 1;
             continue;
         }
-        if ((s.is_dir && (!dironly)))
+        if ((s.is_dir && (!o->dironly)))
             continue;
-        if ((files.n == files.cap)) {
-            files.cap = ((files.cap ? (files.cap * 2u) : 16u));
-            files.v = sh_realloc(files.v, (sizeof(ent_t) * files.cap));
+        if ((files->n == files->cap)) {
+            files->cap = ((files->cap ? (files->cap * 2u) : 16u));
+            files->v = sh_realloc(files->v, (sizeof(ent_t) * files->cap));
         }
-        ent_t *x = (&files.v[(files.n++)]);
+        ent_t *x = (&files->v[(files->n++)]);
         x->name = sh_strdup(paths[k]);
         x->dir = s.is_dir;
         x->attr = s.attr;
         x->size = s.size;
         x->mtime = s.mtime;
     }
-    if (files.n) {
-        if (lng)
-            for (unsigned k = 0; (k < files.n); (k++))
-                ls_long(io, (&files.v[k]), color);
-        else if ((one || (!tty)))
-            for (unsigned k = 0; (k < files.n); (k++)) {
-                ls_name(io, (&files.v[k]), color, cls);
-                io_puts(io, "\n");
-            }
-        else
-            ls_columns(io, (&files), color, cls);
+    return st;
+}
+
+// フォルダ 1 つの中を出す。読めなければ 1、フォルダでなければ -1
+static int ls_dir(const char *path, bool head, bool printed,
+                  const ls_opt_t *o, io_t *io) {
+    char abs[SH_PATH];
+    sgx_stat_t s;
+    if ((((!sh_resolve(path, abs, sizeof abs)) || (!sh_stat(abs, (&s)))) ||
+         (!s.is_dir)))
+        return -1;
+    ents_t E = {0};
+    E.all = o->all;
+    if (SA->list(abs, ents_cb, (&E))) {
+        io_eprintf(io, "ls: %s: cannot read\n", path);
+        return 1;
     }
+    sh_sort(E.v, E.n, sizeof(ent_t), ent_cmp);
+    if (head)
+        io_printf(io, "%s%s:\n", (printed ? "\n" : ""), path);
+    if (o->lng) {
+        uint32_t total = 0;
+        for (unsigned j = 0; (j < E.n); (j++))
+            total += E.v[j].size;
+        io_printf(io, "total %lu bytes in %u entries\n", (unsigned long)total,
+                  E.n);
+    }
+    ls_print(io, (&E), o, true);
+    ents_free((&E));
+    return 0;
+}
+
+static int c_ls(int argc, char **argv, io_t *io) {
+    ls_opt_t o = {0};
+    const int i = ls_parse(argc, argv, io, (&o));
+    if ((i < 0))
+        return 1;
+    o.tty = io_out_tty(io);
+    const char *def[1] = {"."};
+    char **paths = (((i < argc) ? (argv + i) : (char **)def));
+    const int np = (((i < argc) ? (argc - i) : 1));
+    ents_t files = {0};
+    files.all = true;
+    int st = ls_collect_files(paths, np, (&o), io, (&files));
+    ls_print(io, (&files), (&o), false);
     bool printed = ((files.n > 0));
-    for (unsigned k = 0; (k < files.n); (k++))
-        sh_free(files.v[k].name);
-    sh_free(files.v);
-    if (dironly)
+    ents_free((&files));
+    if (o.dironly)
         return st;
     for (int k = 0; ((k < np) && (!sh_intr())); (k++)) {
-        char abs[SH_PATH];
-        sgx_stat_t s;
-        if ((((!sh_resolve(paths[k], abs, sizeof abs)) ||
-              (!sh_stat(abs, (&s)))) ||
-             (!s.is_dir)))
-            continue;
-        ents_t E = {0};
-        E.all = all;
-        if (SA->list(abs, ents_cb, (&E))) {
-            io_eprintf(io, "ls: %s: cannot read\n", paths[k]);
+        const int r = ls_dir(paths[k], (np > 1), printed, (&o), io);
+        if ((r == 1))
             st = 1;
-            continue;
-        }
-        sh_sort(E.v, E.n, sizeof(ent_t), ent_cmp);
-        if ((np > 1))
-            io_printf(io, "%s%s:\n", (printed ? "\n" : ""), paths[k]);
-        if (lng) {
-            uint32_t total = 0;
-            for (unsigned j = 0; (j < E.n); (j++))
-                total += E.v[j].size;
-            io_printf(io, "total %lu bytes in %u entries\n",
-                      (unsigned long)total, E.n);
-            for (unsigned j = 0; ((j < E.n) && (!sh_intr())); (j++))
-                ls_long(io, (&E.v[j]), color);
-        } else if ((one || (!tty)))
-            for (unsigned j = 0; (j < E.n); (j++)) {
-                ls_name(io, (&E.v[j]), color, cls);
-                io_puts(io, "\n");
-            }
-        else if (E.n)
-            ls_columns(io, (&E), color, cls);
-        printed = true;
-        for (unsigned j = 0; (j < E.n); (j++))
-            sh_free(E.v[j].name);
-        sh_free(E.v);
+        else if ((r == 0))
+            printed = true;
     }
     return st;
 }
@@ -636,18 +660,24 @@ static int wc_one(const char *name, const char *d, uint32_t len, io_t *io,
     x->files++;
     return 0;
 }
-static int c_wc(int argc, char **argv, io_t *io) {
-    wc_t x = {0};
+// -abc の形の印を読み、letters の i 番目の字なら *flag[i] を立てる（知らない
+// 字は無視）。名前の頭の位置を返す
+static int read_flags(int argc, char **argv, const char *letters,
+                      bool *const *flag) {
     int i = 1;
     for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++))
         for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            if (((*o) == 'l'))
-                x.l = true;
-            else if (((*o) == 'w'))
-                x.w = true;
-            else if ((((*o) == 'c') || ((*o) == 'm')))
-                x.c = true;
+            const char *f = strchr(letters, (*o));
+            if (f)
+                *flag[(f - letters)] = true;
         }
+    return i;
+}
+
+static int c_wc(int argc, char **argv, io_t *io) {
+    wc_t x = {0};
+    bool *const flag[] = {(&x.l), (&x.w), (&x.c), (&x.c)};
+    const int i = read_flags(argc, argv, "lwcm", flag);
     if ((((!x.l) && (!x.w)) && (!x.c)))
         x.l = ((x.w = ((x.c = true))));
     const int st = for_inputs(argc, argv, i, io, "wc", wc_one, (&x));
@@ -665,8 +695,26 @@ static int c_wc(int argc, char **argv, io_t *io) {
 
 // ---- grep（小さな正規表現: ^ $ . * + ? [..] \） ----
 static bool re_here(const char *re, const char *s, bool icase);
-static bool re_class(const char **pre, char c,
-                     bool icase) { // *pre は '[' の次。] の次へ進める
+// 大文字を小文字に（icase のときだけ）
+static char re_fold(char c, bool icase) {
+    return ((((icase && (c >= 'A')) && (c <= 'Z')) ? (char)(c + 32) : c));
+}
+
+// [..] の中の 1 つ（a か a-b）を読む。*pp を後ろへ進める
+static void re_range(const char **pp, char *a, char *b) {
+    const char *p = (*pp);
+    *a = (*p);
+    *b = (*a);
+    if ((((p[1] == '-') && p[2]) && (p[2] != ']'))) {
+        *b = p[2];
+        p += 3;
+    } else
+        p++;
+    *pp = p;
+}
+
+// *pre は '[' の次。] の次へ進める
+static bool re_class(const char **pre, char c, bool icase) {
     const char *p = (*pre);
     bool neg = false, ok = false;
     if (((*p) == '^')) {
@@ -678,23 +726,11 @@ static bool re_class(const char **pre, char c,
             ok = true;
         p++;
     }
-    const char lc =
-        ((((icase && (c >= 'A')) && (c <= 'Z')) ? (char)(c + 32) : c));
+    const char lc = re_fold(c, icase);
     while (((*p) && ((*p) != ']'))) {
-        char a = (*p);
-        char b = a;
-        if ((((p[1] == '-') && p[2]) && (p[2] != ']'))) {
-            b = p[2];
-            p += 3;
-        } else
-            p++;
-        if (icase) {
-            if (((a >= 'A') && (a <= 'Z')))
-                a = (char)(a + 32);
-            if (((b >= 'A') && (b <= 'Z')))
-                b = (char)(b + 32);
-        }
-        if (((lc >= a) && (lc <= b)))
+        char a, b;
+        re_range((&p), (&a), (&b));
+        if (((lc >= re_fold(a, icase)) && (lc <= re_fold(b, icase))))
             ok = true;
     }
     if (((*p) == ']'))
@@ -726,45 +762,41 @@ static bool re_atom(const char *re, char c, bool icase) {
         const char *p = ((re + 1));
         return re_class((&p), c, icase);
     }
-    char r = ((((*re) == '\\') ? re[1] : (*re)));
-    if (icase) {
-        if (((r >= 'A') && (r <= 'Z')))
-            r = (char)(r + 32);
-        if (((c >= 'A') && (c <= 'Z')))
-            c = (char)(c + 32);
-    }
-    return ((r == c));
+    const char r = ((((*re) == '\\') ? re[1] : (*re)));
+    return ((re_fold(r, icase) == re_fold(c, icase)));
 }
+// 繰り返し（* + ?）の付いた 1 つ。re は原子、op は印、rest は後ろの式
+static bool re_repeat(const char *re, char op, const char *rest,
+                      const char *s, bool icase) {
+    if ((op == '?'))
+        return (((re_atom(re, (*s), icase) && re_here(rest, (s + 1), icase)) ||
+                 re_here(rest, s, icase)));
+    const char *t = s;
+    if ((op == '+')) {
+        if ((!re_atom(re, (*t), icase)))
+            return false;
+        t++;
+    }
+    const char *u = t;
+    while (re_atom(re, (*u), icase))
+        u++;
+    for (;;) { // 長い方から試す
+        if (re_here(rest, u, icase))
+            return true;
+        if ((u == t))
+            return false;
+        u--;
+    }
+}
+
 static bool re_here(const char *re, const char *s, bool icase) {
     if ((!(*re)))
         return true;
     if (((re[0] == '$') && (!re[1])))
         return (!(*s));
     const char *e = re_atom_end(re);
-    if (((((*e) == '*') || ((*e) == '+')) || ((*e) == '?'))) {
-        const char op = (*e);
-        const char *rest = ((e + 1));
-        if ((op == '?'))
-            return (
-                ((re_atom(re, (*s), icase) && re_here(rest, (s + 1), icase)) ||
-                 re_here(rest, s, icase)));
-        const char *t = s;
-        if ((op == '+')) {
-            if ((!re_atom(re, (*t), icase)))
-                return false;
-            t++;
-        }
-        const char *u = t;
-        while (re_atom(re, (*u), icase))
-            u++;
-        for (;;) {
-            if (re_here(rest, u, icase))
-                return true;
-            if ((u == t))
-                return false;
-            u--;
-        }
-    }
+    if (((((*e) == '*') || ((*e) == '+')) || ((*e) == '?')))
+        return re_repeat(re, (*e), (e + 1), s, icase);
     return ((re_atom(re, (*s), icase) && re_here(e, (s + 1), icase)));
 }
 static bool re_match(const char *re, const char *s, bool icase) {
@@ -803,6 +835,12 @@ static bool grep_hit(const grep_t *g, const char *line) {
         m = re_match(g->re, line, g->i);
     return ((m != g->v));
 }
+// ファイルが複数なら名前の頭を付ける
+static void grep_name(const grep_t *g, const char *name, io_t *io) {
+    if (((g->many && (!g->h)) && name))
+        io_printf(io, "%s:", name);
+}
+
 static int grep_one(const char *name, const char *d, uint32_t len, io_t *io,
                     void *user) {
     grep_t *g = user;
@@ -815,15 +853,13 @@ static int grep_one(const char *name, const char *d, uint32_t len, io_t *io,
         cnt++;
         if ((g->c || g->l))
             continue;
-        if (((g->many && (!g->h)) && name))
-            io_printf(io, "%s:", name);
+        grep_name(g, name, io);
         if (g->n)
             io_printf(io, "%u:", (i + 1u));
         io_printf(io, "%s\n", L.v[i]);
     }
     if (g->c) {
-        if (((g->many && (!g->h)) && name))
-            io_printf(io, "%s:", name);
+        grep_name(g, name, io);
         io_printf(io, "%ld\n", cnt);
     }
     if ((g->l && cnt))
@@ -832,43 +868,35 @@ static int grep_one(const char *name, const char *d, uint32_t len, io_t *io,
     free_lines((&L));
     return 0;
 }
-static int c_grep(int argc, char **argv, io_t *io) {
-    grep_t g = {0};
+
+// -ivnclhF を読む。知らない印なら知らせて -1、ほかは見本の位置
+// （g は flag[] のポインタを通して書く。cppcheck はそれを追えない）
+// cppcheck-suppress constParameterPointer
+static int grep_opts(int argc, char **argv, io_t *io, grep_t *g) {
+    static const char letters[] = "ivnclhF";
+    bool *flag[] = {(&g->i), (&g->v), (&g->n),    (&g->c),
+                    (&g->l), (&g->h), (&g->fixed)};
     int i = 1;
     for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++)) {
-        if ((!strcmp(argv[i], "--"))) {
-            i++;
-            break;
-        }
+        if ((!strcmp(argv[i], "--")))
+            return ((i + 1));
         for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            switch ((*o)) {
-            case 'i':
-                g.i = true;
-                break;
-            case 'v':
-                g.v = true;
-                break;
-            case 'n':
-                g.n = true;
-                break;
-            case 'c':
-                g.c = true;
-                break;
-            case 'l':
-                g.l = true;
-                break;
-            case 'h':
-                g.h = true;
-                break;
-            case 'F':
-                g.fixed = true;
-                break;
-            default:
+            const char *f = strchr(letters, (*o));
+            if ((!f)) {
                 io_eprintf(io, "grep: unknown option -%c\n", (*o));
-                return 2;
+                return -1;
             }
+            *flag[(f - letters)] = true;
         }
     }
+    return i;
+}
+
+static int c_grep(int argc, char **argv, io_t *io) {
+    grep_t g = {0};
+    int i = grep_opts(argc, argv, io, (&g));
+    if ((i < 0))
+        return 2;
     if ((i >= argc)) {
         io_eprintf(io, "usage: grep [-ivncl hF] pattern [file...]\n");
         return 2;
@@ -920,39 +948,33 @@ static void shell_sort(char **v, unsigned n) {
             v[j] = t;
         }
 }
+// ファイル 1 つを all の後ろへ（終わりに改行が無ければ足す）
+static void sort_add_file(const char *name, io_t *io, sbuf_t *all) {
+    char abs[SH_PATH], *d;
+    uint32_t L;
+    if ((!resolve_or_err(io, "sort", name, abs)))
+        return;
+    const int e = sh_read_file(abs, (&d), (&L));
+    if (e) {
+        io_eprintf(io, "sort: %s: %s\n", name, sh_strerror(e));
+        return;
+    }
+    sb_add(all, d, L);
+    if ((L && (d[(L - 1u)] != '\n')))
+        sb_addc(all, '\n');
+    sh_free(d);
+}
+
 static int c_sort(int argc, char **argv, io_t *io) {
     bool uniq = false;
     sort_num = ((sort_rev = ((sort_fold = false))));
-    int i = 1;
-    for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++))
-        for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            if (((*o) == 'n'))
-                sort_num = true;
-            else if (((*o) == 'r'))
-                sort_rev = true;
-            else if (((*o) == 'u'))
-                uniq = true;
-            else if (((*o) == 'f'))
-                sort_fold = true;
-        }
+    bool *const flag[] = {(&sort_num), (&sort_rev), (&uniq), (&sort_fold)};
+    const int i = read_flags(argc, argv, "nruf", flag);
     sbuf_t all = {0};
     if ((i >= argc))
         io_readall(io, (&all));
-    for (; (i < argc); (i++)) {
-        char abs[SH_PATH], *d;
-        uint32_t L;
-        if ((!resolve_or_err(io, "sort", argv[i], abs)))
-            continue;
-        const int e = sh_read_file(abs, (&d), (&L));
-        if (e) {
-            io_eprintf(io, "sort: %s: %s\n", argv[i], sh_strerror(e));
-            continue;
-        }
-        sb_add((&all), d, L);
-        if ((L && (d[(L - 1u)] != '\n')))
-            sb_addc((&all), '\n');
-        sh_free(d);
-    }
+    for (int k = i; (k < argc); (k++))
+        sort_add_file(argv[k], io, (&all));
     lines_t Ls;
     split_lines(sb_str((&all)), all.n, (&Ls));
     sb_free((&all));
@@ -967,14 +989,8 @@ static int c_sort(int argc, char **argv, io_t *io) {
 }
 static int c_uniq(int argc, char **argv, io_t *io) {
     bool count = false, dup = false;
-    int i = 1;
-    for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++))
-        for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            if (((*o) == 'c'))
-                count = true;
-            else if (((*o) == 'd'))
-                dup = true;
-        }
+    bool *const flag[] = {(&count), (&dup)};
+    const int i = read_flags(argc, argv, "cd", flag);
     sbuf_t all = {0};
     if ((i < argc)) {
         char abs[SH_PATH], *d;
@@ -1556,56 +1572,69 @@ static int c_clear(int argc, char **argv, io_t *io) {
         io_puts(io, "\x1b[H\x1b[2J");
     return 0;
 }
-static int c_date(int argc, char **argv, io_t *io) {
+typedef struct {
     int y, mo, d, h, mi, s, wd;
-    sh_time_parts(SA->utc_us(), (&y), (&mo), (&d), (&h), (&mi), (&s), (&wd));
-    static const char *const W[7] = {"Sun", "Mon", "Tue", "Wed",
-                                     "Thu", "Fri", "Sat"};
-    if (((argc > 1) && (argv[1][0] == '+'))) { // +%Y-%m-%d などの小さな書式
+} date_t;
+static const char *const date_wday[7] = {"Sun", "Mon", "Tue", "Wed",
+                                         "Thu", "Fri", "Sat"};
+
+// +%Y-%m-%d などの小さな書式の 1 字（% の後ろ）
+static void date_conv(char c, const date_t *t, io_t *io) {
+    const int *two = NULL;
+    switch (c) {
+    case 'Y':
+        io_printf(io, "%04d", t->y);
+        return;
+    case 'm':
+        two = (&t->mo);
+        break;
+    case 'd':
+        two = (&t->d);
+        break;
+    case 'H':
+        two = (&t->h);
+        break;
+    case 'M':
+        two = (&t->mi);
+        break;
+    case 'S':
+        two = (&t->s);
+        break;
+    case 'a':
+        io_puts(io, date_wday[t->wd]);
+        return;
+    case 's':
+        io_printf(io, "%lu", (unsigned long)(SA->utc_us() / 1000000u));
+        return;
+    case '%':
+        io_puts(io, "%");
+        return;
+    default:
+        io_printf(io, "%%%c", c);
+        return;
+    }
+    io_printf(io, "%02d", (*two));
+}
+
+static int c_date(int argc, char **argv, io_t *io) {
+    date_t t;
+    sh_time_parts(SA->utc_us(), (&t.y), (&t.mo), (&t.d), (&t.h), (&t.mi),
+                  (&t.s), (&t.wd));
+    if (((argc > 1) && (argv[1][0] == '+'))) {
         for (const char *p = (argv[1] + 1); (*p); (p++)) {
             if ((((*p) != '%') || (!p[1]))) {
                 io_write(io, p, 1);
                 continue;
             }
             p++;
-            switch ((*p)) {
-            case 'Y':
-                io_printf(io, "%04d", y);
-                break;
-            case 'm':
-                io_printf(io, "%02d", mo);
-                break;
-            case 'd':
-                io_printf(io, "%02d", d);
-                break;
-            case 'H':
-                io_printf(io, "%02d", h);
-                break;
-            case 'M':
-                io_printf(io, "%02d", mi);
-                break;
-            case 'S':
-                io_printf(io, "%02d", s);
-                break;
-            case 'a':
-                io_puts(io, W[wd]);
-                break;
-            case 's':
-                io_printf(io, "%lu", (unsigned long)(SA->utc_us() / 1000000u));
-                break;
-            case '%':
-                io_puts(io, "%");
-                break;
-            default:
-                io_printf(io, "%%%c", (*p));
-                break;
-            }
+            date_conv((*p), (&t), io);
         }
         io_puts(io, "\n");
         return 0;
     }
-    io_printf(io, "%04d-%02d-%02d (%s) %02d:%02d:%02d JST%s\n", y, mo, d, W[wd],
-              h, mi, s, (SA->clock_set() ? "" : " (clock not set)"));
+    io_printf(io, "%04d-%02d-%02d (%s) %02d:%02d:%02d JST%s\n", t.y, t.mo, t.d,
+              date_wday[t.wd], t.h, t.mi, t.s,
+              (SA->clock_set() ? "" : " (clock not set)"));
     return 0;
 }
 static bool ci_eq(const char *a, const char *b) {
@@ -1683,24 +1712,32 @@ static int c_ends(int argc, char **argv, io_t *io) {
     return rc;
 }
 // OS/2 風の start [/f | /b] [/s] command [args...]（2026-11-24）
+// start の印（/f /fg -f、/b /bg -b、/s /susp /suspend -s）を 'f' 'b' 's' に。
+// 印でなければ 0
+static char start_switch(const char *a) {
+    static const char *const names[] = {"/f", "/fg",   "-f",       "/b",
+                                        "/bg", "-b",   "/s",       "/susp",
+                                        "/suspend", "-s"};
+    static const char kind[] = "fffbbbssss";
+    for (unsigned k = 0; (k < (sizeof names / sizeof names[0])); (k++))
+        if (ci_eq(a, names[k]))
+            return kind[k];
+    return 0;
+}
+
 static int c_start(int argc, char **argv, io_t *io) {
     sh_launch_mode_t mode = SH_LAUNCH_FG;
     bool susp = false;
     int i = 1;
-    while (((i < argc) && ((argv[i][0] == '/') || (argv[i][0] == '-')))) {
-        const char *a = argv[i];
-        if (((ci_eq(a, "/f") || ci_eq(a, "/fg")) || ci_eq(a, "-f"))) {
+    for (; (i < argc); (i++)) {
+        const char k = start_switch(argv[i]);
+        if ((k == 'f'))
             mode = SH_LAUNCH_FG;
-            i++;
-        } else if (((ci_eq(a, "/b") || ci_eq(a, "/bg")) || ci_eq(a, "-b"))) {
+        else if ((k == 'b'))
             mode = SH_LAUNCH_BG;
-            i++;
-        } else if ((((ci_eq(a, "/s") || ci_eq(a, "/susp")) ||
-                     ci_eq(a, "/suspend")) ||
-                    ci_eq(a, "-s"))) {
+        else if ((k == 's'))
             susp = true;
-            i++;
-        } else
+        else
             break;
     }
     if ((i >= argc)) {
@@ -1880,6 +1917,113 @@ static int c_screenshot(int argc, char **argv, io_t *io) {
         sh_cwd());
     return 1;
 }
+static char find_vimg_letter(unsigned slot, bool is_cd) {
+    const uint8_t want_msc = (uint8_t)(USBFAT_VIMG_BASE + slot);
+    for (char c = 'A'; (c <= 'Z'); (c++)) {
+        filer_drive_t d;
+        if ((!filer_drive_lookup(c, (&d)))) {
+            continue;
+        }
+        if (((is_cd && (d.type == FDRV_ISO)) && (d.msc == want_msc))) {
+            return c;
+        }
+        if ((((!is_cd) && (d.type == FDRV_FAT_MSC)) && (d.msc == want_msc))) {
+            return c;
+        }
+    }
+    return '?';
+}
+
+// 引数なしの mount: つないでいる仮想ドライブの一覧
+static int mount_list(io_t *io) {
+    bool any = false;
+    for (unsigned i = 0u; (i < VIMG_MAX); (i++)) {
+        vimg_status_t st;
+        if ((!vimg_get(i, (&st)))) {
+            continue;
+        }
+        const char lt = find_vimg_letter(i, st.is_cd);
+        io_printf(io, "%c:  [%s %s]  %s  %s\n", lt,
+                  (st.is_cd ? "VCD" : "VFD"), vimg_fmt_name(st.fmt),
+                  (st.read_only ? "RO" : (st.dirty ? "RW*" : "RW")),
+                  st.img_path);
+        any = true;
+    }
+    if ((!any)) {
+        io_printf(io, "no virtual drives mounted\n");
+    }
+    return 0;
+}
+
+static int c_mount(int argc, char **argv, io_t *io) {
+    if ((argc < 2))
+        return mount_list(io);
+    unsigned disk_idx = 0u;
+    int ai = 1;
+    if ((((ai + 1) < argc) && (strcmp(argv[ai], "-d") == 0))) {
+        disk_idx = (unsigned)atoi(argv[(ai + 1)]);
+        ai += 2;
+    }
+    if ((ai >= argc)) {
+        io_eprintf(io, "usage: mount [-d N] <image>\n");
+        return 1;
+    }
+    char abs[SH_PATH];
+    if ((!resolve_or_err(io, "mount", argv[ai], abs))) {
+        return 1;
+    }
+    char err[96];
+    err[0] = 0;
+    const int slot = vimg_mount(abs, disk_idx, err, sizeof err);
+    if ((slot < 0)) {
+        io_eprintf(io, "mount: %s: %s\n", argv[ai],
+                   (err[0] ? err : "failed"));
+        return 1;
+    }
+    filer_refresh_drives();
+    vimg_status_t st;
+    if (vimg_get((unsigned)slot, (&st))) {
+        const char lt = find_vimg_letter((unsigned)slot, st.is_cd);
+        io_printf(io, "mounted %c: (%s %s, %s)\n", lt,
+                  (st.is_cd ? "VCD" : "VFD"), vimg_fmt_name(st.fmt),
+                  (st.read_only ? "RO" : "RW"));
+    }
+    return 0;
+}
+
+static int c_umount(int argc, char **argv, io_t *io) {
+    if ((argc < 2)) {
+        io_eprintf(io, "usage: umount <drive: | all>\n");
+        return 1;
+    }
+    if (((strcasecmp(argv[1], "all") == 0) ||
+         (strcmp(argv[1], "-a") == 0))) {
+        vimg_umount_all();
+        filer_refresh_drives();
+        io_printf(io, "unmounted all virtual drives\n");
+        return 0;
+    }
+    const char c = argv[1][0];
+    filer_drive_t d;
+    if (((!filer_drive_lookup(c, (&d))) || (!USBFAT_IS_VIMG(d.msc)))) {
+        io_eprintf(io, "umount: %s: not a virtual drive\n", argv[1]);
+        return 1;
+    }
+    const unsigned slot = (unsigned)(d.msc - USBFAT_VIMG_BASE);
+    char err[96];
+    err[0] = 0;
+    if ((!vimg_umount(slot, err, sizeof err))) {
+        io_eprintf(io, "umount: %s: %s\n", argv[1],
+                   (err[0] ? err : "failed"));
+        filer_refresh_drives();
+        return 1;
+    }
+    filer_refresh_drives();
+    io_printf(io, "unmounted %c:\n",
+              (((c >= 'a') && (c <= 'z')) ? (char)(c - 32) : c));
+    return 0;
+}
+
 static int c_help(int argc, char **argv, io_t *io);
 
 const sh_cmd_t sh_cmds[] = {
@@ -1910,6 +2054,8 @@ const sh_cmd_t sh_cmds[] = {
     {"help", c_help, "this list"},
     {"hexdump", c_hexdump, "hexdump [file...]"},
     {"history", c_history, "history [N | -c]"},
+    {"ipcrm", c_ipcrm, "ipcrm [-m|-q|-s|-x] name...  (remove a shared memory / queue / semaphore / mutex name)"},
+    {"ipcs", c_ipcs, "list the IPC names (shared memory, message queues, semaphores, mutexes)"},
     {"logout", c_exit, "same as exit"},
     {"lzma", c_compress1,
      "lzma [-d] [-k] [-f] [-v] [-0..-9] file...  (file.lzma)"},
@@ -1917,8 +2063,12 @@ const sh_cmd_t sh_cmds[] = {
     {"micropython", c_micropython,
      "micropython [opts] [-c command | file] [args...]"},
     {"mkdir", c_mkdir, "mkdir [-p] dir..."},
+    {"mount", c_mount,
+     "mount [-d N] [image]  (mount FDD/CD image or list mounts)"},
     {"mirb", c_mirb, "mirb [switches]  (Ruby REPL)"},
     {"mpy-cross", c_mpy_cross, "mpy-cross ...  (not built in this firmware)"},
+    {"mq", c_mq,
+     "mq create NAME [MAXMSG [MSGSIZE]] | send [-p PRIO] [-t SEC] NAME TEXT... | recv [-p] [-t SEC] NAME | info | rm"},
     {"mrbc", c_mrbc, "mrbc [switches] programfile  (-o outfile; .mrb)"},
     {"mruby", c_mruby, "mruby [switches] [-e command | file] [args...]"},
     {"mv", c_mv, "mv source... target"},
@@ -1933,6 +2083,7 @@ const sh_cmd_t sh_cmds[] = {
     {"screenshot", c_screenshot,
      "save the screen as PNG in the current folder (same as Alt+PrintScreen)"},
     {"seq", c_seq, "seq [first [incr]] last"},
+    {"sem", c_sem, "sem create NAME [VALUE] | post NAME | wait [-t SEC] NAME | value NAME | rm NAME"},
     {"set", c_set, "set [name [= word | = (words)]]"},
     {"setenv", c_setenv, "setenv [name [value]]"},
     {"sgbasic", c_sgbasic,
@@ -1942,6 +2093,8 @@ const sh_cmd_t sh_cmds[] = {
      "sgcalc [file]  (built-in spreadsheet: .ods / .fods / .csv)"},
     {"tracker", c_tracker,
      "tracker [file]  (built-in music tracker: .sgt / .smf)"},
+    {"shm", c_shm,
+     "shm create NAME SIZE | write NAME OFFSET TEXT... | read NAME [OFF [LEN]] | dump NAME [OFF [LEN]] | info | rm"},
     {"sleep", c_sleep, "sleep seconds"},
     {"start", c_start,
      "start [/f | /b] [/s] cmd [args...]  (OS/2 style: foreground / background / suspended)"},
@@ -1963,6 +2116,7 @@ const sh_cmd_t sh_cmds[] = {
     {"tee", c_tee, "tee [-a] file..."},
     {"touch", c_touch, "touch file..."},
     {"true", c_true, "status 0"},
+    {"umount", c_umount, "umount <drive: | all>  (unmount virtual drive)"},
     {"uniq", c_uniq, "uniq [-cd] [file]"},
     {"unalias", c_unalias, "unalias name..."},
     {"unlzma", c_compress1, "unlzma [-k] [-f] [-v] file.lzma..."},

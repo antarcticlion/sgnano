@@ -20,6 +20,7 @@ set(SGIME_SOURCES
     src/memory.c
     src/dict.c
     src/learn.c
+    src/learnlog.c
     src/user.c
     src/lattice.c
     src/lang.c
@@ -96,6 +97,39 @@ if(SGIME_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(test_api PRIVATE sgnanoime)
     add_test(NAME test_api COMMAND test_api ${CMAKE_CURRENT_SOURCE_DIR}/data/sgnanoime.dic)
     set_tests_properties(test_api PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(test_user tests/test_user.c)
+    target_link_libraries(test_user PRIVATE sgnanoime)
+    add_test(NAME test_user COMMAND test_user ${CMAKE_CURRENT_SOURCE_DIR}/data/sgnanoime.dic)
+    set_tests_properties(test_user PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(test_learn tests/test_learn.c)
+    target_link_libraries(test_learn PRIVATE sgnanoime)
+    target_include_directories(test_learn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_learn COMMAND test_learn ${CMAKE_CURRENT_SOURCE_DIR}/data/sgnanoime.dic
+             ${CMAKE_CURRENT_BINARY_DIR}/test_learn.dat)
+
+    add_executable(test_log tests/test_log.c)
+    target_link_libraries(test_log PRIVATE sgnanoime)
+    target_include_directories(test_log PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_log COMMAND test_log data/sgnanoime.dic)
+    set_tests_properties(test_log PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # 合否は付けない。学習の効き方を数字で見る
+    add_executable(bench_learn tests/bench_learn.c)
+    target_link_libraries(bench_learn PRIVATE sgnanoime)
+    target_include_directories(bench_learn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+    # learn.dat を読める語に戻して書き出す道具
+    add_executable(export_learned tools/export_learned.c)
+    target_link_libraries(export_learned PRIVATE sgnanoime)
+    target_include_directories(export_learned PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME export_learned COMMAND ${CMAKE_COMMAND}
+             -DTOOL=$<TARGET_FILE:export_learned>
+             -DDICT=${CMAKE_CURRENT_SOURCE_DIR}/data/sgnanoime.dic
+             -DLEARN=${CMAKE_CURRENT_BINARY_DIR}/test_learn.dat
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/export_learned.cmake)
+    set_tests_properties(export_learned PROPERTIES DEPENDS test_learn)
 
     add_executable(test_en tests/test_en.c)
     target_link_libraries(test_en PRIVATE sgnanoime)

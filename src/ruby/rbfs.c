@@ -13,6 +13,7 @@
 #include "input/usbpart.h"
 #include "fs/fsvol.h"
 #include "fs/fs_int.h"
+#include "storage/sysdisk.h"
 #include "mem/vmem.h"
 #include "pico/stdlib.h"
 #include "hardware/sync.h"
@@ -181,6 +182,9 @@ static rbfs_err_t pick(const char *abs, be_t *b) {
     case FDRV_ISO:
         if ((!wait_usb_idle()))
             return RBFS_EIO;
+        isofs_use_vimg(
+            (USBFAT_IS_VIMG(b->d.msc) ? (int)(b->d.msc - USBFAT_VIMG_BASE)
+                                      : -1));
         return RBFS_OK;
     case FDRV_EXFAT:
     case FDRV_NTFS: {
@@ -209,8 +213,18 @@ static rbfs_err_t pick(const char *abs, be_t *b) {
             if (((to_ms_since_boot(get_absolute_time()) - t0) > WAIT_MS))
                 return RBFS_EIO;
         }
-        while (fs_busy(v))
+        // ほかの操作が終わるまで。上限を置く（2026-12-11 に、操作が OP_WRITE の
+        // まま終わらず、書庫のタスクが待ち続けて遠隔コマンドも答えなくなった）
+        const uint32_t t1 = to_ms_since_boot(get_absolute_time());
+        while (fs_busy(v)) {
             rbfs_yield();
+            if (((to_ms_since_boot(get_absolute_time()) - t1) > WAIT_MS)) {
+                printf("[rbfs] %c: the volume stays busy: op=%d err=%s\n",
+                       letter, (int)v->op, (fs_error(v) ? fs_error(v) : "-"));
+                note_why("the drive stays busy");
+                return RBFS_EIO;
+            }
+        }
         b->v = v;
         return RBFS_OK;
     }
@@ -252,18 +266,30 @@ static rbfs_err_t list_raw(const char *abs, usbfat_list_t *lst) {
     rbfs_err_t e = pick(abs, (&b));
     if (e)
         return e;
-    lst->n = 0;
-    lst->pool_used = 0;
-    lst->truncated = false;
     const char *rel = rb_path_rel(abs);
-    io_reset(NULL, 0);
-    bool started;
-    if (b.v)
-        started = fs_list(b.v, rel, lst, rbfs_io_done);
-    else if ((b.d.type == FDRV_ISO))
-        started = isofs_list(rel, lst, rbfs_io_done);
-    else
-        started = usbfat_list(rel, lst, rbfs_io_done);
+    bool started = false;
+    // 頼みが断られたら 1 回だけ待ってやり直す（2026-12-13。一時的に塞がって
+    // いただけでも「無い」を返し、シェルの `source` の中で相対パスと PATH の
+    // ファイルが 1 回だけ見つからなかった）
+    for (unsigned k = 0u; ((k < 2u) && (!started)); (k++)) {
+        if (k) {
+            printf("[rbfs] list %s: refused, retrying\n", abs);
+            rbfs_yield();
+            e = pick(abs, (&b));
+            if (e)
+                return e;
+        }
+        lst->n = 0;
+        lst->pool_used = 0;
+        lst->truncated = false;
+        io_reset(NULL, 0);
+        if (b.v)
+            started = fs_list(b.v, rel, lst, rbfs_io_done);
+        else if ((b.d.type == FDRV_ISO))
+            started = isofs_list(rel, lst, rbfs_io_done);
+        else
+            started = usbfat_list(rel, lst, rbfs_io_done);
+    }
     if ((!started))
         return RBFS_ENOENT;
     if ((!wait_io()))
@@ -378,9 +404,19 @@ static rbfs_err_t rbfs_stat_ex_impl(const char *abs, rbfs_st_t *st) {
     rb_path_parent(abs, parent, sizeof parent);
     const char *base = rb_path_base(abs);
     usbfat_list_t lst;
-    if ((!list_alloc((&lst))))
+    if ((!list_alloc((&lst)))) {
+        printf("[rbfs] stat %s: no memory for the list\n", abs);
         return RBFS_ENOMEM;
+    }
     rbfs_err_t e = list_raw(parent, (&lst));
+    if (((e != RBFS_OK) && (e != RBFS_ENOENT))) {
+        // 一時的な失敗（時間切れ・置き場・機器）は理由を残して 1 回やり直す
+        // （2026-12-13。黙って「無い」にしていて、原因を追えなかった）
+        printf("[rbfs] stat %s: parent list failed (%d, %s), retrying\n", abs,
+               (int)e, (rbfs_io.why ? rbfs_io.why : "-"));
+        rbfs_yield();
+        e = list_raw(parent, (&lst));
+    }
     if ((e == RBFS_OK)) {
         e = RBFS_ENOENT;
         for (unsigned i = 0; (i < lst.n); (i++)) {
@@ -988,6 +1024,43 @@ rbfs_err_t rbfs_stat_ex(const char *abs, rbfs_st_t *st) {
     op_lock();
     usb_lock();
     const rbfs_err_t r = rbfs_stat_ex_impl(abs, st);
+    usb_unlock();
+    op_unlock();
+    return r;
+}
+static void sys_write_done(bool ok) {
+    rbfs_io_done(ok, (ok ? NULL : "write error"));
+}
+static rbfs_err_t rbfs_sys_write_at_impl(const char *abs, uint32_t off,
+                                         uint8_t *src, uint32_t len) {
+    if (((((abs[0] != 'S') || (abs[1] != ':')) || (abs[2] != '/')) ||
+         (((off % 512u) || (len % 512u)) ||
+          ((!len) || (((off % 4096u) + len) > 4096u)))))
+        return RBFS_EINVAL;
+    if ((!wait_idle(usbfat_busy)))
+        return RBFS_EIO;
+    const uint32_t t0 = to_ms_since_boot(get_absolute_time());
+    for (;;) {
+        uint32_t lba;
+        // 待つ間にファイルが動くこともあるので、出すたびに引き直す
+        if ((!sysdisk_file_lba((abs + 3), off, (&lba))))
+            return RBFS_ENOENT;
+        io_reset(NULL, 0);
+        if (sysdisk_io(true, lba, (len / 512u), src, sys_write_done))
+            break;
+        rbfs_yield(); // ほかの読み書きが預けられている
+        if (((to_ms_since_boot(get_absolute_time()) - t0) > WAIT_MS))
+            return RBFS_EIO;
+    }
+    if ((!wait_io()))
+        return RBFS_EIO;
+    return ((rbfs_io.ok ? RBFS_OK : RBFS_EIO));
+}
+rbfs_err_t rbfs_sys_write_at(const char *abs, uint32_t off, uint8_t *src,
+                             uint32_t len) {
+    op_lock();
+    usb_lock();
+    const rbfs_err_t r = rbfs_sys_write_at_impl(abs, off, src, len);
     usb_unlock();
     op_unlock();
     return r;

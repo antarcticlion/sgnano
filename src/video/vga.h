@@ -137,6 +137,13 @@ static inline uint32_t vga_mode_stride(vga_mode_t m) {
                         : ((m == VGA_MODE_CLUT4) ? (VGA_H_ACTIVE / 2) : 0))));
 }
 
+// 各モードの FB が実際に使う 1 ページ分のバイト数（NONE は 0）。
+// RGB555 は 600KB、CLUT8 は 300KB、CLUT4 は 150KB。FB はこの大きさで確保する
+// （2026-12-08。従来は 600KB 固定で、CLUT4 では 450KB/ページが無駄だった）。
+static inline uint32_t vga_mode_fb_bytes(vga_mode_t m) {
+    return ((uint32_t)vga_mode_stride(m) * VGA_V_ACTIVE);
+}
+
 // モード名（ログ用。6文字に揃えてある）
 static inline const char *vga_mode_name(vga_mode_t m) {
     return (((m == VGA_MODE_RGB555)

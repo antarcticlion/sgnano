@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run S:/testapp/mode*.sgx and verify there is no crash, underrun, or fifo_stall."""
 import os, sys, time, serial
+import testapp_dev
 
 PORT = '/dev/ttyACM0'
 
@@ -42,13 +43,14 @@ def wait_ready(s, timeout=20):
     return False
 
 def main():
+    testapp_dev.ensure(('sgx',))
     s = serial.Serial(PORT, 921600, timeout=0.05)
     if not wait_ready(s):
         print("Filer not ready", flush=True)
         return 1
 
     # List S:/testapp files
-    t = cmd(s, 'LIST S:/testapp', 2.0)
+    t = cmd(s, 'LIST S:/testapp/sgx', 2.0)
     mode_sgx = []
     for l in t.split('\n'):
         f = l.split('\t')
@@ -64,7 +66,7 @@ def main():
 
     results = []
     for i, name in enumerate(mode_sgx, 1):
-        path = f"S:/testapp/{name}"
+        path = f"S:/testapp/sgx/{name}"
         if not wait_ready(s, 10):
             print(f"[{i}/{len(mode_sgx)}] {name}: NOT READY before start", flush=True)
             results.append((name, "FAIL_NOT_READY"))

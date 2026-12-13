@@ -40,6 +40,7 @@ static unsigned char *read_file(const char *path, size_t *size) {
 
 static void clear_files(void) {
     remove("host_sd_test/SystemSettings/SgnanoIME/learn.dat");
+    remove("host_sd_test/SystemSettings/SgnanoIME/learn.log");
     remove("host_sd_test/SystemSettings/SgnanoIME/user.tsv");
 }
 

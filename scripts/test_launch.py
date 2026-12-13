@@ -18,10 +18,12 @@ import subprocess
 import sys
 import time
 import serial
+import testapp_dev
 
 PORT = '/dev/ttyACM0'
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXTS = {'.sgx', '.rb', '.py', '.bas', '.mrb', '.sgb'}
+KINDS = ('sgx', 'ruby', 'python', 'basic')
 O = os.environ.get('OPENOCD', os.path.expanduser('~/Project/openocd/src/openocd'))
 S = os.environ.get('OPENOCD_SCRIPTS', os.path.expanduser('~/Project/openocd/tcl'))
 
@@ -105,13 +107,14 @@ def wait_ready(s, timeout=25):
     return False
 
 
-def list_files(s):
-    t = cmd(s, 'LIST S:/testapp', 2.5)
+def list_files(s, kinds=KINDS):
     names = []
-    for l in t.split('\n'):
-        f = l.split('\t')
-        if len(f) >= 7 and f[0] == '@SG' and f[1] == 'LIST' and f[2] in ('F', 'D'):
-            names.append(f[-1])
+    for k in kinds:  # 種類ごとのフォルダ（testapp_dev.py が展開する）
+        t = cmd(s, 'LIST S:/testapp/' + k, 2.5)
+        for l in t.split('\n'):
+            f = l.split('\t')
+            if len(f) >= 7 and f[1] == 'LIST' and f[2] == 'F':
+                names.append(k + '/' + f[-1])
     return names
 
 
@@ -142,7 +145,28 @@ def leaks(base, prev, cur):
     return out
 
 
+def each_file(s, wait_hdd):
+    """種類ごとに展開して、(種類, 名前) を返す。種類を替えたあとは (新しい
+    ポート, None) を返す（展開の間は testapp_dev がポートを使うので閉じる）"""
+    for n, k in enumerate(KINDS):
+        if n:
+            s.close()
+            testapp_dev.ensure((k,))
+            s = serial.Serial(PORT, 921600, timeout=.05)
+            wait_ready(s)
+            yield (s, None)
+        files = sorted(x for x in list_files(s, (k,))
+                       if os.path.splitext(x)[1].lower() in EXTS)
+        print('%s: files %d' % (k, len(files)), flush=True)
+        for name in files:
+            yield (k, name)
+
+
 def main():
+    # 【2026-12-13】種類を 1 つずつ「展開 -> 走らせる」の順に回す。7 種類を
+    # 全部広げると約 2.3MB で、S: の空き（約 1.8MB）に入らなかった。次の種類を
+    # 展開するときに前の種類を片づける（testapp_dev.ensure の only）
+    testapp_dev.ensure(KINDS[:1])
     s = serial.Serial(PORT, 921600, timeout=.05)
     if not wait_ready(s):
         print('the filer is not ready', flush=True)
@@ -153,15 +177,17 @@ def main():
         wait_drives(s)
     if any(t == '5' for _, t, _ in initial):
         wait_ufi(s)  # the CD driver loads after the first scan; keep it out of the leak count
-    names = list_files(s)
-    files = sorted(n for n in names if os.path.splitext(n)[1].lower() in EXTS)
-    # the previous 92-file test omitted the plain .mrb/.sgb duplicates? keep everything executable
-    print('files', len(files), flush=True)
     results = []
     base = prev = mem(s)
     print('mem before: free %d largest %d glyph rows %d' % base[:3], flush=True)
     leaked = []
-    for i, name in enumerate(files, 1):
+    i = 0
+    for kind, name in each_file(s, wait_hdd):
+        if name is None:  # 次の種類を展開した。s は開き直してある
+            s = kind
+            prev = mem(s)
+            continue
+        i += 1
         ext = os.path.splitext(name)[1].lower()
         path = 'S:/testapp/' + name
         ok = False
@@ -223,6 +249,7 @@ def main():
     for n, lk in leaked:
         print('  LEAK %s: %s' % (n, ', '.join(lk)), flush=True)
     s.close()
+    testapp_dev.clean()  # S: の空きを戻す
     for n, r in results:
         if not r.startswith('START'):
             print('  %s %s' % (r, n), flush=True)

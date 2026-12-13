@@ -11,6 +11,9 @@
 #ifndef SGX_APP_STACK
 #define SGX_APP_STACK 0u
 #endif
+#ifndef SGX_APP_ABI_MINOR
+#define SGX_APP_ABI_MINOR SGX_ABI_MINOR
+#endif
 
 extern char __sgx_image_size[],
     __sgx_bss_size[]; // リンカの台本の値（番地として読む）
@@ -33,7 +36,7 @@ int sgx_start(const sgx_api_t *api, int argc, char **argv) {
 __attribute__((section(".sgx_header"), used)) const sgx_header_t sgx_header = {
     .magic = SGX_MAGIC,
     .abi_major = SGX_ABI_MAJOR,
-    .abi_minor = SGX_ABI_MINOR,
+    .abi_minor = SGX_APP_ABI_MINOR,
     .header_size = sizeof(sgx_header_t),
     .link_base = SGX_LINK_BASE,
     .image_size = (uint32_t)__sgx_image_size,

@@ -83,6 +83,9 @@ unsigned render_frame_lines(void); // 表示ライン数（480・400 など）
 void render_set_lr_256(
     bool
         on); // 640 幅タイミングのままローレゾ面を 256x224 中央表示にする（2026-11-29、ABI 5.22）
+void render_set_bm8_geometry(
+    void); // モード 7 のビットマップの高さ（200/240）を rg_bm8_* へ写す
+           // （2026-12-07、表示を作り直さない）
 void render_lr_size(uint16_t *w,
                     uint16_t *h); // いまのローレゾ面の見える大きさ（画素）
 extern volatile uint32_t

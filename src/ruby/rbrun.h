@@ -35,6 +35,8 @@ bool rb_open_sgcalc(
 bool rb_open_tracker(
     const char *file,
     const char **why); // ファームに埋め込んだ SGNO TRACKER（2026-11-04）
+// 実行の状態（Machine の下回りが使う）を取る。初めての 1 回だけ取って返さない
+bool rb_state_ensure(void);
 bool rb_open_repl(const rb_run_opts_t *opts, const char **why);
 bool rb_open_shell(
     const char **

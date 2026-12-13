@@ -7,6 +7,7 @@
 // - 出力: MRB_NO_STDIO で組んだので、print / puts / p をここで定義して mrbc_hal_write（rbrun.c の端末）へ
 #include "rbcore.h"
 #include "rbvm_internal.h"
+#include "ipc/ipc.h"
 #include <stdio.h>
 #include <string.h>
 #include <mruby.h>
@@ -79,6 +80,10 @@ static unsigned rb_slot_clamped(void) {
 }
 static rb_vm_state_t *rb_cur_vm(void) {
     return rb_vms[rb_slot_clamped()];
+}
+// IPC の口の持ち主（ipc.h）。Ruby の VM ごと
+const void *rb_ipc_owner(void) {
+    return (const void *)rb_cur_vm();
 }
 static void heap_lock(void) {
     if ((!rb_heap_mx_ready)) {
@@ -495,6 +500,7 @@ bool rbkernel_mrb_init(mrb_state *mrb);
 bool rbtime_mrb_init(mrb_state *mrb);
 bool rbsound_mrb_init(mrb_state *mrb);
 bool rbarchive_mrb_init(mrb_state *mrb);
+bool rbipc_mrb_init(mrb_state *mrb);
 bool rbsocket_mrb_init(mrb_state *mrb);
 bool rbsysdisk_mrb_init(mrb_state *mrb);
 bool rbmachine_io_mrb_init(mrb_state *mrb);
@@ -542,6 +548,7 @@ void rb_core_init(void *heap, uint32_t heap_bytes, void *symtab) {
     rbmachine_mrb_init(mrb);
     rbsound_mrb_init(mrb);
     rbarchive_mrb_init(mrb);
+    rbipc_mrb_init(mrb);
     rbsocket_mrb_init(mrb);
     rbsysdisk_mrb_init(mrb);
     rbmachine_io_mrb_init(mrb);
@@ -600,6 +607,7 @@ static void rb_core_finish_slot(int slot, bool abandon) {
     vm->heap_cleanup = true;
     if (((!abandon) && vm->mrb))
         mrb_close(vm->mrb);
+    ipc_close_owner(vm); // IPC の口（GC で閉じなかった分・捨てたヒープの分）
     vm->heap_cleanup = false;
     vm->mrb = NULL;
     vm->have_task = false;

@@ -1,5 +1,6 @@
 # Dynamic SRAM loadable drivers (all 5: ymfm.opl/opm/opn + vgm.pcm2 + codec.mp3) on-device test suite (MicroPython)
-# Run on sgnano directly (filer or sgsh): python S:/testapp/test_sgmod.py
+# Run on sgnano directly (filer or sgsh): python S:/testapp/python/test_sgmod.py
+# (extract python.7z and vgmchips.7z in S:/testapp first)
 import time
 
 MUS = M.Music

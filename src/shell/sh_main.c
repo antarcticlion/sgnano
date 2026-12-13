@@ -9,6 +9,7 @@
 #include "ruby/rbfh.h"
 #include "ruby/rbmach.h"
 #include "rtos/m33beatos.h"
+#include <limits.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -257,50 +258,29 @@ static char upc(char c) {
     return ((((c >= 'a') && (c <= 'z')) ? (char)(c - 32) : c));
 }
 
-bool sh_resolve(const char *path, char *out, unsigned max) {
-    char tmp[SH_PATH * 2];
+// ~・ドライブ・/・相対のパスを X:/... の形に（まだ畳まない）。
+// ドライブで始まらなければ false
+static bool res_absolute(const char *path, char *tmp, size_t n) {
     const char *home = sh_getvar("home");
     if ((!home))
         home = "S:/";
     if (((path[0] == '~') && ((path[1] == 0) || (path[1] == '/'))))
-        snprintf(tmp, sizeof tmp, "%s/%s", home, (path[1] ? (path + 2) : ""));
+        snprintf(tmp, n, "%s/%s", home, (path[1] ? (path + 2) : ""));
     else if ((path[0] && (path[1] == ':')))
-        snprintf(tmp, sizeof tmp, "%c:/%s", upc(path[0]),
+        snprintf(tmp, n, "%c:/%s", upc(path[0]),
                  ((path[2] == '/') ? (path + 3) : (path + 2)));
     else if ((path[0] == '/'))
-        snprintf(tmp, sizeof tmp, "%c:%s", cwd[0], path);
+        snprintf(tmp, n, "%c:%s", cwd[0], path);
     else
-        snprintf(tmp, sizeof tmp, "%s/%s", cwd, path);
-    // 【2026-12-05、監査 M2-7】$home が空などでドライブで始まらないと、下の tmp + 2 が終わりを越えた
-    if (((!tmp[0]) || (tmp[1] != ':')))
-        return false;
-    // 正規化: X:/a/b（. と .. を畳む）
-    char drive = upc(tmp[0]);
-    const char *p = ((tmp + 2));
-    char segs[32][SH_PATH / 2];
-    unsigned ns = 0;
-    while ((*p)) {
-        while (((*p) == '/'))
-            p++;
-        if ((!(*p)))
-            break;
-        const char *e = p;
-        while (((*e) && ((*e) != '/')))
-            e++;
-        const size_t L = (size_t)(e - p);
-        if (((L == 1) && (p[0] == '.'))) {
-        } else if ((((L == 2) && (p[0] == '.')) && (p[1] == '.'))) {
-            if (ns)
-                ns--;
-        } else {
-            if (((ns >= 32u) || (L >= sizeof segs[0])))
-                return false;
-            memcpy(segs[ns], p, L);
-            segs[ns][L] = 0;
-            ns++;
-        }
-        p = e;
-    }
+        snprintf(tmp, n, "%s/%s", cwd, path);
+    // 【2026-12-05、監査 M2-7】$home が空などでドライブで始まらないと、
+    // 呼び手の tmp + 2 が終わりを越えた
+    return ((tmp[0] && (tmp[1] == ':')));
+}
+
+// 畳んだ区切りの並びを X:/a/b の形で書く。入らなければ false
+static bool res_join(char drive, const char segs[][SH_PATH / 2], unsigned ns,
+                     char *out, unsigned max) {
     unsigned o = (unsigned)snprintf(out, max, "%c:", drive);
     if ((ns == 0)) {
         if (((o + 2u) > max))
@@ -316,6 +296,38 @@ bool sh_resolve(const char *path, char *out, unsigned max) {
         o += (unsigned)n;
     }
     return true;
+}
+
+bool sh_resolve(const char *path, char *out, unsigned max) {
+    char tmp[SH_PATH * 2];
+    if ((!res_absolute(path, tmp, sizeof tmp)))
+        return false;
+    // 正規化: X:/a/b（. と .. を畳む）
+    const char *p = ((tmp + 2));
+    char segs[32][SH_PATH / 2];
+    unsigned ns = 0;
+    while ((*p)) {
+        while (((*p) == '/'))
+            p++;
+        if ((!(*p)))
+            break;
+        const char *e = p;
+        while (((*e) && ((*e) != '/')))
+            e++;
+        const size_t L = (size_t)(e - p);
+        if ((((L == 2) && (p[0] == '.')) && (p[1] == '.'))) {
+            if (ns)
+                ns--;
+        } else if (((L != 1) || (p[0] != '.'))) {
+            if (((ns >= 32u) || (L >= sizeof segs[0])))
+                return false;
+            memcpy(segs[ns], p, L);
+            segs[ns][L] = 0;
+            ns++;
+        }
+        p = e;
+    }
+    return res_join(upc(tmp[0]), segs, ns, out, max);
 }
 
 bool sh_stat(const char *abs, sgx_stat_t *st) {
@@ -632,63 +644,65 @@ void sh_complete_commands(const char *prefix, sh_name_fn fn, void *user) {
 static char lowc(char c) {
     return ((((c >= 'A') && (c <= 'Z')) ? (char)(c + 32) : c));
 }
+// [...] の組に字 c が入るか。p は [ の位置。入れば ] の次、
+// 入らない・閉じていなければ NULL
+static const char *wild_class(const char *p, char c) {
+    const char *q = ((p + 1));
+    bool neg = false, ok = false;
+    if ((((*q) == '!') || ((*q) == '^'))) {
+        neg = true;
+        q++;
+    }
+    while (((*q) && ((*q) != ']'))) {
+        if ((((q[1] == '-') && q[2]) && (q[2] != ']'))) {
+            if (((lowc(c) >= lowc(q[0])) && (lowc(c) <= lowc(q[2]))))
+                ok = true;
+            q += 3;
+        } else {
+            if ((lowc((*q)) == lowc(c)))
+                ok = true;
+            q++;
+        }
+    }
+    if ((((*q) != ']') || (ok == neg)))
+        return NULL;
+    return ((q + 1));
+}
+
+// * の後ろ: 見本の残りがどこかから当たるか
+static bool wild_star(const char *p, const char *s) {
+    while (((*p) == '*'))
+        p++;
+    if ((!(*p)))
+        return true;
+    for (; (*s); (s++))
+        if (sh_wild_match(p, s))
+            return true;
+    return false;
+}
+
 bool sh_wild_match(const char *p, const char *s) {
     while ((*p)) {
-        if (((*p) == '*')) {
-            while (((*p) == '*'))
-                p++;
-            if ((!(*p)))
-                return true;
-            for (; (*s); (s++))
-                if (sh_wild_match(p, s))
-                    return true;
-            return false;
-        }
+        if (((*p) == '*'))
+            return wild_star(p, s);
         if ((!(*s)))
             return false;
-        if ((((*p) == '\\') &&
-             p[1])) { // 引用された * ? [ \（seg_pattern が付ける）
+        if ((((*p) == '\\') && p[1])) {
+            // 引用された * ? [ \（seg_pattern が付ける）
             if ((lowc(p[1]) != lowc((*s))))
                 return false;
             p += 2;
-            s++;
-            continue;
-        }
-        if (((*p) == '?')) {
+        } else if (((*p) == '?'))
             p++;
-            s++;
-            continue;
-        }
-        if (((*p) == '[')) {
-            const char *q = ((p + 1));
-            bool neg = false, ok = false;
-            if ((((*q) == '!') || ((*q) == '^'))) {
-                neg = true;
-                q++;
-            }
-            while (((*q) && ((*q) != ']'))) {
-                if ((((q[1] == '-') && q[2]) && (q[2] != ']'))) {
-                    if (((lowc((*s)) >= lowc(q[0])) &&
-                         (lowc((*s)) <= lowc(q[2]))))
-                        ok = true;
-                    q += 3;
-                } else {
-                    if ((lowc((*q)) == lowc((*s))))
-                        ok = true;
-                    q++;
-                }
-            }
-            if (((*q) != ']'))
+        else if (((*p) == '[')) {
+            p = wild_class(p, (*s));
+            if ((!p))
                 return false;
-            if ((ok == neg))
+        } else {
+            if ((lowc((*p)) != lowc((*s))))
                 return false;
-            p = ((q + 1));
-            s++;
-            continue;
+            p++;
         }
-        if ((lowc((*p)) != lowc((*s))))
-            return false;
-        p++;
         s++;
     }
     return (((*s) == 0));
@@ -771,96 +785,97 @@ static bool is_meta(char c) {
              (c == ')')));
 }
 
+// 区切りの記号（長い形を先に。( と ) だけは字も持つ）
+static const struct {
+    const char *s;
+    uint8_t len;
+    int type;
+} lex_ops[] = {
+    {"||", 2, T_OR},      {"|&", 2, T_PIPE_ERR},  {"|", 1, T_PIPE},
+    {"&&", 2, T_AND},     {"&", 1, T_BG},         {">>&", 3, T_GTGTERR},
+    {">>", 2, T_GTGT},    {">&", 2, T_GTERR},     {">", 1, T_GT},
+    {"<", 1, T_LT},       {"(", 1, T_LP},         {")", 1, T_RP},
+    {";", 1, T_SEMI},
+};
+
+// p の区切りの記号を 1 つ足し、その長さを返す（is_meta の字なので必ず当たる）
+static unsigned lex_op(const char *p, toks_t *k) {
+    for (unsigned i = 0; (i < (sizeof lex_ops / sizeof lex_ops[0])); (i++)) {
+        const unsigned L = lex_ops[i].len;
+        if ((!strncmp(p, lex_ops[i].s, L))) {
+            const int ty = lex_ops[i].type;
+            const bool keep = (((ty == T_LP) || (ty == T_RP)));
+            toks_add(k, ty, (keep ? lex_ops[i].s : NULL), (keep ? 1u : 0u));
+            return L;
+        }
+    }
+    return 1;
+}
+
+// 引用の中の 1 字を進める（閉じれば *q を 0 に。"..." の中の \ は次の字ごと）
+static const char *lex_in_quote(const char *p, char *q) {
+    if (((*p) == (*q)))
+        *q = 0;
+    else if (((((*p) == '\\') && ((*q) == '"')) && p[1]))
+        p++;
+    return ((p + 1));
+}
+
+// 語の終わり（引用の中の空白・記号は語のうち）。閉じない引用は誤り
+static const char *lex_word_end(const char *p) {
+    char q = 0;
+    while ((*p)) {
+        if (q)
+            p = lex_in_quote(p, (&q));
+        else if ((((*p) == '\\') && p[1]))
+            p += 2;
+        else if (((((*p) == '\'') || ((*p) == '"')) || ((*p) == '`')))
+            q = (*(p++));
+        else if (((((*p) == ' ') || ((*p) == '\t')) || is_meta((*p))))
+            break;
+        else
+            p++;
+    }
+    if (q)
+        sh_err("Unmatched %c.", q);
+    return p;
+}
+
+// 語の頭の 2> / 2>>（拡張）。読んだら長さ、ほかは 0。s は行の頭
+static int lex_err_redirect(const char *p, const char *s, toks_t *k) {
+    if (((p[0] != '2') || (p[1] != '>')))
+        return 0;
+    if ((((p != s) && (p[-1] != ' ')) && (p[-1] != '\t')))
+        return 0;
+    const bool app = ((p[2] == '>'));
+    toks_add(k, (app ? T_ERR_GTGT : T_ERR_GT), NULL, 0);
+    return ((app ? 3 : 2));
+}
+
+static const char *lex_skip_ws(const char *p) {
+    while ((((((*p) == ' ') || ((*p) == '\t')) || ((*p) == '\r')) ||
+            ((*p) == '\n')))
+        p++;
+    return p;
+}
+
 static void lex(const char *s, toks_t *k) {
     const char *p = s;
     for (;;) {
-        while ((((((*p) == ' ') || ((*p) == '\t')) || ((*p) == '\r')) ||
-                ((*p) == '\n')))
-            p++;
-        if ((!(*p)))
-            break;
-        if (((*p) == '#'))
-            break; // 行の残りはコメント
-        if ((((p[0] == '2') && (p[1] == '>')) &&
-             (((p == s) || (p[-1] == ' ')) ||
-              (p[-1] == '\t')))) { // 2> / 2>>（拡張）
-            if ((p[2] == '>')) {
-                toks_add(k, T_ERR_GTGT, NULL, 0);
-                p += 3;
-            } else {
-                toks_add(k, T_ERR_GT, NULL, 0);
-                p += 2;
-            }
+        p = lex_skip_ws(p);
+        if (((!(*p)) || ((*p) == '#')))
+            break; // # から行の残りはコメント
+        const int er = lex_err_redirect(p, s, k);
+        if (er) {
+            p += er;
             continue;
         }
         if (is_meta((*p))) {
-            if (((p[0] == '|') && (p[1] == '|'))) {
-                toks_add(k, T_OR, NULL, 0);
-                p += 2;
-            } else if (((p[0] == '|') && (p[1] == '&'))) {
-                toks_add(k, T_PIPE_ERR, NULL, 0);
-                p += 2;
-            } else if ((p[0] == '|')) {
-                toks_add(k, T_PIPE, NULL, 0);
-                p++;
-            } else if (((p[0] == '&') && (p[1] == '&'))) {
-                toks_add(k, T_AND, NULL, 0);
-                p += 2;
-            } else if ((p[0] == '&')) {
-                toks_add(k, T_BG, NULL, 0);
-                p++;
-            } else if ((((p[0] == '>') && (p[1] == '>')) && (p[2] == '&'))) {
-                toks_add(k, T_GTGTERR, NULL, 0);
-                p += 3;
-            } else if (((p[0] == '>') && (p[1] == '>'))) {
-                toks_add(k, T_GTGT, NULL, 0);
-                p += 2;
-            } else if (((p[0] == '>') && (p[1] == '&'))) {
-                toks_add(k, T_GTERR, NULL, 0);
-                p += 2;
-            } else if ((p[0] == '>')) {
-                toks_add(k, T_GT, NULL, 0);
-                p++;
-            } else if ((p[0] == '<')) {
-                toks_add(k, T_LT, NULL, 0);
-                p++;
-            } else if ((p[0] == '(')) {
-                toks_add(k, T_LP, "(", 1);
-                p++;
-            } else if ((p[0] == ')')) {
-                toks_add(k, T_RP, ")", 1);
-                p++;
-            } else if ((p[0] == ';')) {
-                toks_add(k, T_SEMI, NULL, 0);
-                p++;
-            }
+            p += lex_op(p, k);
             continue;
         }
         const char *st = p;
-        char q = 0;
-        while ((*p)) {
-            if (q) {
-                if (((*p) == q))
-                    q = 0;
-                else if (((((*p) == '\\') && (q == '"')) && p[1]))
-                    p++;
-                p++;
-                continue;
-            }
-            if ((((*p) == '\\') && p[1])) {
-                p += 2;
-                continue;
-            }
-            if (((((*p) == '\'') || ((*p) == '"')) || ((*p) == '`'))) {
-                q = (*(p++));
-                continue;
-            }
-            if (((((*p) == ' ') || ((*p) == '\t')) || is_meta((*p))))
-                break;
-            p++;
-        }
-        if (q)
-            sh_err("Unmatched %c.", q);
+        p = lex_word_end(p);
         toks_add(k, T_WORD, st, (size_t)(p - st));
     }
 }
@@ -928,12 +943,10 @@ static void seg_pattern(const char *s, const char *q, size_t n, sbuf_t *pat) {
     }
 }
 
-// パスの途中のフォルダにもワイルドカードを広げる（2026-11-02）。前は最後の部分だけだった。
-// 表示は打ったとおり（S:/...・/...・相対）にし、一覧に出すフォルダは sh_resolve で絶対にする。
-static void glob_expand(const char *s, const char *q, uint32_t n,
-                        words_t *out) {
-    uint32_t start = 0, end = n;
+// 頭の S:/・S:・/ を root に写し、段を読み始める位置を返す
+static uint32_t gx_root(const char *s, uint32_t n, words_t *cur) {
     sbuf_t root = {0};
+    uint32_t start = 0;
     if (((n >= 2) && (s[1] == ':'))) { // S:/... と S:... の両方
         sb_addc((&root), s[0]);
         sb_addc((&root), ':');
@@ -945,78 +958,101 @@ static void glob_expand(const char *s, const char *q, uint32_t n,
         while (((start < n) && (s[start] == '/')))
             start++;
     }
+    words_add(cur, sb_str((&root)), root.n);
+    sb_free((&root)); // 写したので返す（返し忘れていた。監査 M2-8）
+    return start;
+}
+
+// dir と名前をつないで v に足す
+static void gx_add_joined(words_t *v, const char *dir, const char *name,
+                          size_t n) {
+    sbuf_t t = {0};
+    path_join((&t), dir, name, n);
+    words_add(v, sb_str((&t)), t.n);
+    sb_free((&t));
+}
+
+// 見本 pat に当たる名前を、cur の各フォルダの中から next へ。
+// 最後の段でなければフォルダだけ
+static void gx_match_seg(const char *s, const words_t *cur, const char *pat,
+                         bool last, words_t *next) {
+    for (int k = 0; (k < cur->n); (k++)) {
+        char abs[SH_PATH];
+        if ((!sh_resolve((cur->v[k][0] ? cur->v[k] : "."), abs, sizeof abs)))
+            sh_err("%s: bad path", s);
+        gx_t gx = {.pat = pat};
+        sh_list_dir(abs, sh_glob_collect, (&gx));
+        for (int m = 0; (m < gx.names.n); (m++))
+            if ((last || gx.isdir[m]))
+                gx_add_joined(next, cur->v[k], gx.names.v[m],
+                              strlen(gx.names.v[m]));
+        words_free((&gx.names));
+        sh_free(gx.isdir);
+    }
+}
+
+// 段 s[i, i+len) を cur の各パスの後ろへ広げた並びを返す
+static words_t gx_step(const char *s, const char *q, uint32_t i, uint32_t len,
+                       bool last, const words_t *cur) {
+    words_t next = {0};
+    if ((!seg_has_glob((s + i), (q + i), len))) {
+        // ワイルドカードの無い段はそのままつなぐ
+        for (int k = 0; (k < cur->n); (k++))
+            gx_add_joined((&next), cur->v[k], (s + i), len);
+        return next;
+    }
+    sbuf_t pat = {0};
+    seg_pattern((s + i), (q + i), len, (&pat));
+    gx_match_seg(s, cur, sb_str((&pat)), last, (&next));
+    sb_free((&pat));
+    return next;
+}
+
+// 末尾の / を戻す（無いものだけ）
+static void gx_trailing_slash(words_t *cur) {
+    for (int k = 0; (k < cur->n); (k++)) {
+        const size_t L = strlen(cur->v[k]);
+        if (((L) && (cur->v[k][(L - 1u)] == '/')))
+            continue;
+        sbuf_t t = {0};
+        sb_adds((&t), cur->v[k]);
+        sb_addc((&t), '/');
+        sh_free(cur->v[k]);
+        cur->v[k] = sh_strdup(sb_str((&t)));
+        sb_free((&t));
+    }
+}
+
+// パスの途中のフォルダにもワイルドカードを広げる（2026-11-02）。前は最後の部分だけだった。
+// 表示は打ったとおり（S:/...・/...・相対）にし、一覧に出すフォルダは sh_resolve で絶対にする。
+static void glob_expand(const char *s, const char *q, uint32_t n,
+                        words_t *out) {
+    words_t cur = {0};
+    const uint32_t start = gx_root(s, n, (&cur));
+    uint32_t end = n;
     while (((end > start) && (s[(end - 1u)] == '/')))
         end--;
     const bool trailing = ((end < n));
-    words_t cur = {0};
-    words_add((&cur), sb_str((&root)), root.n);
-    sb_free((&root)); // 写したので返す（返し忘れていた。監査 M2-8）
-    for (uint32_t i = start; (i < end);) {
+    for (uint32_t i = start; ((i < end) && (cur.n > 0));) {
         uint32_t j = i;
         while (((j < end) && (s[j] != '/')))
             j++;
-        const uint32_t len = ((j - i));
-        if ((!len)) {
-            i = ((j + 1u));
-            continue;
+        if ((j > i)) {
+            // 末尾が / なら最後の段もフォルダだけ（csh の */。前はファイルにも
+            // 当たり、m.txt/ のように出した）
+            words_t next =
+                gx_step(s, q, i, (j - i), ((j >= end) && (!trailing)), (&cur));
+            words_free((&cur));
+            cur = next;
         }
-        const bool last = ((j >= end));
-        words_t next = {0};
-        if ((!seg_has_glob((s + i), (q + i),
-                           len))) { // ワイルドカードの無い段はそのままつなぐ
-            for (int k = 0; (k < cur.n); (k++)) {
-                sbuf_t t = {0};
-                path_join((&t), cur.v[k], (s + i), len);
-                words_add((&next), sb_str((&t)), t.n);
-                sb_free((&t));
-            }
-        } else {
-            sbuf_t pat = {0};
-            seg_pattern((s + i), (q + i), len, (&pat));
-            for (int k = 0; (k < cur.n); (k++)) {
-                char abs[SH_PATH];
-                if ((!sh_resolve((cur.v[k][0] ? cur.v[k] : "."), abs,
-                                 sizeof abs)))
-                    sh_err("%s: bad path", s);
-                gx_t gx = {.pat = sb_str((&pat))};
-                sh_list_dir(abs, sh_glob_collect, (&gx));
-                for (int m = 0; (m < gx.names.n); (m++)) {
-                    if (((!last) && (!gx.isdir[m])))
-                        continue;
-                    sbuf_t t = {0};
-                    path_join((&t), cur.v[k], gx.names.v[m],
-                              strlen(gx.names.v[m]));
-                    words_add((&next), sb_str((&t)), t.n);
-                    sb_free((&t));
-                }
-                words_free((&gx.names));
-                sh_free(gx.isdir);
-            }
-            sb_free((&pat));
-        }
-        words_free((&cur));
-        cur = next;
-        if ((cur.n == 0))
-            break;
         i = ((j + 1u));
     }
     if ((cur.n == 0)) {
         words_free((&cur));
         sh_err("%s: No match.", s);
     }
-    if (trailing) { // 末尾の / は残す
-        for (int k = 0; (k < cur.n); (k++)) {
-            const size_t L = strlen(cur.v[k]);
-            if (((!L) || (cur.v[k][(L - 1u)] != '/'))) {
-                sbuf_t t = {0};
-                sb_adds((&t), cur.v[k]);
-                sb_addc((&t), '/');
-                sh_free(cur.v[k]);
-                cur.v[k] = sh_strdup(sb_str((&t)));
-                sb_free((&t));
-            }
-        }
-    }
+    if (trailing)
+        gx_trailing_slash((&cur));
     sh_sort(cur.v, (size_t)cur.n, sizeof(char *), str_ci_cmp);
     for (int k = 0; (k < cur.n); (k++))
         words_add(out, cur.v[k], strlen(cur.v[k]));
@@ -1046,57 +1082,116 @@ static bool name_char(char c) {
              (c == '_')));
 }
 
-// $... を読む。p は '$' の次。値の語の並びを v に（引用の中なら 1 つにつなぐのは呼び手）
-static const char *expand_var(const char *p, words_t *v) {
-    char name[64];
-    bool count = false, test = false;
-    if (((*p) == '#')) {
-        count = true;
-        p++;
-    } else if ((((*p) == '?') && (name_char(p[1]) || (p[1] == '{')))) {
-        test = true;
-        p++;
-    }
-    bool brace = false;
-    if (((*p) == '{')) {
-        brace = true;
-        p++;
-    }
+// 名前の本体（1 字の $ ? < と、後ろに名前の字が続かない数字 1 字も）。
+// 長さを返す
+static unsigned var_name_body(const char **pp, char *name, unsigned cap) {
+    const char *p = (*pp);
     unsigned n = 0;
     if ((((((*p) == '$') || ((*p) == '?')) || ((*p) == '<')) ||
          ((((*p) >= '0') && ((*p) <= '9')) && (!name_char(p[1])))))
         name[(n++)] = (*(p++));
     else
-        while ((name_char((*p)) && (n < (sizeof name - 1u))))
+        while ((name_char((*p)) && (n < (cap - 1u))))
             name[(n++)] = (*(p++));
     name[n] = 0;
+    *pp = p;
+    return n;
+}
+
+// $ の後ろの名前を読む（$#name・$?name・${name}・$$ $? $< $0〜$9 も）。
+// 名前の長さを返し、p は名前（と } ）の後ろへ進める
+static unsigned var_name(const char **pp, char *name, unsigned cap, bool *count,
+                         bool *test) {
+    const char *p = (*pp);
+    if (((*p) == '#')) {
+        *count = true;
+        p++;
+    } else if ((((*p) == '?') && (name_char(p[1]) || (p[1] == '{')))) {
+        *test = true;
+        p++;
+    }
+    const bool brace = (((*p) == '{'));
+    if (brace)
+        p++;
+    const unsigned n = var_name_body((&p), name, cap);
     if (brace) {
         if (((*p) != '}'))
             sh_err("Missing }.");
         p++;
     }
-    if ((!n)) {
-        words_add(v, "$", 1);
-        return p;
-    }
-    char t[32];
+    *pp = p;
+    return n;
+}
+
+// 特別な名前（$$・$? と $status（同じ名前の変数が無いとき）・$<）。
+// 受けたら true
+static bool var_special(const char *name, bool count, bool test, words_t *v) {
     if ((!strcmp(name, "$"))) {
         words_add(v, "1", 1);
-        return p;
+        return true;
     }
     if ((((((!strcmp(name, "?")) || (!strcmp(name, "status"))) && (!test)) &&
           (!count)) &&
          (!find_var(name)))) {
+        char t[32];
         snprintf(t, sizeof t, "%d", sh_status);
         words_add(v, t, strlen(t));
-        return p;
+        return true;
     }
     if ((!strcmp(name, "<"))) { // $<: 1 行読む
         char b[1024];
         const int k = edit_line("", b, sizeof b, false);
         words_add(v, b, ((k > 0) ? (size_t)k : 0u));
+        return true;
+    }
+    return false;
+}
+
+// 添え字の数。int に入らない数は int の端に寄せる（以前は (int) で切り捨てて
+// $x[4294967297] が $x[1] になった。2026-12-13）
+static int sub_num(const char *s) {
+    const long long v = strtoll(s, NULL, 10);
+    return (((v > INT_MAX) ? INT_MAX : ((v < INT_MIN) ? INT_MIN : (int)v)));
+}
+
+// $name[n] / [n-m] / [n-] / [-m] / [*]。p は [ の位置。
+// lo・hi に 1 から数えた範囲
+static const char *var_subscript(const char *p, const char *name, int nw,
+                                 int *lo, int *hi) {
+    p++;
+    char idx[32];
+    unsigned k = 0;
+    while ((((*p) && ((*p) != ']')) && (k < (sizeof idx - 1u))))
+        idx[(k++)] = (*(p++));
+    idx[k] = 0;
+    if (((*p) != ']'))
+        sh_err("Missing ].");
+    p++;
+    char *dash = strchr(idx, '-');
+    if (dash) {
+        *dash = 0;
+        *lo = ((idx[0] ? sub_num(idx) : 1));
+        *hi = ((dash[1] ? sub_num((dash + 1)) : nw));
+    } else if ((!strcmp(idx, "*"))) {
+        *lo = 1;
+        *hi = nw;
+    } else
+        *lo = (((*hi) = sub_num(idx)));
+    if ((((*lo) < 1) || ((*hi) > nw)))
+        sh_err("%s: Subscript out of range.", name);
+    return p;
+}
+
+// $... を読む。p は '$' の次。値の語の並びを v に（引用の中なら 1 つにつなぐのは呼び手）
+static const char *expand_var(const char *p, words_t *v) {
+    char name[64];
+    bool count = false, test = false;
+    if ((!var_name((&p), name, sizeof name, (&count), (&test)))) {
+        words_add(v, "$", 1);
         return p;
     }
+    if (var_special(name, count, test, v))
+        return p;
     var_t *x = find_var(name);
     const char *env = ((x ? NULL : sh_getenv(name)));
     if (test) {
@@ -1105,38 +1200,16 @@ static const char *expand_var(const char *p, words_t *v) {
     }
     if (((!x) && (!env)))
         sh_err("%s: Undefined variable.", name);
-    int nw = ((x ? x->n : 1));
+    const int nw = ((x ? x->n : 1));
     if (count) {
+        char t[32];
         snprintf(t, sizeof t, "%d", nw);
         words_add(v, t, strlen(t));
         return p;
     }
     int lo = 1, hi = nw;
-    if (((*p) == '[')) { // $name[n] / [n-m] / [n-] / [-m]
-        p++;
-        char idx[32];
-        unsigned k = 0;
-        while ((((*p) && ((*p) != ']')) && (k < (sizeof idx - 1u))))
-            idx[(k++)] = (*(p++));
-        idx[k] = 0;
-        if (((*p) != ']'))
-            sh_err("Missing ].");
-        p++;
-        char *dash = strchr(idx, '-');
-        if (dash) {
-            *dash = 0;
-            lo = ((idx[0] ? (int)strtol(idx, NULL, 10) : 1));
-            hi = ((dash[1] ? (int)strtol((dash + 1), NULL, 10) : nw));
-        } else if ((!strcmp(idx, "*"))) {
-            lo = 1;
-            hi = nw;
-        } else
-            lo = ((hi = (int)strtol(idx, NULL, 10)));
-        if (((lo < 1) || (hi > nw))) {
-            if ((((lo > nw) || (hi > nw)) || (lo < 1)))
-                sh_err("%s: Subscript out of range.", name);
-        }
-    }
+    if (((*p) == '['))
+        p = var_subscript(p, name, nw, (&lo), (&hi));
     if (x) {
         for (int i = lo; (i <= hi); (i++))
             words_add(v, x->v[(i - 1)], strlen(x->v[(i - 1)]));
@@ -1145,154 +1218,182 @@ static const char *expand_var(const char *p, words_t *v) {
     return p;
 }
 
+// 語を展開している途中の状態
+typedef struct {
+    wbuild_t w;
+    bool any_quote;
+    char q; // いまの引用（0・'\''・'"'）
+    words_t *out;
+} xw_t;
+
+// いまの語を終えて次の語を始める
+static void xw_break(xw_t *x) {
+    finish_word((&x->w), x->out, x->any_quote);
+    memset((&x->w), 0, sizeof x->w);
+    x->any_quote = false;
+}
+
+// \ の後ろの字 n をそのまま取るか（引用の外は何でも、
+// "..." の中は " \ $ ` だけ）
+static bool xw_escaped(char q, char n) {
+    if ((q != '"'))
+        return ((n != 0));
+    return (((((n == '"') || (n == '\\')) || (n == '$')) || (n == '`')));
+}
+
+// 引用と \ の字。受けたら後ろを返し、ほかは NULL
+static const char *xw_quote(xw_t *x, const char *p) {
+    const char c = (*p);
+    if ((x->q == '\'')) {
+        if ((c == '\''))
+            x->q = 0;
+        else
+            wb_addc((&x->w), c, true);
+        return ((p + 1));
+    }
+    if (((c == '\\') && xw_escaped(x->q, p[1]))) {
+        wb_addc((&x->w), p[1], true);
+        return ((p + 2));
+    }
+    if (((c == '\'') && (!x->q))) {
+        x->q = '\'';
+        x->any_quote = true;
+        return ((p + 1));
+    }
+    if ((c == '"')) {
+        x->q = ((x->q ? 0 : '"'));
+        x->any_quote = true;
+        return ((p + 1));
+    }
+    return NULL;
+}
+
+// $...。値の語は引用の中なら空白でつなぎ、外なら別の語に。p は $ の位置
+static const char *xw_var(xw_t *x, const char *p) {
+    words_t v = {0};
+    p = expand_var((p + 1), (&v));
+    for (int i = 0; (i < v.n); (i++)) {
+        if (i) {
+            if (x->q)
+                wb_addc((&x->w), ' ', true);
+            else
+                xw_break(x);
+        }
+        // 変数の値の中のワイルドカードは広げない（csh は広げるが、名前に *
+        // のあるファイルを避ける）
+        wb_adds((&x->w), v.v[i], true);
+    }
+    words_free((&v));
+    return p;
+}
+
+// `cmd` の出力を足す。終わりの改行は落とす。引用の外なら空白・改行で語に分ける
+static void xw_add_output(xw_t *x, const char *s) {
+    if (x->q) {
+        for (; (*s); (s++))
+            wb_addc((&x->w), ((((*s) == '\n') || ((*s) == '\r')) ? ' ' : (*s)),
+                    true);
+        return;
+    }
+    bool in_word = ((x->w.b.n > 0));
+    for (; (*s); (s++)) {
+        if ((((((*s) == ' ') || ((*s) == '\t')) || ((*s) == '\n')) ||
+             ((*s) == '\r'))) {
+            if (in_word) {
+                xw_break(x);
+                in_word = false;
+            }
+        } else {
+            wb_addc((&x->w), (*s), true);
+            in_word = true;
+        }
+    }
+}
+
+// `cmd`。p は ` の位置、返すのは閉じの ` の後ろ
+static const char *xw_backquote(xw_t *x, const char *p) {
+    const char *e = strchr((p + 1), '`');
+    if ((!e))
+        sh_err("Unmatched `.");
+    char *cmd = sh_strndup((p + 1), (size_t)((e - p) - 1));
+    sbuf_t o = {0};
+    run_capture(cmd, (&o));
+    sh_free(cmd);
+    while ((o.n && ((o.p[(o.n - 1u)] == '\n') || (o.p[(o.n - 1u)] == '\r'))))
+        o.p[(--o.n)] = 0;
+    xw_add_output(x, sb_str((&o)));
+    sb_free((&o));
+    return ((e + 1));
+}
+
 static void expand_word(const char *raw, words_t *out) {
-    wbuild_t w = {0};
-    bool any_quote = false;
+    xw_t x = {0};
+    x.out = out;
     const char *p = raw;
-    char q = 0;
     if (((p[0] == '~') && ((p[1] == 0) || (p[1] == '/')))) {
         const char *h = sh_getvar("home");
-        wb_adds((&w), (h ? h : "S:/"), true);
-        if ((((p[1] == '/') && w.b.n) && (w.b.p[(w.b.n - 1u)] == '/')))
+        wb_adds((&x.w), (h ? h : "S:/"), true);
+        if ((((p[1] == '/') && x.w.b.n) && (x.w.b.p[(x.w.b.n - 1u)] == '/')))
             p++;
         p++;
     }
     while ((*p)) {
-        const char c = (*p);
-        if ((q == '\'')) {
-            if ((c == '\''))
-                q = 0;
-            else
-                wb_addc((&w), c, true);
+        const char *n = xw_quote((&x), p);
+        if (n)
+            p = n;
+        else if (((((*p) == '$') && p[1]) && (p[1] != ' ')))
+            p = xw_var((&x), p);
+        else if (((*p) == '`'))
+            p = xw_backquote((&x), p);
+        else {
+            wb_addc((&x.w), (*p), (x.q != 0));
             p++;
-            continue;
         }
-        if ((((c == '\\') && (q != '"')) && p[1])) {
-            wb_addc((&w), p[1], true);
-            p += 2;
-            continue;
-        }
-        if ((((c == '\\') && (q == '"')) &&
-             ((((p[1] == '"') || (p[1] == '\\')) || (p[1] == '$')) ||
-              (p[1] == '`')))) {
-            wb_addc((&w), p[1], true);
-            p += 2;
-            continue;
-        }
-        if (((c == '\'') && (!q))) {
-            q = '\'';
-            any_quote = true;
-            p++;
-            continue;
-        }
-        if ((c == '"')) {
-            q = ((q ? 0 : '"'));
-            any_quote = true;
-            p++;
-            continue;
-        }
-        if ((((c == '$') && p[1]) && (p[1] != ' '))) {
-            words_t v = {0};
-            p = expand_var((p + 1), (&v));
-            for (int i = 0; (i < v.n); (i++)) {
-                if (i) {
-                    if (q)
-                        wb_addc((&w), ' ', true);
-                    else {
-                        finish_word((&w), out, any_quote);
-                        memset((&w), 0, sizeof w);
-                        any_quote = false;
-                    }
-                }
-                wb_adds(
-                    (&w), v.v[i],
-                    true); // 変数の値の中のワイルドカードは広げない（csh は広げるが、名前に * のあるファイルを避ける）
-            }
-            words_free((&v));
-            continue;
-        }
-        if ((c == '`')) {
-            const char *e = strchr((p + 1), '`');
-            if ((!e))
-                sh_err("Unmatched `.");
-            char *cmd = sh_strndup((p + 1), (size_t)((e - p) - 1));
-            sbuf_t o = {0};
-            run_capture(cmd, (&o));
-            sh_free(cmd);
-            // 終わりの改行は落とす。引用の外なら空白・改行で語に分ける
-            while ((o.n &&
-                    ((o.p[(o.n - 1u)] == '\n') || (o.p[(o.n - 1u)] == '\r'))))
-                o.p[(--o.n)] = 0;
-            const char *s = sb_str((&o));
-            if (q) {
-                for (; (*s); (s++))
-                    wb_addc((&w),
-                            ((((*s) == '\n') || ((*s) == '\r')) ? ' ' : (*s)),
-                            true);
-            } else {
-                bool in_word = ((w.b.n > 0));
-                for (; (*s); (s++)) {
-                    if ((((((*s) == ' ') || ((*s) == '\t')) ||
-                          ((*s) == '\n')) ||
-                         ((*s) == '\r'))) {
-                        if (in_word) {
-                            finish_word((&w), out, any_quote);
-                            memset((&w), 0, sizeof w);
-                            any_quote = false;
-                            in_word = false;
-                        }
-                    } else {
-                        wb_addc((&w), (*s), true);
-                        in_word = true;
-                    }
-                }
-            }
-            sb_free((&o));
-            p = ((e + 1));
-            continue;
-        }
-        wb_addc((&w), c, (q != 0));
-        p++;
     }
-    finish_word((&w), out, any_quote);
+    finish_word((&x.w), out, x.any_quote);
 }
 
 // switch の値と case の見本用: 引用符を外し、$var を広げる。ファイル名のワイルドカードは広げない
 // （case の * は見本のまま残す）。2026-11-02。
+// 引用と \ の字を b へ。受けたら後ろを返し、ほかは NULL
+static const char *nq_quote(const char *p, char *q, sbuf_t *b) {
+    const char c = (*p);
+    if (((*q) == '\'')) {
+        if ((c == '\''))
+            *q = 0;
+        else
+            sb_addc(b, c);
+        return ((p + 1));
+    }
+    if ((((c == '\\') && ((*q) != '"')) && p[1])) {
+        sb_addc(b, p[1]);
+        return ((p + 2));
+    }
+    if (((((c == '\\') && ((*q) == '"')) && p[1]) && strchr("\"\\$`", p[1]))) {
+        sb_addc(b, p[1]);
+        return ((p + 2));
+    }
+    if (((c == '\'') && (!(*q)))) {
+        *q = '\'';
+        return ((p + 1));
+    }
+    if ((c == '"')) {
+        *q = (((*q) ? 0 : '"'));
+        return ((p + 1));
+    }
+    return NULL;
+}
+
 static char *expand_word_noglob(const char *raw) {
     sbuf_t b = {0};
     char q = 0;
     for (const char *p = raw; (*p);) {
-        const char c = (*p);
-        if ((q == '\'')) {
-            if ((c == '\''))
-                q = 0;
-            else
-                sb_addc((&b), c);
-            p++;
+        const char *n = nq_quote(p, (&q), (&b));
+        if (n) {
+            p = n;
             continue;
         }
-        if ((((c == '\\') && (q != '"')) && p[1])) {
-            sb_addc((&b), p[1]);
-            p += 2;
-            continue;
-        }
-        if (((((c == '\\') && (q == '"')) && p[1]) && strchr("\"\\$`", p[1]))) {
-            sb_addc((&b), p[1]);
-            p += 2;
-            continue;
-        }
-        if (((c == '\'') && (!q))) {
-            q = '\'';
-            p++;
-            continue;
-        }
-        if ((c == '"')) {
-            q = ((q ? 0 : '"'));
-            p++;
-            continue;
-        }
-        if ((((c == '$') && p[1]) && (p[1] != ' '))) {
+        if (((((*p) == '$') && p[1]) && (p[1] != ' '))) {
             words_t v = {0};
             p = expand_var((p + 1), (&v));
             for (int i = 0; (i < v.n); (i++)) {
@@ -1303,7 +1404,7 @@ static char *expand_word_noglob(const char *raw) {
             words_free((&v));
             continue;
         }
-        sb_addc((&b), c);
+        sb_addc((&b), (*p));
         p++;
     }
     char *r = sh_strdup(sb_str((&b)));
@@ -1437,6 +1538,18 @@ bool sh_find_path(const char *name, char *abs, unsigned max) {
              find_in_dir("S:/sbin", name, abs, max)));
 }
 
+// パスで書いた名前か（/ か \ を含む・X: で始まる）
+static bool is_path_name(const char *n) {
+    return (((strchr(n, '/') || strchr(n, '\\')) || (n[0] && (n[1] == ':'))));
+}
+
+// 名前がフォルダでないファイルなら、絶対のパスを abs に
+static bool resolve_file(const char *n, char *abs) {
+    sgx_stat_t st;
+    return (((sh_resolve(n, abs, SH_PATH) && sh_stat(abs, (&st))) &&
+             (!st.is_dir)));
+}
+
 static int run_argv(int argc, char **argv, io_t *io) {
     if ((argc == 0))
         return 0;
@@ -1444,35 +1557,20 @@ static int run_argv(int argc, char **argv, io_t *io) {
     if (c)
         return c->fn(argc, argv, io);
     char abs[SH_PATH];
-    bool found = false;
-    if (((strchr(argv[0], '/') || strchr(argv[0], '\\')) ||
-         (argv[0][0] && (argv[0][1] == ':')))) {
-        sgx_stat_t st;
-        found =
-            (((sh_resolve(argv[0], abs, sizeof abs) && sh_stat(abs, (&st))) &&
-              (!st.is_dir)));
-    } else
-        found = sh_find_path(argv[0], abs, sizeof abs);
+    bool sgx = false;
+    const bool found = ((is_path_name(argv[0]) ? resolve_file(argv[0], abs)
+                                               : sh_find_path(argv[0], abs,
+                                                              sizeof abs)));
     if (found) {
         if (shell_script_name(abs))
             return sh_source(abs, io);
-        bool sgx = false;
-        if (lang_file_name(abs, (&sgx))) {
-            (void)sgx;
+        if (lang_file_name(abs, (&sgx)))
             return sh_child_run(abs, argc, argv, io);
-        }
         io_eprintf(io, "%s: cannot execute\n", argv[0]);
         return 1;
     }
-    bool sgx = false;
-    if (lang_file_name(argv[0], (&sgx))) {
-        sgx_stat_t st;
-        if (((sh_resolve(argv[0], abs, sizeof abs) && sh_stat(abs, (&st))) &&
-             (!st.is_dir))) {
-            (void)sgx;
-            return sh_child_run(abs, argc, argv, io);
-        }
-    }
+    if ((lang_file_name(argv[0], (&sgx)) && resolve_file(argv[0], abs)))
+        return sh_child_run(abs, argc, argv, io);
     io_eprintf(io, "%s: Command not found.\n", argv[0]);
     return 1;
 }
@@ -1517,7 +1615,45 @@ static void write_redirect(const char *abs, sbuf_t *b, bool append, io_t *io) {
 static int depth;
 static int run_tokens(toks_t *k, int a, int b, io_t *io);
 
-// 別名: コマンドの頭の語が別名なら、その語の並びを別名の字句に置き換えた行を作り直して走らせる
+// 別名の中の !* !^ !$ !:N を引数に置き換える。p は ! の位置、
+// 返すのは読んだ最後の字の位置
+static const char *alias_ref(const char *p, const cmd_t *c, sbuf_t *t) {
+    if ((p[1] == '*')) {
+        for (int i = 1; (i < c->raw.n); (i++)) {
+            if ((i > 1))
+                sb_addc(t, ' ');
+            sb_adds(t, c->raw.v[i]);
+        }
+        return ((p + 1));
+    }
+    if ((p[1] == '^')) {
+        if ((c->raw.n > 1))
+            sb_adds(t, c->raw.v[1]);
+        return ((p + 1));
+    }
+    if ((p[1] == '$')) {
+        if ((c->raw.n > 1))
+            sb_adds(t, c->raw.v[(c->raw.n - 1)]);
+        return ((p + 1));
+    }
+    // 【2026-12-05、監査 M2-2】!:N の N は 0 以上で数字があるときだけ
+    // （負の数で前を読み、末尾の「!:」で終わりの 0 を飛び越えていた）
+    if (((p[2] < '0') || (p[2] > '9'))) {
+        sb_addc(t, '!');
+        sb_addc(t, ':');
+        return ((p + 1));
+    }
+    const long n = strtol((p + 2), NULL, 10);
+    if (((n >= 0) && (n < (long)c->raw.n)))
+        sb_adds(t, c->raw.v[n]);
+    p += 2;
+    while (((p[1] >= '0') && (p[1] <= '9')))
+        p++;
+    return p;
+}
+
+// 別名: コマンドの頭の語が別名なら、その語の並びを別名の字句に置き換えた
+// 行を作り直して走らせる
 static bool alias_expand(cmd_t *c, char **out_text) {
     if ((c->raw.n == 0))
         return false;
@@ -1532,41 +1668,9 @@ static bool alias_expand(cmd_t *c, char **out_text) {
     for (const char *p = a; (*p); (p++)) {
         if (((p[0] == '\\') && (p[1] == '!')))
             p++;
-        if (((p[0] == '!') &&
-             ((((p[1] == '*') || (p[1] == '^')) || (p[1] == '$')) ||
-              (p[1] == ':')))) {
+        if (((p[0] == '!') && (p[1] && strchr("*^$:", p[1])))) {
             used = true;
-            if ((p[1] == '*')) {
-                for (int i = 1; (i < c->raw.n); (i++)) {
-                    if ((i > 1))
-                        sb_addc((&t), ' ');
-                    sb_adds((&t), c->raw.v[i]);
-                }
-                p++;
-            } else if ((p[1] == '^')) {
-                if ((c->raw.n > 1))
-                    sb_adds((&t), c->raw.v[1]);
-                p++;
-            } else if ((p[1] == '$')) {
-                if ((c->raw.n > 1))
-                    sb_adds((&t), c->raw.v[(c->raw.n - 1)]);
-                p++;
-            } else {
-                // 【2026-12-05、監査 M2-2】!:N の N は 0 以上で数字があるときだけ（負の数で前を読み、
-                // 末尾の「!:」で終わりの 0 を飛び越えていた）
-                if (((p[2] >= '0') && (p[2] <= '9'))) {
-                    const long n = strtol((p + 2), NULL, 10);
-                    if (((n >= 0) && (n < (long)c->raw.n)))
-                        sb_adds((&t), c->raw.v[n]);
-                    p += 2;
-                    while (((p[1] >= '0') && (p[1] <= '9')))
-                        p++;
-                } else {
-                    sb_addc((&t), '!');
-                    sb_addc((&t), ':');
-                    p++;
-                }
-            }
+            p = alias_ref(p, c, (&t));
             continue;
         }
         sb_addc((&t), (*p));
@@ -1581,6 +1685,36 @@ static bool alias_expand(cmd_t *c, char **out_text) {
     return true;
 }
 
+static bool tok_is_redirect(int ty) {
+    return ((((((((ty == T_GT) || (ty == T_GTGT)) || (ty == T_GTERR)) ||
+                (ty == T_GTGTERR)) ||
+               (ty == T_LT)) ||
+              (ty == T_ERR_GT)) ||
+             (ty == T_ERR_GTGT)));
+}
+
+// リダイレクト 1 つ（記号 ty と後ろの語 w）を c に入れる
+static void cmd_redirect(cmd_t *c, int ty, const char *w) {
+    switch (ty) {
+    case T_LT:
+        sh_free(c->in_file);
+        expand_redirect(w, (&c->in_file));
+        break;
+    case T_ERR_GT:
+    case T_ERR_GTGT:
+        sh_free(c->err_file);
+        expand_redirect(w, (&c->err_file));
+        c->err_append = ((ty == T_ERR_GTGT));
+        break;
+    default:
+        sh_free(c->out_file);
+        expand_redirect(w, (&c->out_file));
+        c->out_append = (((ty == T_GTGT) || (ty == T_GTGTERR)));
+        c->out_err = (((ty == T_GTERR) || (ty == T_GTGTERR)));
+        break;
+    }
+}
+
 static void parse_cmd(toks_t *k, int *i, int b, cmd_t *c) {
     while (((*i) < b)) {
         const tok_t *t = (&k->t[(*i)]);
@@ -1589,38 +1723,12 @@ static void parse_cmd(toks_t *k, int *i, int b, cmd_t *c) {
             (*i)++;
             continue;
         }
-        if ((((((((t->type == T_GT) || (t->type == T_GTGT)) ||
-                 (t->type == T_GTERR)) ||
-                (t->type == T_GTGTERR)) ||
-               (t->type == T_LT)) ||
-              (t->type == T_ERR_GT)) ||
-             (t->type == T_ERR_GTGT))) {
-            if (((((*i) + 1) >= b) || (k->t[((*i) + 1)].type != T_WORD)))
-                sh_err("Missing name for redirect.");
-            const char *w = k->t[((*i) + 1)].s;
-            switch (t->type) {
-            case T_LT:
-                sh_free(c->in_file);
-                expand_redirect(w, (&c->in_file));
-                break;
-            case T_ERR_GT:
-            case T_ERR_GTGT:
-                sh_free(c->err_file);
-                expand_redirect(w, (&c->err_file));
-                c->err_append = ((t->type == T_ERR_GTGT));
-                break;
-            default:
-                sh_free(c->out_file);
-                expand_redirect(w, (&c->out_file));
-                c->out_append =
-                    (((t->type == T_GTGT) || (t->type == T_GTGTERR)));
-                c->out_err = (((t->type == T_GTERR) || (t->type == T_GTGTERR)));
-                break;
-            }
-            *i += 2;
-            continue;
-        }
-        break;
+        if ((!tok_is_redirect(t->type)))
+            break;
+        if (((((*i) + 1) >= b) || (k->t[((*i) + 1)].type != T_WORD)))
+            sh_err("Missing name for redirect.");
+        cmd_redirect(c, t->type, k->t[((*i) + 1)].s);
+        *i += 2;
     }
 }
 
@@ -1666,6 +1774,77 @@ static bool ext_is_ci(const char *path, const char *ext) {
     return true;
 }
 
+// 流す道で走らせてよい言語のファイルか（mruby の .rb・.mrb 以外、Python）。
+// 絶対のパスを abs に
+static bool sp_streamable(const char *name, char *abs) {
+    sgx_stat_t st;
+    if (((((!sh_resolve(name, abs, SH_PATH)) || (!sh_stat(abs, (&st)))) ||
+          st.is_dir) ||
+         (st.size > (1024u * 1024u))))
+        return false;
+    const unsigned bit = stream_lang_bit(abs);
+    // BASIC / SGX / .mrb は溜める道へ（大文字の .MRB も。監査・低）
+    return (((bit == 1u) || ((bit == 2u) && (!ext_is_ci(abs, ".mrb")))));
+}
+
+// 引数の語の頭（run なら次）を言語のファイルとして読めるなら、その位置
+static int sp_start(const words_t *w) {
+    if ((w->n < 1))
+        return -1;
+    int start = 0;
+    if ((!strcmp(w->v[0], "run")))
+        start = 1;
+    else {
+        bool sgx;
+        if ((!lang_file_name(w->v[0], (&sgx))))
+            return -1;
+    }
+    return (((w->n <= start) ? -1 : start));
+}
+
+// 1 段を流す道の形にする。だめなら false（keep に渡したものは呼び手が返す）
+static bool sp_stage(const cmd_t *cm, sh_pipe_cmd_t *pc, words_t *keep) {
+    if ((((cm->in_file || cm->out_file) || cm->err_file) || cm->pipe_err))
+        return false;
+    if ((cm->raw.n && sh_alias_get(cm->raw.v[0])))
+        return false;
+    words_t w = {0};
+    for (int j = 0; (j < cm->raw.n); (j++))
+        expand_word(cm->raw.v[j], (&w));
+    const int start = sp_start((&w));
+    char abs[SH_PATH];
+    // ソースは段を始める前に読む。段を同時に走らせると S: の読み出しが
+    // 重なるため（2026-11-03）
+    char *txt = NULL;
+    uint32_t tlen = 0;
+    if ((((start < 0) || (!sp_streamable(w.v[start], abs))) ||
+         sh_read_file(abs, (&txt), (&tlen)))) {
+        words_free((&w));
+        return false;
+    }
+    *keep = w;
+    pc->path = sh_strdup(abs);
+    pc->argc = ((w.n - start));
+    pc->argv = (&keep->v[start]); // w の並びはヒープ（keep に写した）
+    pc->text = txt;
+    pc->text_len = tlen;
+    if ((!pc->path)) { // 二重解放を避ける
+        sh_free(txt);
+        pc->text = NULL;
+        return false;
+    }
+    return true;
+}
+
+// 段の 0..n-1 に取ったものを返す
+static void sp_free(sh_pipe_cmd_t *pc, words_t *keep, int n) {
+    for (int i = 0; (i < n); (i++)) {
+        sh_free((char *)pc[i].path);
+        sh_free((char *)pc[i].text);
+        words_free((&keep[i]));
+    }
+}
+
 static bool stream_pipeline(cmd_t *cmds, int nc, io_t *io, int *status) {
     if (((nc < 2) || (nc > 5)))
         return false;
@@ -1673,100 +1852,26 @@ static bool stream_pipeline(cmd_t *cmds, int nc, io_t *io, int *status) {
     words_t keep[5];
     memset(pc, 0, sizeof pc);
     memset(keep, 0, sizeof keep);
-    int n = 0;
-    for (; (n < nc); (n++)) {
-        const cmd_t *cm = (&cmds[n]);
-        if ((((cm->in_file || cm->out_file) || cm->err_file) || cm->pipe_err))
-            goto no;
-        if ((cm->raw.n && sh_alias_get(cm->raw.v[0])))
-            goto no;
-        words_t w = {0};
-        for (int j = 0; (j < cm->raw.n); (j++))
-            expand_word(cm->raw.v[j], (&w));
-        if ((w.n < 1)) {
-            words_free((&w));
-            goto no;
+    for (int n = 0; (n < nc); (n++)) {
+        if ((!sp_stage((&cmds[n]), (&pc[n]), (&keep[n])))) {
+            sp_free(pc, keep, (n + 1));
+            return false;
         }
-        int start = 0;
-        if ((!strcmp(w.v[0], "run")))
-            start = 1;
-        else {
-            bool sgx;
-            if ((!lang_file_name(w.v[0], (&sgx)))) {
-                words_free((&w));
-                goto no;
-            }
-        }
-        if ((w.n <= start)) {
-            words_free((&w));
-            goto no;
-        }
-        char abs[SH_PATH];
-        sgx_stat_t st;
-        if (((((!sh_resolve(w.v[start], abs, sizeof abs)) ||
-               (!sh_stat(abs, (&st)))) ||
-              st.is_dir) ||
-             (st.size > (1024u * 1024u)))) {
-            words_free((&w));
-            goto no;
-        }
-        const unsigned bit = stream_lang_bit(abs);
-        if ((!bit)) {
-            words_free((&w));
-            goto no;
-        }
-        // ソースは段を始める前に読む。段を同時に走らせると S: の読み出しが重なるため（2026-11-03）
-        char *txt = NULL;
-        uint32_t tlen = 0;
-        const bool preload =
-            (((bit == 1u) ||
-              ((bit == 2u) && (!ext_is_ci(abs, ".mrb"))))); // 大文字の .MRB も（監査・低）
-        if ((!preload)) {
-            words_free((&w));
-            goto no;
-        } // BASIC / SGX / .mrb は溜める道へ
-        if (sh_read_file(abs, (&txt), (&tlen))) {
-            words_free((&w));
-            goto no;
-        }
-        keep[n] = w;
-        pc[n].path = sh_strdup(abs);
-        pc[n].argc = ((w.n - start));
-        pc[n].argv = (&w.v[start]);
-        pc[n].text = txt;
-        pc[n].text_len = tlen;
-        if ((!pc[n].path)) {
-            sh_free(txt);
-            pc[n].text = NULL;
-            goto no;
-        } // 二重解放を避ける
     }
     bool finished = false;
     *status = sh_child_pipeline_run(pc, nc, io, (&finished));
-    // 段が残っている（時間切れ）ときは、その段がまだ読んでいるソース・引数を解放しない。
-    // シェルの PSRAM の塊は、シェルが終わるときにファームがまとめて返す。
-    if (finished) {
-        for (int i = 0; (i < nc); (i++)) {
-            sh_free((char *)pc[i].path);
-            sh_free((char *)pc[i].text);
-            words_free((&keep[i]));
-        }
-    }
+    // 段が残っている（時間切れ）ときは、その段がまだ読んでいるソース・引数を
+    // 解放しない。シェルの PSRAM の塊は、シェルが終わるときにファームが
+    // まとめて返す。
+    if (finished)
+        sp_free(pc, keep, nc);
     return true;
-no:
-    for (int i = 0; ((i <= n) && (i < nc)); (i++)) {
-        sh_free((char *)pc[i].path);
-        sh_free((char *)pc[i].text);
-        words_free((&keep[i]));
-    }
-    return false;
 }
 
-static int run_pipeline(toks_t *k, int a, int b, io_t *io) {
-    cmd_t cmds[16];
+// トークンの a..b を | / |& で区切ってコマンドの並びに。数を返す
+static int pl_parse(toks_t *k, int a, int b, cmd_t *cmds) {
     int nc = 0;
     int i = a;
-    memset(cmds, 0, sizeof cmds);
     while ((i < b)) {
         if ((nc == 16))
             sh_err("Too many commands in a pipeline.");
@@ -1783,130 +1888,165 @@ static int run_pipeline(toks_t *k, int a, int b, io_t *io) {
         if ((i < b))
             sh_err("Syntax error.");
     }
-    // 別名（1 つだけのコマンドなら行ごと作り直す）
-    if (((nc == 1) && (depth < 16))) {
-        char *text = NULL;
-        if (alias_expand((&cmds[0]), (&text))) {
-            if (((cmds[0].in_file || cmds[0].out_file) ||
-                 cmds[0].err_file)) { // 置き換えた行にリダイレクトを戻す
-                sbuf_t t = {0};
-                sb_adds((&t), text);
-                if (cmds[0].in_file) {
-                    sb_adds((&t), " < '");
-                    sb_adds((&t), cmds[0].in_file);
-                    sb_adds((&t), "'");
-                }
-                if (cmds[0].out_file) {
-                    sb_adds((&t), (cmds[0].out_append ? " >>" : " >"));
-                    if (cmds[0].out_err)
-                        sb_adds((&t), "&");
-                    sb_adds((&t), " '");
-                    sb_adds((&t), cmds[0].out_file);
-                    sb_adds((&t), "'");
-                }
-                if (cmds[0].err_file) {
-                    sb_adds((&t), (cmds[0].err_append ? " 2>> '" : " 2> '"));
-                    sb_adds((&t), cmds[0].err_file);
-                    sb_adds((&t), "'");
-                }
-                sh_free(text);
-                text = sh_strdup(sb_str((&t)));
-                sb_free((&t));
-            }
-            cmd_free((&cmds[0]));
-            depth++;
-            const int r = sh_run_text(text, io);
-            depth--;
-            sh_free(text);
-            return r;
-        }
+    return nc;
+}
+
+// 別名で置き換えた行にリダイレクトを戻す。text は返して新しい行を返す
+static char *pl_with_redirects(const cmd_t *cm, char *text) {
+    if ((((!cm->in_file) && (!cm->out_file)) && (!cm->err_file)))
+        return text;
+    sbuf_t t = {0};
+    sb_adds((&t), text);
+    if (cm->in_file) {
+        sb_adds((&t), " < '");
+        sb_adds((&t), cm->in_file);
+        sb_adds((&t), "'");
     }
-    int streamed = 0;
-    if (stream_pipeline(cmds, nc, io, (&streamed))) {
-        for (int c = 0; (c < nc); (c++))
-            cmd_free((&cmds[c]));
-        return streamed;
+    if (cm->out_file) {
+        sb_adds((&t), (cm->out_append ? " >>" : " >"));
+        if (cm->out_err)
+            sb_adds((&t), "&");
+        sb_adds((&t), " '");
+        sb_adds((&t), cm->out_file);
+        sb_adds((&t), "'");
     }
-    sbuf_t pipebuf = {0};
-    bool have_pipe = false;
-    int st = 0;
-    for (int c = 0; (c < nc); (c++)) {
-        cmd_t *cm = (&cmds[c]);
-        if ((((c > 0) && cm->raw.n) &&
-             sh_alias_get(
-                 cm->raw.v
-                     [0]))) { // パイプの中の別名: 語を置き換える（; や | を含む別名は使えない）
-            char *text = NULL;
-            if (alias_expand(cm, (&text))) {
-                toks_t kk = {0};
-                lex(text, (&kk));
-                words_free((&cm->raw));
-                for (int j = 0; (j < kk.n); (j++))
-                    if (kk.t[j].s)
-                        words_add((&cm->raw), kk.t[j].s, strlen(kk.t[j].s));
-                toks_free((&kk));
-                sh_free(text);
-            }
+    if (cm->err_file) {
+        sb_adds((&t), (cm->err_append ? " 2>> '" : " 2> '"));
+        sb_adds((&t), cm->err_file);
+        sb_adds((&t), "'");
+    }
+    sh_free(text);
+    char *r = sh_strdup(sb_str((&t)));
+    sb_free((&t));
+    return r;
+}
+
+// 1 つだけのコマンドの別名は行ごと作り直して走らせる。走らせたら true
+static bool pl_alias_line(cmd_t *cm, io_t *io, int *st) {
+    char *text = NULL;
+    if (((depth >= 16) || (!alias_expand(cm, (&text)))))
+        return false;
+    text = pl_with_redirects(cm, text);
+    cmd_free(cm);
+    depth++;
+    *st = sh_run_text(text, io);
+    depth--;
+    sh_free(text);
+    return true;
+}
+
+// パイプの中の別名: 語を置き換える（; や | を含む別名は使えない）
+static void pl_alias_words(cmd_t *cm) {
+    char *text = NULL;
+    if (((!cm->raw.n) || (!sh_alias_get(cm->raw.v[0]))))
+        return;
+    if ((!alias_expand(cm, (&text))))
+        return;
+    toks_t kk = {0};
+    lex(text, (&kk));
+    words_free((&cm->raw));
+    for (int j = 0; (j < kk.n); (j++))
+        if (kk.t[j].s)
+            words_add((&cm->raw), kk.t[j].s, strlen(kk.t[j].s));
+    toks_free((&kk));
+    sh_free(text);
+}
+
+// コマンドの入力を選ぶ（< のファイル・前の段の出力・呼び手の入力）。
+// ファイルが読めなければ知らせて false。読んだ中身は *data（呼び手が返す）
+static bool pl_input(const cmd_t *cm, io_t *io, sbuf_t *pipebuf,
+                     bool have_pipe, io_t *sub, char **data) {
+    if (cm->in_file) {
+        uint32_t L;
+        const int e = sh_read_file(cm->in_file, data, (&L));
+        if (e) {
+            io_eprintf(io, "%s: %s.\n", cm->in_file, sh_strerror(e));
+            return false;
         }
-        words_t argv = {0};
-        for (int j = 0; (j < cm->raw.n); (j++))
-            expand_word(cm->raw.v[j], (&argv));
-        // 入力
-        io_t sub = {0};
-        sub.out_cb = io->out_cb;
-        sub.out_user = io->out_user;
-        char *infile_data = NULL;
-        if (cm->in_file) {
-            uint32_t L;
-            const int e = sh_read_file(cm->in_file, (&infile_data), (&L));
-            if (e) {
-                io_eprintf(io, "%s: %s.\n", cm->in_file, sh_strerror(e));
-                words_free((&argv));
-                st = 1;
-                break;
-            }
-            sub.in = infile_data;
-            sub.in_n = L;
-        } else if (have_pipe) {
-            sub.in = sb_str((&pipebuf));
-            sub.in_n = pipebuf.n;
-        } else {
-            sub.in = ((io->in ? (io->in + io->in_pos) : NULL));
-            sub.in_n = ((io->in ? (io->in_n - io->in_pos) : 0));
+        sub->in = (*data);
+        sub->in_n = L;
+    } else if (have_pipe) {
+        sub->in = sb_str(pipebuf);
+        sub->in_n = pipebuf->n;
+    } else {
+        sub->in = ((io->in ? (io->in + io->in_pos) : NULL));
+        sub->in_n = ((io->in ? (io->in_n - io->in_pos) : 0));
+    }
+    return true;
+}
+
+// コマンドの出力をファイルへ書き、パイプの次の段へ渡す
+static void pl_output(const cmd_t *cm, sbuf_t *outb, sbuf_t *errb,
+                      bool to_pipe, sbuf_t *pipebuf, bool *have_pipe,
+                      io_t *io) {
+    if (cm->err_file) {
+        write_redirect(cm->err_file, errb, cm->err_append, io);
+        sb_free(errb);
+    }
+    if (cm->out_file) {
+        write_redirect(cm->out_file, outb, cm->out_append, io);
+        sb_free(outb);
+        if (to_pipe) {
+            sb_free(pipebuf);
+            *have_pipe = true;
         }
-        // 出力
-        sbuf_t outb = {0}, errb = {0};
-        const bool last = ((c == (nc - 1)));
-        const bool to_pipe = (!last);
-        sub.out = (((to_pipe || cm->out_file) ? (&outb) : io->out));
-        sub.err = ((cm->err_file ? (&errb)
-                                 : (((to_pipe && cm->pipe_err) ||
-                                     (cm->out_file && cm->out_err))
-                                        ? (&outb)
-                                        : io->err)));
-        st = run_argv(argv.n, argv.v, (&sub));
+    } else if (to_pipe) {
+        sb_free(pipebuf);
+        *pipebuf = (*outb);
+        *have_pipe = true;
+    }
+}
+
+// パイプの 1 段を走らせる。< のファイルが読めなければ *stop を立てて 1
+static int pl_run_one(cmd_t *cm, bool to_pipe, io_t *io, sbuf_t *pipebuf,
+                      bool *have_pipe, bool *stop) {
+    words_t argv = {0};
+    for (int j = 0; (j < cm->raw.n); (j++))
+        expand_word(cm->raw.v[j], (&argv));
+    io_t sub = {0};
+    sub.out_cb = io->out_cb;
+    sub.out_user = io->out_user;
+    char *infile_data = NULL;
+    if ((!pl_input(cm, io, pipebuf, (*have_pipe), (&sub), (&infile_data)))) {
         words_free((&argv));
-        sh_free(infile_data);
-        if (cm->err_file) {
-            write_redirect(cm->err_file, (&errb), cm->err_append, io);
-            sb_free((&errb));
-        }
-        if (cm->out_file) {
-            write_redirect(cm->out_file, (&outb), cm->out_append, io);
-            sb_free((&outb));
-            if (to_pipe) {
-                sb_free((&pipebuf));
-                have_pipe = true;
-            }
-        } else if (to_pipe) {
-            sb_free((&pipebuf));
-            pipebuf = outb;
-            have_pipe = true;
-        }
-        if ((intr_flag || exit_req))
-            break;
+        *stop = true;
+        return 1;
     }
-    sb_free((&pipebuf));
+    sbuf_t outb = {0}, errb = {0};
+    sub.out = (((to_pipe || cm->out_file) ? (&outb) : io->out));
+    sub.err = ((cm->err_file ? (&errb)
+                             : (((to_pipe && cm->pipe_err) ||
+                                 (cm->out_file && cm->out_err))
+                                    ? (&outb)
+                                    : io->err)));
+    const int st = run_argv(argv.n, argv.v, (&sub));
+    words_free((&argv));
+    sh_free(infile_data);
+    pl_output(cm, (&outb), (&errb), to_pipe, pipebuf, have_pipe, io);
+    return st;
+}
+
+static int run_pipeline(toks_t *k, int a, int b, io_t *io) {
+    cmd_t cmds[16];
+    memset(cmds, 0, sizeof cmds);
+    const int nc = pl_parse(k, a, b, cmds);
+    int st = 0;
+    if (((nc == 1) && pl_alias_line((&cmds[0]), io, (&st))))
+        return st;
+    if ((!stream_pipeline(cmds, nc, io, (&st)))) {
+        st = 0;
+        sbuf_t pipebuf = {0};
+        bool have_pipe = false, stop = false;
+        for (int c = 0; (c < nc); (c++)) {
+            if ((c > 0))
+                pl_alias_words((&cmds[c]));
+            st = pl_run_one((&cmds[c]), (c != (nc - 1)), io, (&pipebuf),
+                            (&have_pipe), (&stop));
+            if (((stop || intr_flag) || exit_req))
+                break;
+        }
+        sb_free((&pipebuf));
+    }
     for (int c = 0; (c < nc); (c++))
         cmd_free((&cmds[c]));
     return st;
@@ -1985,73 +2125,91 @@ static int launch_argv_body(sh_launch_mode_t mode, int argc, char **argv,
     return 1;
 }
 
-// & : プログラムファイル・言語コマンド・sleep をバックグラウンドで走らせる
-static int run_background(toks_t *k, int a, int b, io_t *io) {
-    bool simple = true;
+// 後ろで走らせられるか（sleep などの組み込み・言語のファイル・PATH の
+// 言語のファイル）
+static bool bg_capable(const char *name) {
+    char abs[SH_PATH];
+    sgx_stat_t s;
+    bool sgx = false;
+    if (is_bg_capable_builtin(name))
+        return true;
+    if ((((lang_file_name(name, (&sgx)) && sh_resolve(name, abs, sizeof abs)) &&
+          sh_stat(abs, (&s))) &&
+         (!s.is_dir)))
+        return true;
+    return ((sh_find_path(name, abs, sizeof abs) && lang_file_name(abs, (&sgx))));
+}
+
+// 語と ( ) だけのコマンドを後ろで始める。始めたら状態、だめなら -1
+static int bg_try(toks_t *k, int a, int b, io_t *io) {
     for (int j = a; (j < b); (j++))
         if ((((k->t[j].type != T_WORD) && (k->t[j].type != T_LP)) &&
-             (k->t[j].type != T_RP))) {
-            simple = false;
-            break;
-        }
-    if (simple) {
-        cmd_t c = {0};
-        int i = a;
-        parse_cmd(k, (&i), b, (&c));
-        if (((((i == b) && (!c.in_file)) && (!c.out_file)) && (!c.err_file))) {
-            words_t argv = {0};
-            for (int j = 0; (j < c.raw.n); (j++))
-                expand_word(c.raw.v[j], (&argv));
-            int st = -1;
-            if ((argv.n > 0)) {
-                char abs[SH_PATH];
-                sgx_stat_t s;
-                bool sgx = false;
-                const bool can_bg =
-                    (((is_bg_capable_builtin(argv.v[0]) ||
-                       (((lang_file_name(argv.v[0], (&sgx)) &&
-                          sh_resolve(argv.v[0], abs, sizeof abs)) &&
-                         sh_stat(abs, (&s))) &&
-                        (!s.is_dir))) ||
-                      (sh_find_path(argv.v[0], abs, sizeof abs) &&
-                       lang_file_name(abs, (&sgx)))));
-                if (can_bg)
-                    st = sh_launch_argv(SH_LAUNCH_BG, argv.n, argv.v, io);
-            }
-            words_free((&argv));
-            if ((st >= 0)) {
-                cmd_free((&c));
-                return st;
-            }
-        }
-        cmd_free((&c));
+             (k->t[j].type != T_RP)))
+            return -1;
+    cmd_t c = {0};
+    int i = a;
+    parse_cmd(k, (&i), b, (&c));
+    int st = -1;
+    if (((((i == b) && (!c.in_file)) && (!c.out_file)) && (!c.err_file))) {
+        words_t argv = {0};
+        for (int j = 0; (j < c.raw.n); (j++))
+            expand_word(c.raw.v[j], (&argv));
+        if (((argv.n > 0) && bg_capable(argv.v[0])))
+            st = sh_launch_argv(SH_LAUNCH_BG, argv.n, argv.v, io);
+        words_free((&argv));
     }
-    io_eprintf(
-        io,
-        "sgsh: only a program file, language command, or sleep runs in the background; ran in the foreground\n");
+    cmd_free((&c));
+    return st;
+}
+
+// & : プログラムファイル・言語コマンド・sleep をバックグラウンドで走らせる
+static int run_background(toks_t *k, int a, int b, io_t *io) {
+    const int st = bg_try(k, a, b, io);
+    if ((st >= 0))
+        return st;
+    io_eprintf(io, "sgsh: only a program file, language command, or sleep "
+                   "runs in the background; ran in the foreground\n");
     return run_pipeline(k, a, b, io);
+}
+
+// i から ; && || & の前までの終わり
+static int tok_list_end(const toks_t *k, int i, int b) {
+    while ((i < b)) {
+        const int ty = k->t[i].type;
+        if (((((ty == T_SEMI) || (ty == T_AND)) || (ty == T_OR)) ||
+             (ty == T_BG)))
+            break;
+        i++;
+    }
+    return i;
+}
+
+// 前の区切り op と前の結果 st から、次のコマンドを走らせるか
+static bool tok_should_run(int op, int st) {
+    if (((op == T_SEMI) || (op == T_BG)))
+        return true;
+    if ((op == T_AND))
+        return ((st == 0));
+    return (((op == T_OR) && (st != 0)));
+}
+
+// 並びを打ち切る印（中断・exit・break / continue・goto・breaksw）
+static bool tok_stop(void) {
+    return ((((((intr_flag || exit_req) || brk) || cont) || goto_req) ||
+            breaksw_req));
 }
 
 static int run_tokens(toks_t *k, int a, int b, io_t *io) {
     int st = 0, i = a, op = T_SEMI;
     while ((i < b)) {
-        int e = i;
-        while ((((((e < b) && (k->t[e].type != T_SEMI)) &&
-                  (k->t[e].type != T_AND)) &&
-                 (k->t[e].type != T_OR)) &&
-                (k->t[e].type != T_BG)))
-            e++;
-        const bool run = (((((op == T_SEMI) || (op == T_BG)) ||
-                            ((op == T_AND) && (st == 0))) ||
-                           ((op == T_OR) && (st != 0))));
+        const int e = tok_list_end(k, i, b);
         const bool bg = (((e < b) && (k->t[e].type == T_BG)));
-        if ((run && (e > i))) {
+        if ((tok_should_run(op, st) && (e > i))) {
             st = ((bg ? run_background(k, i, e, io)
                       : run_pipeline(k, i, e, io)));
             sh_status = st;
         }
-        if ((((((intr_flag || exit_req) || brk) || cont) || goto_req) ||
-             breaksw_req))
+        if (tok_stop())
             break;
         if ((e < b))
             op = k->t[e].type;
@@ -2118,6 +2276,57 @@ static const char *ltoa_tmp(long v) {
     return b;
 }
 
+// 式と @ の整数の算術。あふれは 2 の補数で巻き戻す（C の符号つきのあふれは
+// 決まりの外なので unsigned で計算する）。
+// LONG_MIN / -1 は LONG_MIN、% -1 は 0。
+// シフトの数は 0〜63 に丸める（乱数の台本の新旧の比べで見つけた、2026-12-13）
+static long ar_op(char op, long a, long b) {
+    const unsigned long ua = (unsigned long)a, ub = (unsigned long)b;
+    switch (op) {
+    case '+':
+        return (long)(ua + ub);
+    case '-':
+        return (long)(ua - ub);
+    case '*':
+        return (long)(ua * ub);
+    case '/':
+        if ((!b))
+            sh_err("Divide by 0.");
+        return (((b == -1) ? (long)(0ul - ua) : (a / b)));
+    case '%':
+        if ((!b))
+            sh_err("Mod by 0.");
+        return (((b == -1) ? 0 : (a % b)));
+    case '<':
+        return (long)(ua << (ub & 63u));
+    case '>':
+        return ((a >> (ub & 63u)));
+    default:
+        return b;
+    }
+}
+// ファイルの試し -e -r -x -o（ある）・-d・-f・-z（空）・-s（空でない）・-w
+static bool file_test(char kind, const char *f) {
+    char abs[SH_PATH];
+    sgx_stat_t st;
+    if (((!sh_resolve(f, abs, sizeof abs)) || (!sh_stat(abs, (&st)))))
+        return false;
+    switch (kind) {
+    case 'd':
+        return st.is_dir;
+    case 'f':
+        return (!st.is_dir);
+    case 'z':
+        return (((!st.is_dir) && (st.size == 0)));
+    case 's':
+        return (((!st.is_dir) && (st.size > 0)));
+    case 'w':
+        return (((!(st.attr & SGX_ATTR_RO)) && SA->writable(abs)));
+    default: // e r x o
+        return true;
+    }
+}
+
 static const char *eval_primary(expr_t *x) {
     if (accept(x, "(")) {
         const long v = eval_or(x);
@@ -2135,7 +2344,7 @@ static const char *eval_primary(expr_t *x) {
     }
     if (accept(x, "-")) {
         const char *v = eval_primary(x);
-        return ltoa_tmp((-num(v)));
+        return ltoa_tmp(ar_op('-', 0, num(v)));
     }
     const char *t = peek(x);
     if (((((t[0] == '-') && t[1]) && (!t[2])) &&
@@ -2143,37 +2352,7 @@ static const char *eval_primary(expr_t *x) {
         x->i++;
         const char *f = peek(x);
         x->i++;
-        char abs[SH_PATH];
-        sgx_stat_t st;
-        const bool ok =
-            ((sh_resolve(f, abs, sizeof abs) && sh_stat(abs, (&st))));
-        bool r = false;
-        switch (t[1]) {
-        case 'e':
-        case 'r':
-        case 'x':
-        case 'o':
-            r = ok;
-            break;
-        case 'd':
-            r = ((ok && st.is_dir));
-            break;
-        case 'f':
-            r = ((ok && (!st.is_dir)));
-            break;
-        case 'z':
-            r = (((ok && (!st.is_dir)) && (st.size == 0)));
-            break;
-        case 's':
-            r = (((ok && (!st.is_dir)) && (st.size > 0)));
-            break;
-        case 'w':
-            r = (((ok && (!(st.attr & SGX_ATTR_RO))) && SA->writable(abs)));
-            break;
-        default:
-            break;
-        }
-        return ((r ? "1" : "0"));
+        return ((file_test(t[1], f) ? "1" : "0"));
     }
     if ((x->i >= x->n))
         sh_err("Expression Syntax.");
@@ -2184,18 +2363,12 @@ static long eval_mul(expr_t *x) {
     long v = num(eval_primary(x));
     for (;;) {
         if (accept(x, "*"))
-            v *= num(eval_primary(x));
-        else if (accept(x, "/")) {
-            const long d = num(eval_primary(x));
-            if ((!d))
-                sh_err("Divide by 0.");
-            v /= d;
-        } else if (accept(x, "%")) {
-            const long d = num(eval_primary(x));
-            if ((!d))
-                sh_err("Mod by 0.");
-            v %= d;
-        } else
+            v = ar_op('*', v, num(eval_primary(x)));
+        else if (accept(x, "/"))
+            v = ar_op('/', v, num(eval_primary(x)));
+        else if (accept(x, "%"))
+            v = ar_op('%', v, num(eval_primary(x)));
+        else
             return v;
     }
 }
@@ -2203,9 +2376,9 @@ static long eval_add(expr_t *x) {
     long v = eval_mul(x);
     for (;;) {
         if (accept(x, "+"))
-            v += eval_mul(x);
+            v = ar_op('+', v, eval_mul(x));
         else if (accept(x, "-"))
-            v -= eval_mul(x);
+            v = ar_op('-', v, eval_mul(x));
         else
             return v;
     }
@@ -2214,9 +2387,9 @@ static long eval_shift(expr_t *x) {
     long v = eval_add(x);
     for (;;) {
         if (accept(x, "<<"))
-            v <<= eval_add(x);
+            v = ar_op('<', v, eval_add(x));
         else if (accept(x, ">>"))
-            v >>= eval_add(x);
+            v = ar_op('>', v, eval_add(x));
         else
             return v;
     }
@@ -2310,6 +2483,104 @@ static const char *skip_ws_c(const char *p) {
 }
 
 // 式の字を語に分ける（記号は空白が無くても分ける）。変数・コマンドの置き換えは先に済ませる
+// 式の中の語を展開して tk に足す（展開して何も無ければ空の語を 1 つ）
+static void ev_add_expanded(words_t *tk, const char *s, size_t n, bool first) {
+    char *raw = sh_strndup(s, n);
+    words_t e = {0};
+    expand_word(raw, (&e));
+    sh_free(raw);
+    if (first)
+        words_add(tk, (e.n ? e.v[0] : ""), (e.n ? strlen(e.v[0]) : 0u));
+    else {
+        if ((e.n == 0))
+            words_add(tk, "", 0);
+        for (int i = 0; (i < e.n); (i++))
+            words_add(tk, e.v[i], strlen(e.v[i]));
+    }
+    words_free((&e));
+}
+
+// ファイルの試し（-e path など）。後ろのパスは空白か ) までを 1 つの語に
+// （/ や - を記号として切らない）。p は - の位置、返すのはパスの後ろ
+static const char *ev_file_test(const char *p, words_t *tk) {
+    words_add(tk, p, 2);
+    p = skip_ws_c((p + 2));
+    const char *s0 = p;
+    char q2 = 0;
+    while (((*p) &&
+            (q2 || ((((*p) != ' ') && ((*p) != '\t')) && ((*p) != ')'))))) {
+        if (q2) {
+            if (((*p) == q2))
+                q2 = 0;
+        } else if ((((*p) == '"') || ((*p) == '\'')))
+            q2 = (*p);
+        p++;
+    }
+    ev_add_expanded(tk, s0, (size_t)(p - s0), true);
+    return p;
+}
+
+// - のあとに数字が続き、前が記号か何も無い（負の数として語で読む）
+static bool ev_negative_number(const char *p, const words_t *tk) {
+    if (((p[1] < '0') || (p[1] > '9')))
+        return false;
+    if (((tk->n == 0) || (!tk->v[(tk->n - 1)][0]))) // 空の語（監査 M2-6）
+        return true;
+    const char *w = tk->v[(tk->n - 1)];
+    return ((strchr("(|&=!<>+-*/%^~", w[(strlen(w) - 1)]) != NULL));
+}
+
+// 記号を 1 つ読む。読んだら後ろを返し、記号でなければ NULL
+static const char *ev_op(const char *p, words_t *tk) {
+    static const char *const ops[] = {"||", "&&", "==", "!=", "=~", "!~",
+                                      "<=", ">=", "<<", ">>", "(",  ")",
+                                      "!",  "~",  "+",  "-",  "*",  "/",
+                                      "%",  "<",  ">",  "&",  "|",  "^"};
+    for (unsigned i = 0; (i < (sizeof ops / sizeof ops[0])); (i++)) {
+        const size_t L = strlen(ops[i]);
+        if (strncmp(p, ops[i], L))
+            continue;
+        if (((ops[i][0] == '-') && (L == 1))) {
+            if (((p[1] && strchr("edfzsrwxo", p[1])) &&
+                 ((p[2] == ' ') || (p[2] == '\t'))))
+                return ev_file_test(p, tk);
+            if (ev_negative_number(p, tk))
+                return NULL;
+        }
+        words_add(tk, ops[i], L);
+        return ((p + L));
+    }
+    return NULL;
+}
+
+// 記号でない語を 1 つ読む（引用の中は語のうち）。返すのは語の後ろ
+static const char *ev_word(const char *p, words_t *tk) {
+    const char *s = p;
+    char q = 0;
+    while ((*p)) {
+        if (q) {
+            if (((*p) == q))
+                q = 0;
+            p++;
+            continue;
+        }
+        if (((((*p) == '"') || ((*p) == '\'')) || ((*p) == '`'))) {
+            q = (*(p++));
+            continue;
+        }
+        if (((((*p) == ' ') || ((*p) == '\t')) ||
+             strchr("()|&=!<>+*/%^~", (*p))))
+            break;
+        p++;
+    }
+    if ((p == s)) { // 1 字だけの記号（= など）
+        words_add(tk, p, 1);
+        return ((p + 1));
+    }
+    ev_add_expanded(tk, s, (size_t)(p - s), false);
+    return p;
+}
+
 static long eval_text(const char *text) {
     // 置き換え: 語ごとに展開してから空白でつなぐ（"..." の中の空白は 1 つの語のまま）
     words_t tk = {0};
@@ -2319,92 +2590,8 @@ static long eval_text(const char *text) {
             p++;
         if ((!(*p)))
             break;
-        static const char *const ops[] = {"||", "&&", "==", "!=", "=~", "!~",
-                                          "<=", ">=", "<<", ">>", "(",  ")",
-                                          "!",  "~",  "+",  "-",  "*",  "/",
-                                          "%",  "<",  ">",  "&",  "|",  "^"};
-        bool matched = false;
-        for (unsigned i = 0; (i < (sizeof ops / sizeof ops[0])); (i++)) {
-            const size_t L = strlen(ops[i]);
-            if ((!strncmp(p, ops[i], L))) {
-                // -e などのファイルの試しと、負の数
-                if ((((((ops[i][0] == '-') && (L == 1)) && p[1]) &&
-                      strchr("edfzsrwxo", p[1])) &&
-                     ((p[2] == ' ') || (p[2] == '\t')))) {
-                    // ファイルの試し: 後ろのパスは空白か ) までを 1 つの語に（/ や - を記号として切らない）
-                    words_add((&tk), p, 2);
-                    p = skip_ws_c((p + 2));
-                    const char *s0 = p;
-                    char q2 = 0;
-                    while (((*p) && (q2 || ((((*p) != ' ') && ((*p) != '\t')) &&
-                                            ((*p) != ')'))))) {
-                        if (q2) {
-                            if (((*p) == q2))
-                                q2 = 0;
-                        } else if ((((*p) == '"') || ((*p) == '\'')))
-                            q2 = (*p);
-                        p++;
-                    }
-                    char *raw = sh_strndup(s0, (size_t)(p - s0));
-                    words_t e = {0};
-                    expand_word(raw, (&e));
-                    sh_free(raw);
-                    words_add((&tk), (e.n ? e.v[0] : ""),
-                              (e.n ? strlen(e.v[0]) : 0u));
-                    words_free((&e));
-                    matched = true;
-                    break;
-                }
-                if ((((((ops[i][0] == '-') && (L == 1)) && (p[1] >= '0')) &&
-                      (p[1] <= '9')) &&
-                     (((tk.n == 0) || (!tk.v[(tk.n - 1)][0])) || // 空の語（監査 M2-6）
-                      strchr(
-                          "(|&=!<>+-*/%^~",
-                          tk.v[(tk.n - 1)][(strlen(tk.v[(tk.n - 1)]) - 1)]))))
-                    break;
-                words_add((&tk), ops[i], L);
-                p += L;
-                matched = true;
-                break;
-            }
-        }
-        if (matched)
-            continue;
-        const char *s = p;
-        char q = 0;
-        while ((*p)) {
-            if (q) {
-                if (((*p) == q))
-                    q = 0;
-                p++;
-                continue;
-            }
-            if (((((*p) == '"') || ((*p) == '\'')) || ((*p) == '`'))) {
-                q = (*(p++));
-                continue;
-            }
-            if (((((*p) == ' ') || ((*p) == '\t')) ||
-                 strchr("()|&=!<>+*/%^~", (*p)))) {
-                if (((*p) == '-')) {
-                }
-                break;
-            }
-            p++;
-        }
-        if ((p == s)) {
-            words_add((&tk), p, 1);
-            p++;
-            continue;
-        }
-        char *raw = sh_strndup(s, (size_t)(p - s));
-        words_t e = {0};
-        expand_word(raw, (&e));
-        sh_free(raw);
-        if ((e.n == 0))
-            words_add((&tk), "", 0);
-        for (int i = 0; (i < e.n); (i++))
-            words_add((&tk), e.v[i], strlen(e.v[i]));
-        words_free((&e));
+        const char *n = ev_op(p, (&tk));
+        p = ((n ? n : ev_word(p, (&tk))));
     }
     expr_t x = {tk.v, tk.n, 0};
     const long v = ((tk.n ? eval_or((&x)) : 0));
@@ -2515,43 +2702,47 @@ static int find_label(char **lines, int n, const char *want) {
     return -1;
 }
 
+// case 見本: の見本を読む（p は case の後ろ）。形が違えば NULL
+static char *case_pattern(const char *p) {
+    p = skip_ws(p);
+    const char *colon = strrchr(p, ':');
+    if ((!colon))
+        return NULL;
+    const char *e = skip_ws((colon + 1));
+    if (((*e) && ((*e) != '#')))
+        return NULL;
+    char *raw = sh_strndup(p, (size_t)(colon - p));
+    size_t L = strlen(raw);
+    while ((L && ((raw[(L - 1u)] == ' ') || (raw[(L - 1u)] == '\t'))))
+        raw[(--L)] = 0;
+    char *pat = ((L ? expand_word_noglob(raw) : NULL));
+    sh_free(raw);
+    return pat;
+}
+
+// default: の行か（後ろは注釈だけ）
+static bool default_label(const char *p) {
+    if (((strncmp(p, "default", 7) != 0) ||
+         (((p[7] != ':') && (p[7] != ' ')) && (p[7] != '\t'))))
+        return false;
+    p = skip_ws((p + 7));
+    if (((*p) != ':'))
+        return false;
+    p = skip_ws((p + 1));
+    return ((((*p) == 0) || ((*p) == '#')));
+}
+
 // case / default の行か。pat は呼び手が sh_free する（default は NULL）
 static bool case_label(const char *line, char **pat, bool *is_default) {
     *pat = NULL;
     *is_default = false;
     const char *p = skip_ws(line);
     if (first_word_is(p, "case")) {
-        p = skip_ws((p + 4));
-        const char *colon = strrchr(p, ':');
-        if ((!colon))
-            return false;
-        const char *e = skip_ws((colon + 1));
-        if (((*e) && ((*e) != '#')))
-            return false;
-        char *raw = sh_strndup(p, (size_t)(colon - p));
-        size_t L = strlen(raw);
-        while ((L && ((raw[(L - 1u)] == ' ') || (raw[(L - 1u)] == '\t'))))
-            raw[(--L)] = 0;
-        if ((!L)) {
-            sh_free(raw);
-            return false;
-        }
-        *pat = expand_word_noglob(raw);
-        sh_free(raw);
-        return true;
+        *pat = case_pattern((p + 4));
+        return (((*pat) != NULL));
     }
-    if (((!strncmp(p, "default", 7)) &&
-         (((p[7] == ':') || (p[7] == ' ')) || (p[7] == '\t')))) {
-        p = skip_ws((p + 7));
-        if (((*p) != ':'))
-            return false;
-        p = skip_ws((p + 1));
-        if (((*p) && ((*p) != '#')))
-            return false;
-        *is_default = true;
-        return true;
-    }
-    return false;
+    *is_default = default_label(p);
+    return (*is_default);
 }
 
 // switch の終わりまで集める（入れ子の switch / endsw を数える）
@@ -2575,6 +2766,20 @@ static void collect_switch(src_t *s, words_t *body) {
     sb_free((&L));
 }
 
+// 入れ子の深さの増減（if の塊なら if ... then / endif、ループなら
+// foreach・while / end を数える）
+static int block_delta(const char *t, bool is_if) {
+    if ((first_word_is(t, "foreach") || first_word_is(t, "while")))
+        return ((is_if ? 0 : 1));
+    if (first_word_is(t, "end"))
+        return ((is_if ? 0 : -1));
+    if ((first_word_is(t, "if") && ends_with_then(t)))
+        return ((is_if ? 1 : 0));
+    if (first_word_is(t, "endif"))
+        return ((is_if ? -1 : 0));
+    return 0;
+}
+
 // end / endif までを集める（入れ子を数える）
 static void collect_block(src_t *s, words_t *body, bool is_if,
                           const char *prompt) {
@@ -2586,19 +2791,10 @@ static void collect_block(src_t *s, words_t *body, bool is_if,
             sh_err((is_if ? "Missing endif." : "Missing end."));
         }
         const char *t = sb_str((&L));
-        if ((first_word_is(t, "foreach") || first_word_is(t, "while"))) {
-            if ((!is_if))
-                lv++;
-        } else if (first_word_is(t, "end")) {
-            if (((!is_if) && ((--lv) == 0)))
-                break;
-        } else if ((first_word_is(t, "if") && ends_with_then(t))) {
-            if (is_if)
-                lv++;
-        } else if (first_word_is(t, "endif")) {
-            if ((is_if && ((--lv) == 0)))
-                break;
-        }
+        const int d = block_delta(t, is_if);
+        lv += d;
+        if (((d < 0) && (lv == 0)))
+            break;
         words_add(body, t, L.n);
     }
     sb_free((&L));
@@ -2614,85 +2810,112 @@ static int exec_lines(char **lines, int n, io_t *io) {
     return exec_src((&s), io);
 }
 
+// switch の体の中の入れ子の深さ（switch・if ... then・while / foreach）
+typedef struct {
+    int sw, iff, loop;
+} nest_t;
+
+// 体の 1 行で入れ子の深さを進める
+static void nest_track(nest_t *n, const char *t) {
+    if (first_word_is(t, "switch"))
+        n->sw++;
+    else if (first_word_is(t, "endsw")) {
+        if (n->sw)
+            n->sw--;
+    } else if ((first_word_is(t, "if") && ends_with_then(t)))
+        n->iff++;
+    else if (first_word_is(t, "endif")) {
+        if (n->iff)
+            n->iff--;
+    } else if ((first_word_is(t, "while") || first_word_is(t, "foreach")))
+        n->loop++;
+    else if (first_word_is(t, "end")) {
+        if (n->loop)
+            n->loop--;
+    }
+}
+
+// 入れ子の外（この switch の case を数える所）
+static bool nest_top(const nest_t *n) {
+    return ((((!n->sw) && (!n->iff)) && (!n->loop)));
+}
+
+// 走らせ始める行（合った case の次。無ければ default の次。
+// どちらも無ければ -1）
+static int switch_start(const char *val, const words_t *body) {
+    int start = -1, dflt = -1;
+    nest_t n = {0};
+    for (int i = 0; (i < body->n); (i++)) {
+        const char *t = body->v[i];
+        char *pat = NULL;
+        bool def = false;
+        if ((nest_top((&n)) && case_label(t, (&pat), (&def)))) {
+            if (def) {
+                if ((dflt < 0))
+                    dflt = i;
+            } else if (((start < 0) && sh_wild_match(pat, val)))
+                start = ((i + 1));
+            sh_free(pat);
+        }
+        nest_track((&n), t);
+    }
+    if ((start < 0))
+        return (((dflt < 0) ? -1 : (dflt + 1)));
+    return start;
+}
+
 // switch (値) ... case 見本: ... breaksw ... default: ... endsw
 // 最初に合った case から breaksw（または終わり）までを走らせる。合わなければ default から。
 // 見出しの走査では、入れ子の switch / if / while / foreach の中の case を数えない。
 static int exec_switch(const char *val, words_t *body, io_t *io) {
-    int start = -1, dflt = -1;
-    int sw = 0, iff = 0, loop = 0;
-    for (int i = 0; (i < body->n); (i++)) {
-        const char *t = body->v[i];
-        if ((((!sw) && (!iff)) && (!loop))) {
-            char *pat = NULL;
-            bool def = false;
-            if (case_label(t, (&pat), (&def))) {
-                if (def) {
-                    if ((dflt < 0))
-                        dflt = i;
-                } else if (((start < 0) && sh_wild_match(pat, val)))
-                    start = ((i + 1));
-                sh_free(pat);
-            }
-        }
-        if (first_word_is(t, "switch"))
-            sw++;
-        else if (first_word_is(t, "endsw")) {
-            if (sw)
-                sw--;
-        } else if ((first_word_is(t, "if") && ends_with_then(t)))
-            iff++;
-        else if (first_word_is(t, "endif")) {
-            if (iff)
-                iff--;
-        } else if ((first_word_is(t, "while") || first_word_is(t, "foreach")))
-            loop++;
-        else if (first_word_is(t, "end")) {
-            if (loop)
-                loop--;
-        }
-    }
-    if ((start < 0)) {
-        if ((dflt < 0))
-            return 0;
-        start = ((dflt + 1));
-    }
+    const int start = switch_start(val, body);
+    if ((start < 0))
+        return 0;
     words_t run = {0};
-    sw = ((iff = ((loop = 0))));
+    nest_t n = {0};
     for (int i = start; (i < body->n); (i++)) {
         const char *t = body->v[i];
-        if ((((!sw) && (!iff)) && (!loop))) { // 落ちてきた見出しは飛ばす
-            char *pat = NULL;
-            bool def = false;
-            if (case_label(t, (&pat), (&def))) {
-                sh_free(pat);
-                continue;
-            }
+        char *pat = NULL;
+        bool def = false;
+        if ((nest_top((&n)) && case_label(t, (&pat), (&def)))) {
+            sh_free(pat); // 落ちてきた見出しは飛ばす
+            continue;
         }
         words_add((&run), t, strlen(t));
-        if (first_word_is(t, "switch"))
-            sw++;
-        else if (first_word_is(t, "endsw")) {
-            if (sw)
-                sw--;
-        } else if ((first_word_is(t, "if") && ends_with_then(t)))
-            iff++;
-        else if (first_word_is(t, "endif")) {
-            if (iff)
-                iff--;
-        } else if ((first_word_is(t, "while") || first_word_is(t, "foreach")))
-            loop++;
-        else if (first_word_is(t, "end")) {
-            if (loop)
-                loop--;
-        }
+        nest_track((&n), t);
     }
     switch_depth++;
     const int st = exec_lines(run.v, run.n, io);
     switch_depth--;
-    if (breaksw_req)
-        breaksw_req = false; // この switch の分を取る
+    breaksw_req = false; // この switch の分を取る
     words_free((&run));
     return st;
+}
+
+// 体の 1 行が、この if の else か（入れ子の深さ lv も進める）
+static bool if_is_else(const char *t, int *lv) {
+    if ((first_word_is(t, "if") && ends_with_then(t)))
+        (*lv)++;
+    else if (first_word_is(t, "endif"))
+        (*lv)--;
+    else if ((((*lv) == 0) && first_word_is(t, "else")))
+        return true;
+    return false;
+}
+
+// else / else if (式) の後ろを走らせるか。done はもう走らせた枝があるか
+static bool if_else_active(const char *t, bool *done) {
+    const char *p = skip_ws((skip_ws(t) + 4));
+    if ((!first_word_is(p, "if")))
+        return (!(*done));
+    const char *e;
+    char *x = paren_text((skip_ws(p) + 2), (&e));
+    const long c = eval_text(x);
+    sh_free(x);
+    const bool active = (((!(*done)) && c));
+    if (active)
+        *done = true;
+    return active;
 }
 
 // if ... then の中身を、else / else if / endif の区切りで分けて走らせる
@@ -2700,264 +2923,263 @@ static int exec_if_block(long cond, words_t *body, io_t *io) {
     int lv = 0, start = 0;
     bool done = ((cond != 0));
     bool active = done;
-    int st = 0;
     for (int i = 0; (i <= body->n); (i++)) {
         const char *t = (((i < body->n) ? body->v[i] : NULL));
-        bool sep = false;
-        if (t) {
-            if ((first_word_is(t, "if") && ends_with_then(t)))
-                lv++;
-            else if (first_word_is(t, "endif"))
-                lv--;
-            else if (((lv == 0) && first_word_is(t, "else")))
-                sep = true;
-        }
-        if (((!t) || sep)) {
-            if (active) {
-                st = exec_lines((body->v + start), (i - start), io);
-                return st;
-            }
-            if ((!t))
-                break;
-            const char *p = ((skip_ws(t) + 4));
-            p = skip_ws(p);
-            if (first_word_is(p, "if")) {
-                const char *e;
-                char *x = paren_text((skip_ws(p) + 2), (&e));
-                const long c = eval_text(x);
-                sh_free(x);
-                active = (((!done) && c));
-                if (active)
-                    done = true;
-            } else
-                active = (!done);
-            start = ((i + 1));
-        }
+        if ((t && (!if_is_else(t, (&lv)))))
+            continue;
+        if (active)
+            return exec_lines((body->v + start), (i - start), io);
+        if ((!t))
+            break;
+        active = if_else_active(t, (&done));
+        start = ((i + 1));
     }
+    return 0;
+}
+
+static int exec_statement(const char *line, src_t *s, io_t *io);
+
+// switch (word) ... endsw
+static int st_switch(const char *p, src_t *s, io_t *io) {
+    const char *e;
+    char *expr = paren_text((p + 6), (&e));
+    char *val = expand_word_noglob(expr);
+    sh_free(expr);
+    words_t body = {0};
+    collect_switch(s, (&body));
+    const int st = exec_switch(val, (&body), io);
+    sh_free(val);
+    words_free((&body));
     return st;
+}
+
+// 行の頭の変数の名前を var へ（64 バイトまで）。p は名前の後ろへ進める
+static unsigned take_name(const char **p, char *var, unsigned cap) {
+    unsigned n = 0;
+    while ((name_char((*(*p))) && (n < (cap - 1u))))
+        var[(n++)] = (*((*p)++));
+    var[n] = 0;
+    return n;
+}
+
+// ループの体を 1 周走らせたあとの片づけ。抜けるなら true
+static bool loop_after_body(void) {
+    if (brk) {
+        brk = false;
+        return true;
+    }
+    if ((goto_req || breaksw_req))
+        return true;
+    cont = false;
+    sh_intr(); // 毎周キーを見る（2026-11-06）
+    return false;
+}
+
+// 外へ抜ける頼み（Ctrl-C・exit・goto・breaksw）が出ている
+static bool loop_stop_req(void) {
+    return ((((intr_flag || exit_req) || goto_req) || breaksw_req));
+}
+
+// foreach var (list) ... end
+static int st_foreach(const char *p, src_t *s, io_t *io) {
+    p = skip_ws((p + 7));
+    char var[64];
+    if ((!take_name((&p), var, sizeof var)))
+        sh_err("foreach: bad variable name.");
+    const char *e;
+    char *list = paren_text(p, (&e));
+    words_t vals = {0};
+    toks_t k = {0};
+    lex(list, (&k));
+    sh_free(list);
+    for (int i = 0; (i < k.n); (i++))
+        if (k.t[i].s)
+            expand_word(k.t[i].s, (&vals));
+    toks_free((&k));
+    words_t body = {0};
+    collect_block(s, (&body), false, "foreach? ");
+    int st = 0;
+    for (int i = 0; ((i < vals.n) && (!loop_stop_req())); (i++)) {
+        sh_setvar1(var, vals.v[i]);
+        st = exec_lines(body.v, body.n, io);
+        if (loop_after_body())
+            break;
+    }
+    words_free((&vals));
+    words_free((&body));
+    return st;
+}
+
+// while (expr) ... end
+static int st_while(const char *p, src_t *s, io_t *io) {
+    const char *e;
+    char *cond = paren_text((p + 5), (&e));
+    words_t body = {0};
+    collect_block(s, (&body), false, "while? ");
+    int st = 0;
+    while (((!loop_stop_req()) && eval_text(cond))) {
+        st = exec_lines(body.v, body.n, io);
+        if (loop_after_body())
+            break;
+    }
+    sh_free(cond);
+    words_free((&body));
+    return st;
+}
+
+// if (expr) then ... endif と、1 行の if (expr) command
+static int st_if(const char *p, src_t *s, io_t *io) {
+    const char *e;
+    char *cond = paren_text((p + 2), (&e));
+    const char *rest = skip_ws(e);
+    if (((!strncmp(rest, "then", 4)) && ((rest[4] == 0) || (rest[4] == ' ')))) {
+        words_t body = {0};
+        collect_block(s, (&body), true, "if? ");
+        const long c = eval_text(cond);
+        sh_free(cond);
+        const int st = exec_if_block(c, (&body), io);
+        words_free((&body));
+        return st;
+    }
+    const long c = eval_text(cond);
+    sh_free(cond);
+    if ((!(*rest)))
+        sh_err("if: Empty if.");
+    return ((c ? exec_statement(rest, s, io) : 0));
+}
+
+// goto label
+static int st_goto(const char *p) {
+    p = skip_ws((p + 4));
+    char lab[64];
+    if ((!take_name((&p), lab, sizeof lab)))
+        sh_err("goto: bad label.");
+    snprintf(goto_label, sizeof goto_label, "%s", lab);
+    goto_req = true;
+    return 0;
+}
+
+// repeat n command
+static int st_repeat(const char *p, src_t *s, io_t *io) {
+    p = skip_ws((p + 6));
+    const long n = strtol(p, (char **)(&p), 10);
+    p = skip_ws(p);
+    int st = 0;
+    for (long i = 0; ((i < n) && (!loop_stop_req())); (i++)) {
+        st = exec_statement(p, s, io);
+        sh_intr();
+    } // 毎周キーを見る（@ だけの repeat でも Ctrl-C が効くように。2026-11-06）
+    return st;
+}
+
+// time command
+static int st_time(const char *p, src_t *s, io_t *io) {
+    p = skip_ws((p + 4));
+    const uint64_t t0 = SA->us();
+    const int st = (((*p) ? exec_statement(p, s, io) : 0));
+    const uint64_t dt = ((SA->us() - t0));
+    io_eprintf(io, "%lu.%03lu s\n", (unsigned long)(dt / 1000000u),
+               (unsigned long)((dt / 1000u) % 1000u));
+    return st;
+}
+
+// @ と @ var = expr（++ -- += -= *= /= %=）
+static int st_at(const char *p, io_t *io) {
+    p = skip_ws((p + 1));
+    if ((!(*p))) {
+        sh_list_vars(io);
+        return 0;
+    }
+    char var[64];
+    if ((!take_name((&p), var, sizeof var)))
+        sh_err("@: Variable name must begin with a letter.");
+    p = skip_ws(p);
+    long v;
+    const char *cur =
+        (((find_var(var) && find_var(var)->n) ? find_var(var)->v[0] : "0"));
+    if ((!strncmp(p, "++", 2)))
+        v = ar_op('+', num(cur), 1);
+    else if ((!strncmp(p, "--", 2)))
+        v = ar_op('-', num(cur), 1);
+    else {
+        char op = 0;
+        if (((p[0] && (p[1] == '=')) && strchr("+-*/%", p[0]))) {
+            op = p[0];
+            p += 2;
+        } else if ((p[0] == '='))
+            p++;
+        else
+            sh_err("@: Missing =.");
+        const long r = eval_text(p);
+        v = ar_op(op, num(cur), r); // op = 0 は =
+    }
+    sh_setvar1(var, ltoa_tmp(v));
+    return 0;
+}
+
+// 体の中でだけ意味のある語（else endif end endsw case default）
+static bool block_word(const char *p) {
+    static const char *const w[] = {"else",  "endif", "end",
+                                    "endsw", "case",  "default"};
+    for (unsigned i = 0; (i < (sizeof w / sizeof w[0])); (i++))
+        if (first_word_is(p, w[i]))
+            return true;
+    return false;
+}
+
+// 流れを変える語（break・continue・breaksw）。受けた語なら true
+static bool st_flow(const char *p, int *st) {
+    if (first_word_is(p, "break"))
+        brk = true;
+    else if (first_word_is(p, "continue"))
+        cont = true;
+    else if (first_word_is(p, "breaksw")) {
+        if ((!switch_depth))
+            sh_err("breaksw: Not in a switch.");
+        breaksw_req = true;
+    } else
+        return false;
+    *st = 0;
+    return true;
+}
+
+// 体を持つ語（switch・foreach・while・if・repeat・time）。受けた語なら true
+static bool st_compound(const char *p, src_t *s, io_t *io, int *st) {
+    if (first_word_is(p, "switch"))
+        *st = st_switch(p, s, io);
+    else if (first_word_is(p, "foreach"))
+        *st = st_foreach(p, s, io);
+    else if (first_word_is(p, "while"))
+        *st = st_while(p, s, io);
+    else if (first_word_is(p, "if"))
+        *st = st_if(p, s, io);
+    else if (first_word_is(p, "repeat"))
+        *st = st_repeat(p, s, io);
+    else if (first_word_is(p, "time"))
+        *st = st_time(p, s, io);
+    else
+        return false;
+    return true;
 }
 
 static int exec_statement(const char *line, src_t *s, io_t *io) {
     const char *p = skip_ws(line);
     if (((!(*p)) || ((*p) == '#')))
         return sh_status;
-    {
-        char lab[64];
-        if (label_name(p, lab, sizeof lab))
-            return sh_status;
-    } // goto の飛び先
-    if (first_word_is(p, "switch")) {
-        const char *e;
-        char *expr = paren_text((p + 6), (&e));
-        char *val = expand_word_noglob(expr);
-        sh_free(expr);
-        words_t body = {0};
-        collect_switch(s, (&body));
-        const int st = exec_switch(val, (&body), io);
-        sh_free(val);
-        words_free((&body));
-        return st;
-    }
-    if (first_word_is(p, "foreach")) {
-        p = skip_ws((p + 7));
-        char var[64];
-        unsigned n = 0;
-        while ((name_char((*p)) && (n < (sizeof var - 1u))))
-            var[(n++)] = (*(p++));
-        var[n] = 0;
-        if ((!n))
-            sh_err("foreach: bad variable name.");
-        const char *e;
-        char *list = paren_text(p, (&e));
-        words_t vals = {0};
-        toks_t k = {0};
-        lex(list, (&k));
-        sh_free(list);
-        for (int i = 0; (i < k.n); (i++))
-            if (k.t[i].s)
-                expand_word(k.t[i].s, (&vals));
-        toks_free((&k));
-        words_t body = {0};
-        collect_block(s, (&body), false, "foreach? ");
-        int st = 0;
-        for (int i = 0; (((((i < vals.n) && (!intr_flag)) && (!exit_req)) &&
-                          (!goto_req)) &&
-                         (!breaksw_req));
-             (i++)) {
-            sh_setvar1(var, vals.v[i]);
-            st = exec_lines(body.v, body.n, io);
-            if (brk) {
-                brk = false;
-                break;
-            }
-            if ((goto_req || breaksw_req))
-                break;
-            cont = false;
-            sh_intr(); // 毎周キーを見る（2026-11-06）
-        }
-        words_free((&vals));
-        words_free((&body));
-        return st;
-    }
-    if (first_word_is(p, "while")) {
-        const char *e;
-        char *cond = paren_text((p + 5), (&e));
-        words_t body = {0};
-        collect_block(s, (&body), false, "while? ");
-        int st = 0;
-        while ((((((!intr_flag) && (!exit_req)) && (!goto_req)) &&
-                 (!breaksw_req)) &&
-                eval_text(cond))) {
-            st = exec_lines(body.v, body.n, io);
-            if (brk) {
-                brk = false;
-                break;
-            }
-            if ((goto_req || breaksw_req))
-                break;
-            cont = false;
-            sh_intr();
-        }
-        sh_free(cond);
-        words_free((&body));
-        return st;
-    }
-    if (first_word_is(p, "if")) {
-        const char *e;
-        char *cond = paren_text((p + 2), (&e));
-        const char *rest = skip_ws(e);
-        if (((!strncmp(rest, "then", 4)) &&
-             ((rest[4] == 0) || (rest[4] == ' ')))) {
-            words_t body = {0};
-            collect_block(s, (&body), true, "if? ");
-            const long c = eval_text(cond);
-            sh_free(cond);
-            const int st = exec_if_block(c, (&body), io);
-            words_free((&body));
-            return st;
-        }
-        const long c = eval_text(cond);
-        sh_free(cond);
-        if ((!(*rest)))
-            sh_err("if: Empty if.");
-        return ((c ? exec_statement(rest, s, io) : 0));
-    }
-    if ((((((first_word_is(p, "else") || first_word_is(p, "endif")) ||
-            first_word_is(p, "end")) ||
-           first_word_is(p, "endsw")) ||
-          first_word_is(p, "case")) ||
-         first_word_is(p, "default")))
+    char lab[64];
+    if (label_name(p, lab, sizeof lab))
+        return sh_status; // goto の飛び先
+    int st;
+    if (block_word(p))
         sh_err("%.*s: Not in a block.", 6, p);
-    if (first_word_is(p, "break")) {
-        brk = true;
-        return 0;
-    }
-    if (first_word_is(p, "continue")) {
-        cont = true;
-        return 0;
-    }
-    if (first_word_is(p, "goto")) {
-        p = skip_ws((p + 4));
-        char lab[64];
-        unsigned n = 0;
-        while ((name_char((*p)) && ((n + 1u) < sizeof lab)))
-            lab[(n++)] = (*(p++));
-        lab[n] = 0;
-        if ((!n))
-            sh_err("goto: bad label.");
-        snprintf(goto_label, sizeof goto_label, "%s", lab);
-        goto_req = true;
-        return 0;
-    }
-    if (first_word_is(p, "breaksw")) {
-        if ((!switch_depth))
-            sh_err("breaksw: Not in a switch.");
-        breaksw_req = true;
-        return 0;
-    }
-    if (first_word_is(p, "repeat")) {
-        p = skip_ws((p + 6));
-        const long n = strtol(p, (char **)(&p), 10);
-        p = skip_ws(p);
-        int st = 0;
-        for (long i = 0;
-             (((((i < n) && (!intr_flag)) && (!exit_req)) && (!goto_req)) &&
-              (!breaksw_req));
-             (i++)) {
-            st = exec_statement(p, s, io);
-            sh_intr();
-        } // 毎周キーを見る（@ だけの repeat でも Ctrl-C が効くように。2026-11-06）
+    if (st_compound(p, s, io, (&st)))
         return st;
-    }
-    if (first_word_is(p, "time")) {
-        p = skip_ws((p + 4));
-        const uint64_t t0 = SA->us();
-        const int st = (((*p) ? exec_statement(p, s, io) : 0));
-        const uint64_t dt = ((SA->us() - t0));
-        io_eprintf(io, "%lu.%03lu s\n", (unsigned long)(dt / 1000000u),
-                   (unsigned long)((dt / 1000u) % 1000u));
+    if (st_flow(p, (&st)))
         return st;
-    }
-    if (((p[0] == '@') && (((p[1] == 0) || (p[1] == ' ')) || (p[1] == '\t')))) {
-        p = skip_ws((p + 1));
-        if ((!(*p))) {
-            sh_list_vars(io);
-            return 0;
-        }
-        char var[64];
-        unsigned n = 0;
-        while ((name_char((*p)) && (n < (sizeof var - 1u))))
-            var[(n++)] = (*(p++));
-        var[n] = 0;
-        if ((!n))
-            sh_err("@: Variable name must begin with a letter.");
-        p = skip_ws(p);
-        long v;
-        const char *cur =
-            (((find_var(var) && find_var(var)->n) ? find_var(var)->v[0] : "0"));
-        if ((!strncmp(p, "++", 2)))
-            v = ((num(cur) + 1));
-        else if ((!strncmp(p, "--", 2)))
-            v = ((num(cur) - 1));
-        else {
-            char op = 0;
-            if (((p[0] && (p[1] == '=')) && strchr("+-*/%", p[0]))) {
-                op = p[0];
-                p += 2;
-            } else if ((p[0] == '='))
-                p++;
-            else
-                sh_err("@: Missing =.");
-            const long r = eval_text(p);
-            const long c = num(cur);
-            switch (op) {
-            case '+':
-                v = ((c + r));
-                break;
-            case '-':
-                v = ((c - r));
-                break;
-            case '*':
-                v = ((c * r));
-                break;
-            case '/':
-                if ((!r))
-                    sh_err("Divide by 0.");
-                v = ((c / r));
-                break;
-            case '%':
-                if ((!r))
-                    sh_err("Mod by 0.");
-                v = ((c % r));
-                break;
-            default:
-                v = r;
-                break;
-            }
-        }
-        sh_setvar1(var, ltoa_tmp(v));
-        return 0;
-    }
+    if (first_word_is(p, "goto"))
+        return st_goto(p);
+    if (((p[0] == '@') && (((p[1] == 0) || (p[1] == ' ')) || (p[1] == '\t'))))
+        return st_at(p, io);
     return run_line_tokens(p, io);
 }
 
@@ -3436,6 +3658,83 @@ static bool sys_init_headless(void) {
     return true;
 }
 
+// system の間だけ替えるシェルの状態（終わったら戻す）
+typedef struct {
+    bool exit_req, intr, brk, cont, go, bsw;
+    int exit_code, switch_depth, status;
+    char cwd[SH_PATH], vcwd[SH_PATH], vpwd[SH_PATH], vowd[SH_PATH];
+} sys_save_t;
+
+static void sys_copy_var(char *dst, const char *name) {
+    const char *v = sh_getvar(name);
+    dst[0] = 0;
+    if (v)
+        snprintf(dst, SH_PATH, "%s", v);
+}
+
+static void sys_save(sys_save_t *v) {
+    v->exit_req = exit_req;
+    v->exit_code = exit_code;
+    v->intr = intr_flag;
+    v->brk = brk;
+    v->cont = cont;
+    v->go = goto_req;
+    v->bsw = breaksw_req;
+    v->switch_depth = switch_depth;
+    v->status = sh_status;
+    snprintf(v->cwd, sizeof v->cwd, "%s", cwd);
+    sys_copy_var(v->vcwd, "cwd");
+    sys_copy_var(v->vpwd, "PWD");
+    sys_copy_var(v->vowd, "owd");
+    exit_req = false;
+    exit_code = 0;
+    intr_flag = false;
+    brk = ((cont = false));
+    goto_req = false;
+    breaksw_req = false;
+    switch_depth = 0;
+}
+
+static void sys_restore(const sys_save_t *v, bool headless) {
+    exit_req = v->exit_req;
+    exit_code = v->exit_code;
+    intr_flag = v->intr;
+    brk = v->brk;
+    cont = v->cont;
+    goto_req = v->go;
+    breaksw_req = v->bsw;
+    switch_depth = v->switch_depth;
+    sh_status = v->status;
+    snprintf(cwd, sizeof cwd, "%s", v->cwd);
+    if (headless)
+        return;
+    // system の中の cd を呼び手に残さない（変数・別名の変更は残る）
+    if (v->vcwd[0])
+        sh_setvar1("cwd", v->vcwd);
+    if (v->vpwd[0])
+        sh_setenv("PWD", v->vpwd);
+    if (v->vowd[0])
+        sh_setvar1("owd", v->vowd);
+    else
+        sh_unsetvar("owd");
+}
+
+// 画面を持たないシェルを閉じる（ヒープと表を返す）
+static void sys_close_headless(void) {
+    term_set_ext_out(NULL, NULL);
+    sh_bg_shutdown();
+    sh_mem_close();
+    SA = NULL;
+    vars = NULL;
+    nvars = ((cvars = 0));
+    envs = NULL;
+    nenvs = ((cenvs = 0));
+    aliases = NULL;
+    naliases = ((caliases = 0));
+    joinbuf = NULL;
+    vbuf = NULL;
+}
+
 bool rb_child_is_background(void);
 bool rb_shell_system_run(const char *cmd, int *status) {
     if (((!cmd) || (!status)))
@@ -3456,68 +3755,17 @@ bool rb_shell_system_run(const char *cmd, int *status) {
         term_set_ext_out(sys_out_ruby, NULL);
     }
     // いまのシェルの状態を退避する（headless は初期化したばかり）
-    const bool se = exit_req;
-    const int sec = exit_code;
-    const bool si = intr_flag;
-    const bool sb = brk, sc = cont, sg = goto_req, sbw = breaksw_req;
-    const int sd = switch_depth, ss = sh_status;
-    char cwd_save[SH_PATH], vcwd[SH_PATH] = "", vpwd[SH_PATH] = "",
-                            vowd[SH_PATH] = "";
-    snprintf(cwd_save, sizeof cwd_save, "%s", cwd);
-    const char *vv;
-    if ((vv = sh_getvar("cwd")))
-        snprintf(vcwd, sizeof vcwd, "%s", vv);
-    if ((vv = sh_getvar("PWD")))
-        snprintf(vpwd, sizeof vpwd, "%s", vv);
-    if ((vv = sh_getvar("owd")))
-        snprintf(vowd, sizeof vowd, "%s", vv);
-    exit_req = false;
-    exit_code = 0;
-    intr_flag = false;
-    brk = ((cont = false));
-    goto_req = false;
-    breaksw_req = false;
-    switch_depth = 0;
+    sys_save_t sv;
+    sys_save((&sv));
     sh_system_mode = true;
     io_t io = {0};
     io.out_cb = ((headless ? sys_out_ruby : sys_out_shell));
     const int st = sh_run_text(cmd, (&io));
     *status = ((exit_req ? exit_code : st));
     sh_system_mode = false;
-    exit_req = se;
-    exit_code = sec;
-    intr_flag = si;
-    brk = sb;
-    cont = sc;
-    goto_req = sg;
-    breaksw_req = sbw;
-    switch_depth = sd;
-    sh_status = ss;
-    snprintf(cwd, sizeof cwd, "%s", cwd_save);
-    if ((!headless)) { // system の中の cd を呼び手に残さない（変数・別名の変更は残る）
-        if (vcwd[0])
-            sh_setvar1("cwd", vcwd);
-        if (vpwd[0])
-            sh_setenv("PWD", vpwd);
-        if (vowd[0])
-            sh_setvar1("owd", vowd);
-        else
-            sh_unsetvar("owd");
-    }
-    if (headless) {
-        term_set_ext_out(NULL, NULL);
-        sh_bg_shutdown();
-        sh_mem_close();
-        SA = NULL;
-        vars = NULL;
-        nvars = ((cvars = 0));
-        envs = NULL;
-        nenvs = ((cenvs = 0));
-        aliases = NULL;
-        naliases = ((caliases = 0));
-        joinbuf = NULL;
-        vbuf = NULL;
-    }
+    sys_restore((&sv), headless);
+    if (headless)
+        sys_close_headless();
     return true;
 }
 
@@ -3526,32 +3774,109 @@ void sh_request_exit(int code) {
     exit_code = code;
 }
 
+// ^old^new: 直前の行の最初の old を new に。受けた形なら true
+static bool hist_caret(const char *in, const char *prev, sbuf_t *out) {
+    if (((in[0] != '^') || (!prev)))
+        return false;
+    const char *a = ((in + 1)), *m = strchr(a, '^');
+    if ((!m))
+        return false;
+    char *old = sh_strndup(a, (size_t)(m - a));
+    const char *nw = ((m + 1));
+    const char *e = strchr(nw, '^');
+    char *rep = sh_strndup(nw, (e ? (size_t)(e - nw) : strlen(nw)));
+    const char *f = strstr(prev, old);
+    if ((!f)) {
+        sh_free(old);
+        sh_free(rep);
+        sh_err("Modifier failed.");
+    }
+    sb_add(out, prev, (uint32_t)(f - prev));
+    sb_adds(out, rep);
+    sb_adds(out, (f + strlen(old)));
+    sh_free(old);
+    sh_free(rep);
+    return true;
+}
+
+// p の ! が履歴を指さない（'...' の中・行の終わり・空白・= ・( の前）
+static bool hist_plain_bang(const char *p, char q) {
+    return (((((((((*p) != '!') || (q == '\'')) || (!p[1])) || (p[1] == ' ')) ||
+               (p[1] == '\t')) ||
+              (p[1] == '=')) ||
+             (p[1] == '(')));
+}
+
+// 頭が s[0, L) の行を新しい方から探す（!str）
+static const char *hist_find_prefix(const char *s, size_t L, unsigned last) {
+    for (unsigned n = last; ((n >= hist_first_number()) && (n > 0)); (n--)) {
+        const char *h = hist_get_number(n);
+        if ((h && (!strncmp(h, s, L))))
+            return h;
+    }
+    return NULL;
+}
+
+// !! !n !-n !str の行を探す。*pe は ! の次から、出来事の名前の後ろへ進める
+static const char *hist_event(const char **pe, const char *prev,
+                              unsigned last) {
+    const char *e = (*pe);
+    if (((*e) == '!')) {
+        (*pe) = ((e + 1));
+        return prev;
+    }
+    if (((((*e) == '$') || ((*e) == '*')) || ((*e) == '^')))
+        return prev;
+    if ((((*e) == '-') || (((*e) >= '0') && ((*e) <= '9')))) {
+        const long n = strtol(e, (char **)pe, 10);
+        return (((n < 0) ? hist_get_number(((last + 1u) + (unsigned)n))
+                         : hist_get_number((unsigned)n)));
+    }
+    const char *s = e;
+    while (((((*e) && ((*e) != ' ')) && ((*e) != '\t')) && ((*e) != ':')))
+        e++;
+    (*pe) = e;
+    return hist_find_prefix(s, (size_t)(e - s), last);
+}
+
+// 語を選ぶ印（!$ 最後の語、!* 2 つ目から、!^ 2 つ目。:$ などの形も）。
+// 無ければ 0
+static char hist_sel(const char *e) {
+    if (((((*e) == '$') || ((*e) == '*')) || ((*e) == '^')))
+        return (*e);
+    if (((e[0] == ':') && (((e[1] == '$') || (e[1] == '*')) || (e[1] == '^'))))
+        return e[1];
+    return 0;
+}
+
+// ev の行から sel の語を out へ
+static void hist_words(const char *ev, char sel, sbuf_t *out) {
+    toks_t k = {0};
+    lex(ev, (&k));
+    const int nw = k.n;
+    if ((sel == '$')) {
+        if (nw)
+            sb_adds(out, (k.t[(nw - 1)].s ? k.t[(nw - 1)].s : ""));
+    } else if ((sel == '^')) {
+        if (((nw > 1) && k.t[1].s))
+            sb_adds(out, k.t[1].s);
+    } else
+        for (int i = 1; (i < nw); (i++)) {
+            if ((i > 1))
+                sb_addc(out, ' ');
+            if (k.t[i].s)
+                sb_adds(out, k.t[i].s);
+        }
+    toks_free((&k));
+}
+
 // ---- 履歴の置き換え（!! !n !-n !str !$ !* !^ と ^old^new） ----
 static bool hist_subst(const char *in, sbuf_t *out) {
     bool changed = false;
     const unsigned last = (((hist_first_number() + hist_count()) - 1u));
     const char *prev = ((hist_count() ? hist_get_number(last) : NULL));
-    if (((in[0] == '^') && prev)) {
-        const char *a = ((in + 1)), *m = strchr(a, '^');
-        if (m) {
-            char *old = sh_strndup(a, (size_t)(m - a));
-            const char *nw = ((m + 1));
-            const char *e = strchr(nw, '^');
-            char *rep = sh_strndup(nw, (e ? (size_t)(e - nw) : strlen(nw)));
-            const char *f = strstr(prev, old);
-            if ((!f)) {
-                sh_free(old);
-                sh_free(rep);
-                sh_err("Modifier failed.");
-            }
-            sb_add(out, prev, (uint32_t)(f - prev));
-            sb_adds(out, rep);
-            sb_adds(out, (f + strlen(old)));
-            sh_free(old);
-            sh_free(rep);
-            return true;
-        }
-    }
+    if (hist_caret(in, prev, out))
+        return true;
     char q = 0;
     for (const char *p = in; (*p); (p++)) {
         if ((((*p) == '\'') && (q != '"')))
@@ -3561,70 +3886,20 @@ static bool hist_subst(const char *in, sbuf_t *out) {
             p++;
             continue;
         }
-        if (((((((((*p) != '!') || (q == '\'')) || (!p[1])) || (p[1] == ' ')) ||
-               (p[1] == '\t')) ||
-              (p[1] == '=')) ||
-             (p[1] == '('))) {
+        if (hist_plain_bang(p, q)) {
             sb_addc(out, (*p));
             continue;
         }
-        const char *ev = NULL;
         const char *e = ((p + 1));
-        if (((*e) == '!')) {
-            ev = prev;
-            e++;
-        } else if (((((*e) == '$') || ((*e) == '*')) || ((*e) == '^')))
-            ev = prev;
-        else if ((((*e) == '-') || (((*e) >= '0') && ((*e) <= '9')))) {
-            const long n = strtol(e, (char **)(&e), 10);
-            ev = (((n < 0) ? hist_get_number(((last + 1u) + (unsigned)n))
-                           : hist_get_number((unsigned)n)));
-        } else {
-            const char *s = e;
-            while (
-                ((((*e) && ((*e) != ' ')) && ((*e) != '\t')) && ((*e) != ':')))
-                e++;
-            const size_t L = (size_t)(e - s);
-            for (unsigned n = last; ((n >= hist_first_number()) && (n > 0));
-                 (n--)) {
-                const char *h = hist_get_number(n);
-                if ((h && (!strncmp(h, s, L)))) {
-                    ev = h;
-                    break;
-                }
-            }
-        }
+        const char *ev = hist_event((&e), prev, last);
         if ((!ev))
             sh_err("%.*s: Event not found.", (int)(e - p), p);
-        // 語を選ぶ: !$ 最後の語、!* 2 つ目から、!^ 2 つ目
-        const char sel =
-            ((((((*e) == '$') || ((*e) == '*')) || ((*e) == '^'))
-                  ? (*e)
-                  : (((e[0] == ':') &&
-                      (((e[1] == '$') || (e[1] == '*')) || (e[1] == '^')))
-                         ? e[1]
-                         : 0)));
+        const char sel = hist_sel(e);
         if (sel) {
             if (((*e) == ':'))
                 e++;
             e++;
-            toks_t k = {0};
-            lex(ev, (&k));
-            int nw = k.n;
-            if ((sel == '$')) {
-                if (nw)
-                    sb_adds(out, (k.t[(nw - 1)].s ? k.t[(nw - 1)].s : ""));
-            } else if ((sel == '^')) {
-                if (((nw > 1) && k.t[1].s))
-                    sb_adds(out, k.t[1].s);
-            } else
-                for (int i = 1; (i < nw); (i++)) {
-                    if ((i > 1))
-                        sb_addc(out, ' ');
-                    if (k.t[i].s)
-                        sb_adds(out, k.t[i].s);
-                }
-            toks_free((&k));
+            hist_words(ev, sel, out);
         } else
             sb_adds(out, ev);
         p = ((e - 1));
@@ -3634,6 +3909,71 @@ static bool hist_subst(const char *in, sbuf_t *out) {
 }
 
 // ---- プロンプト ----
+// プロンプトの %x のうち、決まった字に置き換わるもの
+static const struct {
+    char c;
+    const char *s;
+} prompt_fixed[] = {
+    {'#', "%"},          {'%', "%"},
+    {'B', "\x1b[1m"},    {'b', "\x1b[22m"}, // ボールド
+    {'U', "\x1b[4m"},    {'u', "\x1b[24m"}, // 下線
+    {'S', "\x1b[7m"},    {'s', "\x1b[27m"}, // 反転
+};
+
+// いまのフォルダを ~ で縮めて書く（home が S:/ のように短ければ縮めない）
+static unsigned prompt_tilde(char *out, unsigned o, unsigned max) {
+    const char *home = sh_getvar("home");
+    const size_t L = ((home ? strlen(home) : 0));
+    if ((((home && (L > 3)) && (!strncmp(cwd, home, L))) &&
+         ((cwd[L] == 0) || (cwd[L] == '/'))))
+        return ((o + (unsigned)snprintf((out + o), (max - o), "~%s",
+                                        (cwd + L))));
+    return ((o + (unsigned)snprintf((out + o), (max - o), "%s", cwd)));
+}
+
+// %T（時:分）と %D（日）
+static unsigned prompt_time(char c, char *out, unsigned o, unsigned max) {
+    int y, mo, d, h, mi, s, wd;
+    sh_time_parts(SA->utc_us(), (&y), (&mo), (&d), (&h), (&mi), (&s), (&wd));
+    if ((c == 'T'))
+        return ((o + (unsigned)snprintf((out + o), (max - o), "%02d:%02d", h,
+                                        mi)));
+    return ((o + (unsigned)snprintf((out + o), (max - o), "%02d", d)));
+}
+
+// %c 1 つを書いて、書いた後ろの位置を返す（知らない字は %c のまま）
+static unsigned prompt_item(char c, char *out, unsigned o, unsigned max) {
+    for (unsigned i = 0; (i < (sizeof prompt_fixed / sizeof prompt_fixed[0]));
+         (i++))
+        if ((prompt_fixed[i].c == c))
+            return ((o + (unsigned)snprintf((out + o), (max - o), "%s",
+                                            prompt_fixed[i].s)));
+    switch (c) {
+    case '/':
+        return ((o + (unsigned)snprintf((out + o), (max - o), "%s", cwd)));
+    case '~':
+        return prompt_tilde(out, o, max);
+    case 'c':
+    case 'C': {
+        char b[SH_PATH];
+        sh_basename(cwd, b, sizeof b);
+        return ((o + (unsigned)snprintf((out + o), (max - o), "%s",
+                                        (b[0] ? b : cwd))));
+    }
+    case 'h':
+    case '!':
+        return ((o + (unsigned)snprintf((out + o), (max - o), "%u",
+                                        (hist_first_number() + hist_count()))));
+    case 'T':
+    case 'D':
+        return prompt_time(c, out, o, max);
+    default:
+        out[(o++)] = '%';
+        out[(o++)] = c;
+        return o;
+    }
+}
+
 static void make_prompt(char *out, unsigned max) {
     const char *f = sh_getvar("prompt");
     if ((!f))
@@ -3642,97 +3982,29 @@ static void make_prompt(char *out, unsigned max) {
     snprintf(fmt, sizeof fmt, "%s", f);
     unsigned o = 0;
     out[0] = 0;
-    const char *home = sh_getvar("home");
     for (const char *p = fmt; ((*p) && ((o + 64u) < max)); (p++)) {
         if ((((*p) != '%') || (!p[1]))) {
             out[(o++)] = (*p);
             continue;
         }
         p++;
-        int y, mo, d, h, mi, s, wd;
-        switch ((*p)) {
-        case '/':
-            o += (unsigned)snprintf((out + o), (max - o), "%s", cwd);
-            break;
-        case '~': {
-            const size_t L = ((home ? strlen(home) : 0));
-            if ((((home && (L > 3)) && (!strncmp(cwd, home, L))) &&
-                 ((cwd[L] == 0) || (cwd[L] == '/'))))
-                o += (unsigned)snprintf((out + o), (max - o), "~%s", (cwd + L));
-            else
-                o += (unsigned)snprintf((out + o), (max - o), "%s", cwd);
-            break;
-        }
-        case 'c':
-        case 'C': {
-            char b[SH_PATH];
-            sh_basename(cwd, b, sizeof b);
-            o += (unsigned)snprintf((out + o), (max - o), "%s",
-                                    (b[0] ? b : cwd));
-            break;
-        }
-        case '#':
-            out[(o++)] = '%';
-            break;
-        case 'h':
-        case '!':
-            o += (unsigned)snprintf((out + o), (max - o), "%u",
-                                    (hist_first_number() + hist_count()));
-            break;
-        case 'T':
-            sh_time_parts(SA->utc_us(), (&y), (&mo), (&d), (&h), (&mi), (&s),
-                          (&wd));
-            o += (unsigned)snprintf((out + o), (max - o), "%02d:%02d", h, mi);
-            break;
-        case 'D':
-            sh_time_parts(SA->utc_us(), (&y), (&mo), (&d), (&h), (&mi), (&s),
-                          (&wd));
-            o += (unsigned)snprintf((out + o), (max - o), "%02d", d);
-            break;
-        case 'B':
-            o += (unsigned)snprintf((out + o), (max - o), "\x1b[1m");
-            break;
-        case 'b':
-            o += (unsigned)snprintf((out + o), (max - o), "\x1b[22m");
-            break;
-        case 'U':
-            o += (unsigned)snprintf((out + o), (max - o), "\x1b[4m");
-            break;
-        case 'u':
-            o += (unsigned)snprintf((out + o), (max - o), "\x1b[24m");
-            break;
-        case 'S':
-            o += (unsigned)snprintf((out + o), (max - o), "\x1b[7m");
-            break;
-        case 's':
-            o += (unsigned)snprintf((out + o), (max - o), "\x1b[27m");
-            break;
-        case '%':
-            out[(o++)] = '%';
-            break;
-        default:
-            out[(o++)] = '%';
-            out[(o++)] = (*p);
-            break;
-        }
+        o = prompt_item((*p), out, o, max);
         // 【2026-12-04、監査 H2-4】snprintf は切り詰めても入りきる長さを返すので、
         // 長い cwd で o が max を越え、下の out[o] が受け場の外へ書いていた
         if ((o >= max)) {
-            o = (max - 1u);
+            o = ((max - 1u));
             break;
         }
         out[o] = 0;
     }
     if ((o >= max))
-        o = (max - 1u);
+        o = ((max - 1u));
     out[o] = 0;
 }
 
 // ---- 入口 ----
-int sgsh_builtin_main(const void *api, int argc, char **argv);
-int sgsh_builtin_main(const void *api, int argc, char **argv) {
-    SA = api;
-    // 走らせるたびに静的な変数を初めに戻す（ファームの中に残る。ヒープは毎回新しい）
+// 走らせるたびに静的な変数を初めに戻す（ファームの中に残る。ヒープは毎回新しい）
+static void sh_reset_state(void) {
     vars = NULL;
     nvars = ((cvars = 0));
     envs = NULL;
@@ -3753,19 +4025,25 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
     goto_label[0] = 0;
     sh_pipe_reset(); // 前のシェルの PSRAM の番地を捨てる（2026-11-03）
     sh_jobs_reset(); // ジョブ表を初期化（2026-11-24）
+}
+
+// ヒープ・受け場・行の編集・端末を用意する。だめなら false
+static bool sh_init_heap(void) {
     uint32_t want = SA->psram_largest();
-    want = (((want > (512u * 1024u))
-                 ? (want - (512u * 1024u))
-                 : (want / 2u))); // バックログ（256KB）とほかのために残す
+    // バックログ（256KB）とほかのために残す
+    want = (((want > (512u * 1024u)) ? (want - (512u * 1024u)) : (want / 2u)));
     if ((want > HEAP_MAX))
         want = HEAP_MAX;
     if ((!sh_mem_init(want)))
-        return 1;
+        return false;
     joinbuf = sh_alloc(JOINBUF);
     vbuf = sh_alloc((256u * 16u));
-    if (((((!joinbuf) || (!vbuf)) || (!edit_init())) || (!term_init())))
-        return 1;
-    shell_active = true;
+    return (((((joinbuf != NULL) && (vbuf != NULL)) && edit_init()) &&
+             term_init()));
+}
+
+// 言語の別名・変数・環境変数の初め
+static void sh_init_defaults(int argc, char **argv) {
     // 言語の別名（2026-11-02、段 4。alias で上書きできる）
     sh_alias_set("ruby", "mruby !*");
     sh_alias_set("irb", "mirb !*");
@@ -3797,8 +4075,83 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
     sh_setenv("COLUMNS", t);
     snprintf(t, sizeof t, "%u", term_rows());
     sh_setenv("LINES", t);
-    term_outs(
-        "sgsh 1.0 - a csh subset for sgnano.  'help' lists the commands.  exit / Ctrl-D: back to the filer\r\n");
+}
+
+// サブタスクが画面モードを残したまま終わった（モード 7 の .sgx など）とき、
+// シェルの文字を出せる所へ戻す
+static void sh_restore_screen(void) {
+    if ((sh_child_busy ||
+         ((SA->mode() == SGX_MODE_TEXT) && SA->text_visible())))
+        return;
+    (void)SA->set_mode(SGX_MODE_TEXT);
+    if (SA->set_fb_visible)
+        SA->set_fb_visible(false);
+    if (((!sh_jobs_hold_fb()) && SA->fb_release))
+        (void)SA->fb_release();
+    SA->set_text_visible(true);
+    term_force_redraw();
+}
+
+// 端末から打った 1 行を走らせる（履歴の置き換え・履歴に足す・誤りを受ける）。
+// 履歴に足したら true（!99 などの置き換えの誤りでは足さない）
+static bool sh_run_line(const char *line, io_t *tty) {
+    volatile bool added = false; // setjmp をまたいで読む
+    jmp_buf jb;
+    err_jb = (&jb);
+    if ((setjmp(jb) == 0)) {
+        sbuf_t ex = {0};
+        const char *run = line;
+        if (hist_subst(line, (&ex))) {
+            run = sb_str((&ex));
+            term_outs(run);
+            term_outs("\r\n");
+        }
+        hist_add(run);
+        added = true;
+        src_t s = {0};
+        s.tty = true;
+        s.io = tty;
+        // 端末から if ... then / foreach / while を打つときは、続きの行を
+        // ? のプロンプトで読む
+        sh_status = exec_statement(run, (&s), tty);
+        if (goto_req) {
+            term_outs("goto: ");
+            term_outs(goto_label);
+            term_outs(": label not found.\r\n");
+            goto_req = false;
+            sh_status = 1;
+        }
+        sb_free((&ex));
+    } else {
+        switch_depth = 0;
+        breaksw_req = false;
+        goto_req = false;
+        sh_status = 1;
+    }
+    err_jb = NULL;
+    return added;
+}
+
+// 履歴を書き残す（変わったときだけ。$savehist 行まで）
+static void sh_save_history(bool changed) {
+    if ((!changed))
+        return;
+    const char *k = sh_getvar("savehist");
+    const long keep = ((k ? strtol(k, NULL, 10) : 200));
+    if ((keep > 0))
+        hist_save(HIST_FILE, (unsigned)keep);
+}
+
+int sgsh_builtin_main(const void *api, int argc, char **argv);
+int sgsh_builtin_main(const void *api, int argc, char **argv) {
+    SA = api;
+    sh_reset_state();
+    if ((!sh_init_heap()))
+        return 1;
+    shell_active = true;
+    sh_init_defaults(argc, argv);
+    term_outs("sgsh 1.0 - a csh subset for sgnano.  'help' lists the "
+              "commands.  exit / Ctrl-D: back to the filer\r\n");
     hist_load(HIST_FILE);
     const unsigned hist0 = hist_count();
     unsigned added = 0;
@@ -3811,17 +4164,7 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
         intr_flag = false;
         susp_flag = false;
         brk = ((cont = false));
-        // 子が画面モードを残したまま終わった（モード 7 の .sgx など）とき、シェルの文字を出せる所へ戻す
-        if (((!sh_child_busy) &&
-             ((SA->mode() != SGX_MODE_TEXT) || (!SA->text_visible())))) {
-            (void)SA->set_mode(SGX_MODE_TEXT);
-            if (SA->set_fb_visible)
-                SA->set_fb_visible(false);
-            if (((!sh_jobs_hold_fb()) && SA->fb_release))
-                (void)SA->fb_release();
-            SA->set_text_visible(true);
-            term_force_redraw();
-        }
+        sh_restore_screen();
         sh_bg_poll(); // 後ろの仕事の出力を流す（行の編集中には流さない）
         make_prompt(prompt, sizeof prompt);
         const int n = edit_line(prompt, line, sizeof line, true);
@@ -3833,50 +4176,15 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
         }
         if ((n <= 0))
             continue;
-        jmp_buf jb;
-        err_jb = (&jb);
-        if ((setjmp(jb) == 0)) {
-            sbuf_t ex = {0};
-            const char *run = line;
-            if (hist_subst(line, (&ex))) {
-                run = sb_str((&ex));
-                term_outs(run);
-                term_outs("\r\n");
-            }
-            hist_add(run);
+        if (sh_run_line(line, (&tty)))
             added++;
-            src_t s = {0};
-            s.tty = true;
-            s.io = (&tty);
-            // 端末から if ... then / foreach / while を打つときは、続きの行を ? のプロンプトで読む
-            sh_status = exec_statement(run, (&s), (&tty));
-            if (goto_req) {
-                term_outs("goto: ");
-                term_outs(goto_label);
-                term_outs(": label not found.\r\n");
-                goto_req = false;
-                sh_status = 1;
-            }
-            sb_free((&ex));
-        } else {
-            switch_depth = 0;
-            breaksw_req = false;
-            goto_req = false;
-            sh_status = 1;
-        }
-        err_jb = NULL;
         sh_bg_poll();
         if ((intr_flag && (!exit_req)))
             term_outs("\r\n");
         term_flush();
     }
     sh_bg_shutdown();
-    if ((added || (hist_count() != hist0))) {
-        const char *k = sh_getvar("savehist");
-        const long keep = ((k ? strtol(k, NULL, 10) : 200));
-        if ((keep > 0))
-            hist_save(HIST_FILE, (unsigned)keep);
-    }
+    sh_save_history(((added > 0) || (hist_count() != hist0)));
     shell_active = false;
     return exit_code;
 }

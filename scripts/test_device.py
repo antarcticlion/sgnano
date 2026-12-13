@@ -10,8 +10,9 @@
 書き込みは --drive のドライブ（既定 A:、試し用の 320GB exFAT）の `!sgtest` フォルダにだけする。書く前に DRIVES で種類を確かめる。
 最後に `!sgtest` を消す（--keep で残す）。結果は場面ごとに PASS / FAIL / SKIP の 1 行と、最後に合計。
 """
-import argparse, os, re, subprocess, sys, time, unicodedata
+import argparse, inspect, os, re, subprocess, sys, time, unicodedata
 import serial
+import testapp_dev
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ELF = os.environ.get('SGNANO_ELF', os.path.join(ROOT, 'build', 'sgnano.elf'))
@@ -57,6 +58,19 @@ class Dev:
             out = [l.decode('utf-8', 'replace') for l in buf.replace(b'\r', b'').split(b'\n') if l.startswith(b'@SG')]
             if any(l.split('\t')[1:2] and l.split('\t')[1] in until for l in out): break
         return out
+
+    def wait_ready(self, timeout=20.0):
+        """ファイラーの一覧が落ち着く（view=0・ftask=1・busy=0）まで待つ（2026-12-13）。
+        一覧の読み直しの途中に送ったキーが届かず、Shift+F1・F1 の場面がまれに落ちた"""
+        end = time.time() + timeout
+        while time.time() < end:
+            for l in self.remote('FSTATE', 2.0, until=('FSTATE', 'ERR')):
+                if l.startswith('@SG\tFSTATE'):
+                    st = dict(p.split('=', 1) for p in l.split('\t')[2].split() if '=' in p)
+                    if st.get('view') == '0' and st.get('ftask') == '1' and st.get('busy') == '0':
+                        return True
+            time.sleep(0.4)
+        return False
 
     def keys(self, *names, gap=0.4):
         for n in names:
@@ -152,6 +166,7 @@ def t_filer(d, a):
 
 @scene('help_pages', 'normal')
 def t_help(d, a):
+    need(d.wait_ready(), 'the filer did not settle')
     d.keys('{F1}', gap=1.0); need(d.wait_screen(r'ヘルプ  1 / 6', 6), 'F1 did not open help')
     d.keys('{RIGHT}', gap=1.0); need(d.wait_screen(r'ヘルプ  2 / 6', 6), 'Right did not turn the page')
     d.keys('{ESC}', gap=1.0); need(not d.wait_screen(r'ヘルプ  \d / 6', 2), 'ESC did not close help')
@@ -159,10 +174,11 @@ def t_help(d, a):
 
 @scene('shift_f_keys', 'regression')     # α1.1 の不具合: 一覧で Shift+F1〜F12 が効かなかった
 def t_shiftf(d, a):
-    d.remote('FSEL S:/testapp/MANDEL.RB', 30)   # 属性はファイルの上で（.. では開かない）
+    d.remote('FSEL S:/testapp/ruby/MANDEL.RB', 30)   # 属性はファイルの上で（.. では開かない）
     # 【2026-11-28】カーソルが MANDEL.RB に来たのを画面（0・1 行目のフルパス）で確かめてから送る。決まった 1.5 秒だけ待っていて、
     # 一覧の読み直しが遅れた回に Shift+F1 が届かず 1 回落ちた（単独では 3/3 で通った）
     need(d.wait_screen(r'MANDEL\.RB', 8), 'the cursor did not move to MANDEL.RB')
+    need(d.wait_ready(), 'the filer did not settle')
     d.keys('{S-F1}', gap=1.2)             # いまの並び: Shift+F1 = 属性の窓
     need(d.wait_screen(r'Attributes of', 6), 'Shift+F1 did not open the attribute window')
     d.keys('{ESC}', gap=1.0); d.to_list()
@@ -260,26 +276,26 @@ def _run_prog(d, path, timeout):
 
 @scene('run_ruby', 'normal')
 def t_rb(d, a):
-    scr, c0, c1, st = _run_prog(d, 'S:/testapp/MANDEL.RB', 60)
+    scr, c0, c1, st = _run_prog(d, 'S:/testapp/ruby/MANDEL.RB', 60)
     need(any(re.search(r'コンパイル [0-9.]+ 秒  実行 [0-9.]+ 秒', r) for r in scr), 'no timing on the status line')
     need(any('\tRSTAT\t' in l and '実行' in l for l in st), 'RSTAT not in the fixed form: %s' % st)
 
 
 @scene('run_python', 'normal')
-def t_py(d, a): _run_prog(d, 'S:/testapp/mandel.py', 60)
+def t_py(d, a): _run_prog(d, 'S:/testapp/python/mandel.py', 60)
 
 
 @scene('run_basic', 'normal')
-def t_bas(d, a): _run_prog(d, 'S:/testapp/mandel.bas', 60)
+def t_bas(d, a): _run_prog(d, 'S:/testapp/basic/mandel.bas', 60)
 
 
 @scene('run_sgx', 'normal')
-def t_sgx(d, a): _run_prog(d, 'S:/testapp/mandel.sgx', 60)
+def t_sgx(d, a): _run_prog(d, 'S:/testapp/sgx/mandel.sgx', 60)
 
 
 @scene('fifo_stall_after_end', 'regression')   # #70: 終わって「何かキー」を待つ間に関所を下ろしていた
 def t_70(d, a):
-    _, c0, c1, _ = _run_prog(d, 'S:/testapp/MANDEL.RB', 60)
+    _, c0, c1, _ = _run_prog(d, 'S:/testapp/ruby/MANDEL.RB', 60)
     need(c1['recover'] == c0['recover'] and c1['underrun'] == c0['underrun'], 'underrun/recover grew: %s -> %s' % (c0, c1))
     need(c1['fifo_stall'] - c0['fifo_stall'] <= 2, 'fifo_stall grew by %d' % (c1['fifo_stall'] - c0['fifo_stall']))
 
@@ -329,7 +345,7 @@ def t_set(d, a):
 
 @scene('context_menu', 'normal')
 def t_menu(d, a):
-    d.remote('FSEL S:/testapp/MANDEL.RB', 30); time.sleep(1.5)
+    d.remote('FSEL S:/testapp/ruby/MANDEL.RB', 30); time.sleep(1.5)
     before = d.screen()
     d.keys('{MENU}', gap=1.5); need(d.screen() != before, 'the menu key changed nothing')
     d.keys('{ESC}', gap=1.0); need(d.to_list(), 'did not close the context menu')
@@ -343,6 +359,16 @@ def main():
     if a.list:
         for n, k, _ in TESTS: print('%-22s %s' % (n, k))
         return 0
+    want = set(a.only.split(',')) if a.only else None
+    # 【2026-12-13】選んだ場面が使う種類だけを展開する（場面の本体のソースから
+    # S:/testapp/<種類>/ を拾う）。4 種類を全部広げると約 1.84MB 要り、S: に
+    # 試しのファイルが少し増えただけで満杯になって、場面を回す前に落ちた
+    kinds = set()
+    for n, _, fn in TESTS:
+        if want and n not in want: continue
+        kinds |= set(re.findall(r'testapp/(%s)/' % '|'.join(testapp_dev.KINDS),
+                                inspect.getsource(fn)))
+    if kinds: testapp_dev.ensure(tuple(sorted(kinds)))
     d = Dev()
     # 【2026-11-28】試し用のドライブの準備（区画を調べ終えて中身を読める）まで 60 秒待つ。リセットの直後に回すと、HDD の区画を
     # 調べている間（14 秒余り）に A: を使う試しへ進み、5 本が「名前の窓が開かない」「ZPUT が No such file or directory」で落ちた
@@ -354,7 +380,6 @@ def main():
         time.sleep(3)
     if dr.get(a.drive) not in ('1', '3', '4'):
         print('drive %s: is not a FAT/exFAT/NTFS drive (%s); stop' % (a.drive, dr)); return 2
-    want = set(a.only.split(',')) if a.only else None
     res = []
     d.to_list()
     for n, k, fn in TESTS:

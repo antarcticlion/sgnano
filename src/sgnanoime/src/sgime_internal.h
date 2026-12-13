@@ -125,8 +125,15 @@ typedef struct {
 } sgime_reading_t;
 
 // ---- 学習 ----
-#define SGIME_LEARN_WORDS 2048u
-#define SGIME_LEARN_BIGRAMS 1024u
+#define SGIME_LEARN_WORDS 4096u
+#define SGIME_LEARN_BIGRAMS 2048u
+// 追記の輪（learnlog.c）の大きさ。満杯の学習 73KB と覚えた語 40KB で 7 割。
+// 余りが少ないほど、古いブロックから写す分が増える
+#define SGIME_LOG_BLOCK 4096u
+#define SGIME_LOG_BLOCKS 40u
+#define SGIME_LOG_BYTES (SGIME_LOG_BLOCK * SGIME_LOG_BLOCKS)
+#define SGIME_LOG_USER_BYTES (40u * 1024u)
+#define SGIME_LOG_NONE 0xFFu // どのブロックにも無い
 #ifndef SGIME_LEARN_SMALL_WORDS
 #define SGIME_LEARN_SMALL_WORDS 64u
 #endif
@@ -137,16 +144,53 @@ typedef struct {
 typedef struct {
     uint64_t hash;
     int16_t weight; // 正 = コストを下げる、負 = 上げる
-    uint16_t age;
+    uint16_t stamp; // 最後に使ったときの通し番号（sgime_learn_t.now）
+    uint8_t blk;    // 最新の記録があるブロック（learnlog.c）
+    union {
+        bool dirty;   // learn.log にまだ書いていない
+        uint8_t kind; // 読み込みの並べ替えの間だけ
+    };
+    uint16_t ord; // 同じく、読み込みの間だけ
 } sgime_learn_rec_t;
 
+// 追記の輪
 typedef struct {
+    uint8_t *img;      // いま書き足しているブロックの中身
+    uint32_t cur, seq; // その番号と通し番号
+    uint32_t pos;      // 次に書き足す位置
+    uint32_t flushed;  // ここまではファイルに書いた
+    uint32_t frame;    // 開いている束の位置。0 = 無い
+    sgime_buf_t tombs; // 消した語のハッシュ（まだ書いていない分）
+    bool clear_learn, clear_user;
+    bool wrap;   // 通し番号をずらした（まだ書いていない）
+    bool made;   // ファイルはある
+    bool open;   // 中身と表が対応している
+    bool saving;
+} sgime_log_t;
+
+// 変換のときに見た、学習済みの語とその元のコスト。確定のとき同音語を探す
+// のに使う。辞書を引き直すと、USB の読み出しで長い文の確定が 2 秒かかった
+// （2026-12-11）。読みのハッシュで組を選び、組の中は古い順に捨てる
+#define SGIME_SEEN_SETS 128u
+#define SGIME_SEEN_WAYS 8u
+typedef struct {
+    uint64_t reading;
+    uint64_t word; // 0 = 空き
+    int16_t cost;  // 学習前
+    uint8_t next;  // 組の先頭の項目だけが使う: 次に書く場所
+} sgime_seen_t;
+
+typedef struct {
+    sgime_seen_t *seen; // SETS x WAYS。取れなければ NULL（下げない）
     sgime_learn_rec_t *words;
     uint32_t n_words, cap_words;
     sgime_learn_rec_t *bigrams;
     uint32_t n_bigrams, cap_bigrams;
     bool owns_words, owns_bigrams;
     bool dirty;
+    bool keep_file; // 読めなかった・入りきらなかったので、上書きしない
+    uint16_t now;   // 確定の通し番号。項目の新しさを比べる
+    sgime_log_t log;
     uint32_t commits;
 } sgime_learn_t;
 
@@ -186,6 +230,10 @@ typedef struct {
     uint8_t kana_len;
     uint8_t class_id;
     int16_t cost;
+    uint16_t stamp; // 最後に使ったときの通し番号（覚えた語だけ）
+    uint8_t blk;    // 最新の記録があるブロック（同じく）
+    bool learned;   // 自動で覚えた語。user.tsv でなく learn.log に残す
+    bool dirty;     // learn.log にまだ書いていない
 } sgime_user_entry_t;
 
 // ---- 韓国語（2ボル式）----
@@ -317,6 +365,10 @@ struct sgime {
     char prev_surface[72];
     uint8_t prev_class;
     bool user_dirty;
+    // lattice.c の apply_learning の作業場（アプリのスタックは 4KB と狭い）
+    int32_t span_base[(SGIME_MAX_INPUT + 1)];
+    int32_t span_best[(SGIME_MAX_INPUT + 1)];
+    bool user_keep_file; // user.tsv を読めなかったので、上書きしない
 
     sgime_cand_t **bcands;
     uint16_t n_bcands, cap_bcands;
@@ -521,6 +573,22 @@ void sgime_learn_add_bigram(sgime_t *ime, const char *prev, size_t plen,
                             const char *surface, size_t slen);
 void sgime_learn_penalize_bigram(sgime_t *ime, const char *prev, size_t plen,
                                  const char *surface, size_t slen);
+uint16_t sgime_learn_shift(uint16_t stamp);
+void sgime_learn_tick(sgime_t *ime);
+
+// 長い計算の合間に呼ぶ。組み込み先はここで、ほかのタスクへ順番を譲る
+static inline void sgime_poll(const sgime_t *ime) {
+    if ((ime->io && ime->io->poll))
+        ime->io->poll(ime->io->ctx);
+}
+void sgime_learn_note(const sgime_t *ime, const char *reading, size_t rlen,
+                      uint64_t word, int32_t cost);
+int32_t sgime_learn_bonus(const sgime_t *ime, uint8_t flags,
+                          const char *reading, size_t rlen, const char *surface,
+                          size_t slen, uint64_t word_hash);
+void sgime_learn_settle_rivals(sgime_t *ime, const char *reading, size_t rlen,
+                               const char *surface, size_t slen,
+                               int32_t cost);
 void sgime_learn_decay_internal(sgime_t *ime);
 int sgime_learn_load_io(sgime_t *ime);
 int sgime_learn_save_io(sgime_t *ime);
@@ -533,8 +601,27 @@ int sgime_user_save_io(sgime_t *ime);
 int sgime_user_add_internal(sgime_t *ime, const char *reading,
                             const char *surface, const char *pos, int cost);
 void sgime_user_clear_internal(sgime_t *ime);
-int sgime_user_match(const sgime_t *ime, const uint8_t *kana, uint32_t len,
-                     const sgime_user_entry_t **out, uint32_t max);
+int sgime_user_find(const sgime_t *ime, const char *reading,
+                    const char *surface);
+int sgime_user_restore(sgime_t *ime, const char *reading, const char *surface,
+                       uint32_t among);
+void sgime_user_drop(sgime_t *ime, uint32_t index);
+void sgime_user_drop_learned(sgime_t *ime);
+
+// ---- 追記の輪（learnlog.c）----
+bool sgime_log_usable(const sgime_t *ime);
+int sgime_log_load(sgime_t *ime);
+int sgime_log_save(sgime_t *ime);
+void sgime_log_dispose(sgime_t *ime);
+void sgime_log_forget(sgime_t *ime, const sgime_user_entry_t *e);
+void sgime_log_forget_all(sgime_t *ime);
+int sgime_user_learn(sgime_t *ime, const char *reading, const char *surface,
+                     const char *pos, int cost);
+// path のフォルダを作る（learn.c）
+void sgime_make_parent(sgime_t *ime, const char *path);
+const sgime_user_entry_t *sgime_user_next(const sgime_t *ime,
+                                          const uint8_t *kana, uint32_t len,
+                                          uint32_t *it);
 
 // ---- 変換 ----
 int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
@@ -575,7 +662,9 @@ int sgime_romaji_flush(sgime_t *ime);
 
 // ---- 学習の表 ----
 bool sgime_learn_table_insert(sgime_learn_rec_t *tab, uint32_t *n, uint32_t cap,
-                              uint64_t hash, uint16_t add);
+                              uint64_t hash, int32_t add, uint16_t now);
+void sgime_learn_table_evict(sgime_learn_rec_t *tab, uint32_t *n,
+                             uint32_t want, uint16_t now);
 uint16_t sgime_learn_table_get(const sgime_learn_rec_t *tab, uint32_t n,
                                uint64_t hash);
 

@@ -36,6 +36,7 @@
 #include "filer/finstall.h"
 #include "gfx/gfx_sys.h"
 #include "filer/farc.h"
+#include "storage/vimg.h"
 #include "filer/fvgm.h"
 #include "filer/fshot.h"
 #if SGNANO_RUBY
@@ -126,8 +127,10 @@ enum {
     DRV_MSC,
     DRV_FDD,
     DRV_CD,
-    DRV_SYS
-}; // SYS = システムのドライブ S:（内蔵フラッシュ、2026-10-24。いつも一覧の最後、文字は S）
+    DRV_SYS,
+    DRV_VFD,
+    DRV_VCD
+}; // SYS = システムのドライブ S:、VFD/VCD = 仮想イメージ（2026-12-06）
 // USB ストレージは区画ごとに1つのドライブ（2026-10-09）。part = 区画の番号（0xFF = まだ調べている・区画が無い）
 typedef struct {
     uint8_t kind, idx;
@@ -412,6 +415,9 @@ static void assign_letters(drive_t *nd, unsigned n) {
             d->letter = 'S';
             continue;
         }
+        if (((d->kind == DRV_VFD) || (d->kind == DRV_VCD))) {
+            continue; // 仮想ドライブは固定せず空き文字を振る（2026-12-06）
+        }
         const char lt = fdrvfix_match(
             d->kind, d->vid, d->pid, drive_serial(d), d->blocks,
             ((d->part == PART_NONE) ? FDRVFIX_PART_ANY : d->part));
@@ -445,8 +451,11 @@ static void assign_letters(drive_t *nd, unsigned n) {
         unsigned i = 0; (note_due && (i < n));
         (i++)) { // 見かけた区画を表に無効で書き足す（2026-11-16、ユーザー指示。区画を調べている間とシリアルを読む前は待つ）
         const drive_t *d = (&nd[i]);
-        if (((((d->kind == DRV_SYS) || d->scan) || (d->letter == '?')) ||
-             (!d->blocks)))
+        if ((((((d->kind == DRV_SYS) || (d->kind == DRV_VFD)) ||
+               (d->kind == DRV_VCD)) ||
+              d->scan) ||
+             (d->letter == '?')) ||
+            (!d->blocks))
             continue; // 容量を読む前（0）は待つ（2026-11-16）
         const char *ser = drive_serial(d);
         if ((!ser))
@@ -544,6 +553,24 @@ static void scan_drives(void) {
         d.part = PART_NONE;
         d.pfs = PFS_FAT12;
         d.plba = 0;
+        nd[(n++)] = d;
+    }
+    // 仮想ドライブ（FDD / CD-ROM イメージ、2026-12-06）
+    for (unsigned i = 0u; ((i < VIMG_MAX) && (n < DRIVE_MAX)); (i++)) {
+        vimg_status_t st;
+        if ((!vimg_get(i, (&st)))) {
+            continue;
+        }
+        drive_t d;
+        memset((&d), 0, sizeof d);
+        d.kind = (st.is_cd ? DRV_VCD : DRV_VFD);
+        d.idx = (st.is_cd ? (uint8_t)i : (uint8_t)(USBFAT_VIMG_BASE + i));
+        d.ready = true;
+        d.blocks = st.blocks;
+        d.bsize = st.block_size;
+        d.part = PART_NONE;
+        d.pfs = (st.is_cd ? PFS_UNKNOWN : PFS_FAT12);
+        d.plba = 0u;
         nd[(n++)] = d;
     }
     assign_letters(nd, n);
@@ -671,7 +698,14 @@ bool filer_drive_lookup(char letter, filer_drive_t *out) {
         out->type = FDRV_FAT_FLOPPY;
     else if ((d->kind == DRV_CD))
         out->type = FDRV_ISO;
-    else if ((d->pfs == PFS_EXFAT))
+    else if ((d->kind == DRV_VCD)) {
+        out->type = FDRV_ISO;
+        out->msc = (uint8_t)(USBFAT_VIMG_BASE + d->idx);
+    } else if ((d->kind == DRV_VFD)) {
+        out->type = FDRV_FAT_MSC;
+        out->msc = d->idx;
+        out->plba = 0u;
+    } else if ((d->pfs == PFS_EXFAT))
         out->type = FDRV_EXFAT;
     else if ((d->pfs == PFS_NTFS))
         out->type = FDRV_NTFS;
@@ -686,6 +720,9 @@ static volatile bool relist_req;
 static volatile bool redraw_req;
 void filer_request_relist(void) {
     relist_req = true;
+}
+void filer_refresh_drives(void) {
+    scan_drives();
 }
 void filer_request_redraw(void) {
     redraw_req = true;
@@ -775,6 +812,32 @@ static void drive_desc(const drive_t *d, char *out, unsigned n) {
             snprintf(out, n, "USB floppy  %04X:%04X  (no disk)", d->vid,
                      d->pid);
         break;
+    case DRV_VFD: {
+        vimg_status_t st;
+        if (vimg_get((unsigned)(d->idx - USBFAT_VIMG_BASE), (&st))) {
+            const char *bn = strrchr(st.img_path, '/');
+            snprintf_clip(out, n, "Virtual FDD  %s  %lu KB  (%s)  %s",
+                          vimg_fmt_name(st.fmt),
+                          (unsigned long)(bytes / 1024u),
+                          (st.read_only ? "RO" : (st.dirty ? "RW*" : "RW")),
+                          (bn ? (bn + 1) : st.img_path));
+        } else {
+            snprintf(out, n, "Virtual FDD");
+        }
+        break;
+    }
+    case DRV_VCD: {
+        vimg_status_t st;
+        if (vimg_get(d->idx, (&st))) {
+            const char *bn = strrchr(st.img_path, '/');
+            snprintf_clip(out, n, "Virtual CD  %s  %u MB  ISO9660  %s",
+                          vimg_fmt_name(st.fmt), mb,
+                          (bn ? (bn + 1) : st.img_path));
+        } else {
+            snprintf(out, n, "Virtual CD");
+        }
+        break;
+    }
     default:
         if (d->ready)
             snprintf(out, n, "CD/DVD  %04X:%04X  %u MB  %u tracks%s", d->vid,
@@ -1005,13 +1068,15 @@ static void request_list(void) {
     fl.busy = true;
     list_valid = false;
     bool started;
-    if ((d->kind == DRV_CD))
+    if (((d->kind == DRV_CD) || (d->kind == DRV_VCD))) {
+        isofs_use_vimg(((d->kind == DRV_VCD) ? (int)d->idx : -1));
         started =
             isofs_list(path, (&fl.lst), fio_list_done); // データの CD: ISO9660
-    else if (fsv)
+    } else if (fsv)
         started = fs_list(fs_vol(0), path, (&fl.lst), fio_list_done);
     else {
-        if (((d->kind == DRV_MSC) || (d->kind == DRV_SYS))) {
+        if ((((d->kind == DRV_MSC) || (d->kind == DRV_SYS)) ||
+             (d->kind == DRV_VFD))) {
             usbfat_use_msc(d->idx);
             usbfat_use_part_lba(d->plba);
         } else
@@ -1273,7 +1338,7 @@ static const help_line_t help_p1[] = {
     {"V / Shift+F9", "テキスト表示（Shift+V / Ctrl+Alt+F7 は 16 進）"},
     {"I / Shift+F2", "ドライブの情報"},
     {"K / N", "フォルダを作る（Shift+F5） / 新しいファイル（Ctrl+F1）"},
-    {"H / Shift+F6   J", "シェル sgsh / 媒体を取り出す"},
+    {"H / F6 / S-F6   J", "シェル sgsh / 媒体を取り出す"},
     {"Ctrl+R / Ctrl+Alt+F5", "読み直す"},
     {"ESC", "窓を閉じる・選択を解く（サブフォルダでは上位へ）"},
 };
@@ -1289,7 +1354,7 @@ static const help_line_t help_p2[] = {
     {"N / Ctrl+F1", "新しいファイル（空）を作る"},
     {"E / Shift+F8", "エディタで開く"},
     {"V / Shift+F9", "テキストで表示（Shift+V / Ctrl+Alt+F7 は 16 進）"},
-    {"H / Shift+F6", "シェル sgsh（exit / Ctrl-D でファイラーへ）"},
+    {"H / F6 / Shift+F6", "シェル sgsh（exit / Ctrl-D でファイラーへ）"},
     {"I / Shift+F2", "選んでいるドライブの素性（INQUIRY・IDENTIFY）"},
     {"J", "FDD・LS-120・CD の媒体を取り出す"},
     {"Ctrl+R / Ctrl+Alt+F5", "一覧を読み直す（CD は TOC から）"},
@@ -1346,7 +1411,7 @@ static const help_line_t help_p5[] = {
     {"F1", "エディタのヘルプ"},
     {NULL, ""},
     {NULL, "シェル"},
-    {"H / Shift+F6", "シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）"},
+    {"H / F6 / Shift+F6", "シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）"},
 };
 
 static const help_line_t help_p6[] = {
@@ -2500,7 +2565,7 @@ static void draw_header(void) {
 static const char *const fkey_label[CH_MODS][12] = {
     // 2026-11-12: PC-98 のファイラー FD の並び
     // ふつう: FD の F1〜F10。F11/F12 は時計・表計算
-    {"1 ヘルプ", "2 実行", "3 ｺﾋﾟｰ", "4 削除", "5 名前", "6", "7 FB消去",
+    {"1 ヘルプ", "2 実行", "3 ｺﾋﾟｰ", "4 削除", "5 名前", "6 シェル", "7 FB消去",
      "8 FB減光", "9 ﾄﾞﾗｲﾌﾞ", "10 EP表", "11 時計", "12 表計"},
     // Shift: FD の Shift+F1〜F10。F11/F12 はトラッカー・再起動
     {"1 属性", "2Drv情報", "3 移動", "4 削除", "5 ﾌｫﾙﾀﾞ", "6 シェル", "7",
@@ -2840,15 +2905,21 @@ static void go_up(void) {
 
 static void select_drive_for_io(void) {
     usbfat_quiet = true;
-    fsrc_use_iso(
-        (drives[cur].kind == DRV_CD)); // データの CD は ISO9660 から読む
+    const bool is_iso =
+        (((drives[cur].kind == DRV_CD) || (drives[cur].kind == DRV_VCD)));
+    if (is_iso) {
+        isofs_use_vimg(
+            ((drives[cur].kind == DRV_VCD) ? (int)drives[cur].idx : -1));
+    }
+    fsrc_use_iso(is_iso); // データの CD / 仮想 CD は ISO9660 から読む
     const bool fsv =
         (((drives[cur].kind == DRV_MSC) &&
           ((drives[cur].pfs == PFS_EXFAT) || (drives[cur].pfs == PFS_NTFS))));
     fsrc_use_fs(
         (fsv ? fs_vol(0)
              : NULL)); // exFAT・NTFS（一覧を読んだときに開いたボリューム）
-    if (((drives[cur].kind == DRV_MSC) || (drives[cur].kind == DRV_SYS))) {
+    if ((((drives[cur].kind == DRV_MSC) || (drives[cur].kind == DRV_SYS)) ||
+         (drives[cur].kind == DRV_VFD))) {
         usbfat_use_msc(drives[cur].idx);
         usbfat_use_part_lba(drives[cur].plba);
     } else
@@ -3912,6 +3983,48 @@ static void open_file(unsigned k) {
         open_archive(a, false);
         return;
     } // 書庫の窓（2026-11-17）
+    if (vimg_is_image_ext(name)) { // FDD / CD-ROM イメージのマウント（2026-12-06）
+        char a[264 + 262];
+        char err[96];
+        err[0] = 0;
+        cwd_abs(name, a, sizeof a);
+        const int slot = vimg_mount(a, 0u, err, sizeof err);
+        if ((slot < 0)) {
+            char m[TEXT_COLS + 1];
+            snprintf_clip(m, sizeof m, "mount: %s",
+                          (err[0] ? err : "could not mount"));
+            set_msg(m);
+            return;
+        }
+        scan_drives();
+        vimg_status_t st;
+        const bool is_cd = ((vimg_get((unsigned)slot, (&st)) && st.is_cd));
+        const uint8_t want_kind = (is_cd ? DRV_VCD : DRV_VFD);
+        const uint8_t want_idx =
+            (is_cd ? (uint8_t)slot : (uint8_t)(USBFAT_VIMG_BASE + slot));
+        for (unsigned i = 0u; (i < n_drives); (i++)) {
+            if (((drives[i].kind == want_kind) &&
+                 (drives[i].idx == want_idx))) {
+                cur = (int)i;
+                cur_drv = drives[cur];
+                cur_auto = false;
+                path[0] = 0;
+                cursor = ((top = 0));
+                list_valid = false;
+                toc_n = 0;
+                select_after[0] = 0;
+                cur_ready = true;
+                want_list = true;
+                char m[TEXT_COLS + 1];
+                snprintf_clip(m, sizeof m, "mounted %c: (%s)", drives[i].letter,
+                              vimg_fmt_name(st.fmt));
+                set_msg(m);
+                break;
+            }
+        }
+        dirty = true;
+        return;
+    }
     if ((((!strcmp(ext, "MID")) || (!strcmp(ext, "SMF"))) ||
          (!strcmp(
              ext,
@@ -4068,6 +4181,14 @@ static int dst_kind(const drive_t *d) {
         return FCOPY_DST_FDD;
     if ((d->kind == DRV_SYS))
         return FCOPY_DST_FAT; // S:（idx = USBFAT_SYS、区画の先頭 0）
+    if ((d->kind == DRV_VFD)) {
+        vimg_status_t st;
+        if ((vimg_get((unsigned)(d->idx - USBFAT_VIMG_BASE), (&st)) &&
+             (!st.read_only))) {
+            return FCOPY_DST_FAT;
+        }
+        return -1;
+    }
     if ((d->kind != DRV_MSC))
         return -1;
     if (usbpart_is_fat(d->pfs))
@@ -4774,7 +4895,7 @@ static void src_select(void) {
 }
 static bool src_list(const char *p, usbfat_list_t *o,
                      usbfat_write_done_fn done) {
-    if ((drives[cur].kind == DRV_CD))
+    if (((drives[cur].kind == DRV_CD) || (drives[cur].kind == DRV_VCD)))
         return isofs_list(p, o, done);
     if (cur_fsv())
         return fs_list(fs_vol(0), p, o, done);
@@ -4816,7 +4937,8 @@ static void ask_copy_move(bool move) {
         set_msg(m);
         return;
     }
-    if ((move && (drives[cur].kind == DRV_CD))) {
+    if ((move && ((drives[cur].kind == DRV_CD) ||
+                  (drives[cur].kind == DRV_VCD)))) {
         set_msg("move: the CD cannot be changed (copy instead)");
         return;
     }
@@ -4965,11 +5087,13 @@ static void start_job(int pick, const char *dst_dir) {
     }
     const fjob_src_t src = {
         drive_letter(cur),
-        (((drives[cur].kind == DRV_CD)
+        ((((drives[cur].kind == DRV_CD) || (drives[cur].kind == DRV_VCD))
               ? FCOPY_SRC_ISO
               : (cur_fsv() ? FCOPY_SRC_FS : FCOPY_SRC_FAT))),
         src_select, src_list,
-        (((drives[cur].kind == DRV_CD) ? NULL : src_del))};
+        ((((drives[cur].kind == DRV_CD) || (drives[cur].kind == DRV_VCD))
+              ? NULL
+              : src_del))};
     const ftree_drive_t dst = {
         drive_letter(d), (uint8_t)dst_kind((&drives[d])), drives[d].idx,
         (uint8_t)((drives[d].pfs == PFS_NTFS) ? FSV_NTFS : FSV_EXFAT),
@@ -5256,8 +5380,9 @@ static void open_edit(void) {
     snprintf(full, sizeof PS->open_full, "%s%s%s", path, (path[0] ? "/" : ""),
              name);
     select_drive_for_io();
-    const bool writable = (((drives[cur].kind != DRV_CD) &&
-                            ((!cur_is_fs()) || fs_writable(fs_vol(0)))));
+    const bool writable =
+        ((((drives[cur].kind != DRV_CD) && (drives[cur].kind != DRV_VCD)) &&
+          ((!cur_is_fs()) || fs_writable(fs_vol(0)))));
     const char *why = NULL;
     release_bufs_for_open(); // ビュアーと同じく一覧と下書きの置き場を返す（読み込みの環 32KB のため。2026-11-01:
     // 一覧を持ったままだと取れず、エディタが開かなかった）。閉じたら読み直す
@@ -5499,8 +5624,10 @@ static bool drive_fix_key(int key) {
     }
     if (((menu_cur >= n_drives) || ((key != KEY_F2) && (key != KEY_F3))))
         return false;
-    if ((drives[menu_cur].kind == DRV_SYS)) {
-        set_msg("drive letter: S: is the system drive");
+    if (((drives[menu_cur].kind == DRV_SYS) ||
+         (drives[menu_cur].kind == DRV_VFD)) ||
+        (drives[menu_cur].kind == DRV_VCD)) {
+        set_msg("drive letter: cannot fix system or virtual drives");
         return true;
     }
     if ((key == KEY_F3)) {
@@ -5548,6 +5675,34 @@ static bool menu_key(int key) {
         }
         drive_menu = false;
         break;
+    case KEY_DEL:
+    case KEY_BS:
+        if (((menu_cur < n_drives) &&
+             ((drives[menu_cur].kind == DRV_VFD) ||
+              (drives[menu_cur].kind == DRV_VCD)))) {
+            const unsigned slot =
+                ((drives[menu_cur].kind == DRV_VCD)
+                     ? drives[menu_cur].idx
+                     : (unsigned)(drives[menu_cur].idx - USBFAT_VIMG_BASE));
+            const char lt = drives[menu_cur].letter;
+            char err[96];
+            err[0] = 0;
+            if (vimg_umount(slot, err, sizeof err)) {
+                char m[TEXT_COLS + 1];
+                snprintf(m, sizeof m, "unmounted %c:", lt);
+                set_msg(m);
+            } else {
+                char m[TEXT_COLS + 1];
+                snprintf_clip(m, sizeof m, "umount %c:: %s", lt,
+                              (err[0] ? err : "failed"));
+                set_msg(m);
+            }
+            drive_menu = false;
+            scan_drives();
+            dirty = true;
+            return true;
+        }
+        return false;
     case 'L':
     case 'l':
     case KEY_F(4):
@@ -5576,7 +5731,7 @@ void filer_init(void) { // 起動時（映像を始める前なので PSRAM へ�
 void filer_enter(void) {
     render_park_on = true;
     // ファイラー復帰時に FB が解放されたままなら再取得してモード 2 に戻す（2026-11-24）
-    if (((!app_fb_is_allocated()) && app_fb_alloc(0u))) {
+    if (((!app_fb_is_allocated()) && app_fb_alloc(0u, 0u))) {
         app_fb_keep = true;
         if ((!screen_set_mode(SCREEN_TEXT_FB)))
             vga_set_fb_visible(true);
@@ -6785,6 +6940,11 @@ static void list_key(int rk) {
     case KEY_F(5):
         start_rename();
         break; // Rename
+#if SGNANO_RUBY
+    case KEY_F(6):
+        open_shell();
+        break; // sHell（2026-12-13 ユーザー指示）
+#endif
     case KEY_F(7):
         fbop_start(1);
         break; // FB を 0 で消す（2026-11-15 ユーザー指示）

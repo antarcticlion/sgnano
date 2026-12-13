@@ -106,6 +106,8 @@ void filer_cwd(char *buf, unsigned n);
 void filer_state(char *out, unsigned n);
 // 一覧を読み直させる（遠隔コマンドで消す・名前を変える・フォルダを作ったあと。印を立てるだけで、読み直しはアプリ時間に。2026-10-23）
 void filer_request_relist(void);
+void filer_refresh_drives(
+    void); // 仮想ドライブのマウント/アンマウント直後にドライブ一覧を更新（2026-12-06）
 void filer_request_redraw(
     void); // 一覧は読み直さず、表示だけ描き直す（コンパクションのあと）
 // いま一覧（CD の ISO など）を読んでいる最中か。ZMODEM を始める前に終わるのを待つ（2026-10-29）

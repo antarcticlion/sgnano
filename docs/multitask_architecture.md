@@ -250,7 +250,7 @@ VGM 音源合成エンジンと OPL 領域（合計約 56 KB、`0x20052960..0x20
 
 ソース: `src/shell/sh_int.h`, `sh_child.c`, `sh_cmds.c`, `sh_main.c`
 
-`sgsh` はフォアグラウンド・バックグラウンド・サスペンド起動（SGX / SG BASIC / mruby / MicroPython / `sleep`）をすべて単一のジョブ表 `sh_jobs[8]` で管理します。待機用ラッパータスクを作らず、シェルタスク自身が各ジョブの生存監視・出力リング流し・終了コード回収を行います。ジョブ管理の詳細な内部動作・全コマンド仕様・SGX ABI については **[`docs/job_control.md`](job_control.md)**（PDF 版 `docs/job_control.pdf`）を参照してください。また、SGX 起動時には常駐モジュールをフラッシュへ退避して SRAM を空ける動的ロード機構（`src/mod/dynload.c`）と連携します。
+`sgsh` はフォアグラウンド・バックグラウンド・サスペンド起動（SGX / SG BASIC / mruby / MicroPython / `sleep`）をすべて単一のジョブ表 `sh_jobs[8]` で管理します。待機用ラッパータスクを作らず、シェルタスク自身が各ジョブの生存監視・出力リング流し・終了コード回収を行います。ジョブ管理の詳細な内部動作・全コマンド仕様・SGX ABI については **[`docs/job_control.md`](job_control.md)**（PDF 版 `docs/job_control.pdf`）を参照してください。また、SGX 起動時には常駐モジュールをフラッシュへ退避して SRAM を空ける動的ロード機構（`src/mod/dynload.c`, `SPEC_dynload.md`）と連携します。
 
 ### 6.1 ジョブ制御コマンド一覧
 
@@ -304,7 +304,7 @@ stateDiagram-v2
 
 | 観点 | ファイラーからの直接起動 | シェル（`sgsh`）からの起動 |
 |---|---|---|
-| **起動トリガ** | ファイラー上でファイルにカーソルを合わせて `Enter`（またはコンテキストメニュー `!` ポップアップ起動、遠隔コマンド `RBRUN`/`PYRUN`） | ファイラーで `H`（または `Shift+F6`）で `sgsh` を開き、コマンド入力（通常 / `&` / `start` / `detach` / パイプ） |
+| **起動トリガ** | ファイラー上でファイルにカーソルを合わせて `Enter`（またはコンテキストメニュー `!` ポップアップ起動、遠隔コマンド `RBRUN`/`PYRUN`） | ファイラーで `F6`（または `H` / `Shift+F6`）で `sgsh` を開き、コマンド入力（通常 / `&` / `start` / `detach` / パイプ） |
 | **セッション構造** | 起動したアプリ自体が **入口セッション（単独占有）** となる。SGX/BASIC は `prog_id = 0`、mruby は親スロット `R`、MicroPython は先頭スロット `0` を直接使用 | **`sgsh` 自身が `prog_id = 0`（SGX セッションの親）** として常駐し、起動された全アプリは子インスタンス（SGX/BASIC は `prog_id = 1..7`、Ruby は `rb_children[0..3]`、Python は `py_slots[0..3]`）として生成される |
 | **同時実行** | 原則 1 アプリ（ただし SGX アプリ自身が `spawn` や `task_create` / `task_create_core0` を呼ぶことは可能） | **最大 8 ジョブ同時実行**（3 言語＋SGX の混在・同種複数インスタンス・パイプライン実行が可能） |
 | **ジョブ制御** | なし（`ESC` / `Shift+ESC` で終了のみ） | `start` / `detach` / `&` / `jobs` / `fg` / `bg` / `resume` / `suspend` / `stop` / `ends` / `wait` / `Ctrl-Z` / `Ctrl-C` がすべて利用可能 |

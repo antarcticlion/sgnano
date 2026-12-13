@@ -656,6 +656,224 @@ static unsigned ck_free_extra(ck_t *c, uint16_t start, unsigned keep) {
     return n;
 }
 
+// サブディレクトリのクラスタ cur に入ってよいか（範囲・同じクラスタの 2 度目・
+// 共有を数え、使った印を付ける）
+static bool ck_enter_cluster(ck_t *c, uint16_t cur) {
+    if (((cur < 2u) || (cur >= (DF_CLUSTERS + 2u)))) {
+        c->o->bad++;
+        c->incomplete = true;
+        return false;
+    }
+    if (ck_seen(c, cur)) {
+        c->incomplete = true;
+        return false;
+    }
+    ck_mark(c->seen, cur);
+    if (ck_used(c, cur))
+        c->o->cross++; // ほかのファイルと共有している
+    ck_mark(c->used, cur);
+    return true;
+}
+
+// サブディレクトリの頭の `.` と `..` を確かめ、直すなら書き直す。
+// 直したら true（c->dirb を書き戻す）
+static bool ck_fix_dots(ck_t *c, uint16_t cur, uint16_t parent) {
+    const uint8_t *e0 = c->dirb;
+    const uint8_t *e1 = ((c->dirb + 32u));
+    const bool dot_ok = (((((e0[0] == '.') && (e0[1] == ' ')) &&
+                           (e0[11] & 0x10u)) &&
+                          (get16((e0 + 26)) == cur)));
+    const bool dotdot_ok = (((((e1[0] == '.') && (e1[1] == '.')) &&
+                              (e1[11] & 0x10u)) &&
+                             (get16((e1 + 26)) == parent)));
+    if ((dot_ok && dotdot_ok))
+        return false;
+    c->o->bad++;
+    if ((!c->repair))
+        return false;
+    bool changed = false;
+    const uint32_t dos = fs_dos_from_utc(fs_now_utc());
+    if ((!dot_ok)) {
+        memset(c->dirb, 0, 32);
+        sfn_entry(c->dirb, ".          ", 0x10, cur, dos);
+        changed = true;
+    }
+    if ((!dotdot_ok)) {
+        memset((c->dirb + 32u), 0, 32);
+        sfn_entry((c->dirb + 32u), "..         ", 0x10, parent, dos);
+        changed = true;
+    }
+    for (unsigned j = 2; (j < 128u); (j++)) {
+        uint8_t *ej = ((c->dirb + (j * 32u)));
+        if ((ej[0] == 0xFF)) {
+            bool all_ff = true;
+            for (unsigned m = j; (m < 128u); (m++)) {
+                if ((c->dirb[(m * 32u)] != 0xFF)) {
+                    all_ff = false;
+                    break;
+                }
+            }
+            if (all_ff) {
+                memset(ej, 0, ((128u - j) * 32u));
+                changed = true;
+                break;
+            } else {
+                ej[0] = 0xE5;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+// ファイルの項目 e の鎖をたどって確かめる
+// （共有・切れた鎖・大きさとの食い違い）。
+// 項目を直したら true
+static bool ck_file(ck_t *c, uint8_t *e) {
+    bool changed = false;
+    const uint16_t start = get16((e + 26));
+    c->o->files++;
+    uint32_t size = get32((e + 28));
+    if ((start == 0u)) {
+        if (size) {
+            c->o->bad++;
+            if (c->repair) {
+                put32((e + 28), 0);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+    if (((start < 2u) || (start >= (DF_CLUSTERS + 2u)))) {
+        c->o->bad++;
+        if (c->repair) {
+            put16((e + 26), 0);
+            put32((e + 28), 0);
+            changed = true;
+        }
+        return changed;
+    }
+    unsigned ncl = 0;
+    uint16_t p = start, prev = 0;
+    bool cross = false;
+    while ((((p >= 2u) && (p < (DF_CLUSTERS + 2u))) && (ncl < DF_CLUSTERS))) {
+        if (ck_used(c, p)) {
+            cross = true;
+            break;
+        }
+        ck_mark(c->used, p);
+        ncl++;
+        const uint16_t nx = (uint16_t)fat12_get(c->fat, p);
+        if ((nx >= 0xFF8u))
+            break;
+        if ((nx == 0u)) { // 鎖が途中で切れている: 終端にする
+            if (c->repair) {
+                fat12_set(c->fat, p, DF_EOC);
+                c->fat_changed = true;
+            }
+            break;
+        }
+        prev = p;
+        p = nx;
+    }
+    if (cross) {
+        c->o->cross++;
+        if (c->repair) {
+            if (prev) {
+                fat12_set(c->fat, prev, DF_EOC);
+                c->fat_changed = true;
+            } else {
+                put16((e + 26), 0);
+            } // 始まりから共有: このファイルは空にする
+            size = (((uint32_t)ncl * SYSDISK_BLOCK));
+            put32((e + 28), size);
+            changed = true;
+        }
+        return changed; // 切った後の鎖は ncl 個ちょうど
+    }
+    const unsigned need = ((((size + SYSDISK_BLOCK) - 1u) / SYSDISK_BLOCK));
+    if ((ncl < need)) { // 鎖が短い: 読める分までに切り詰める
+        c->o->size_fixed++;
+        if (c->repair) {
+            put32((e + 28), ((uint32_t)ncl * SYSDISK_BLOCK));
+            changed = true;
+        }
+    } else if ((ncl > need)) {
+        ck_free_extra(c, start, need);
+        if (((need == 0u) && c->repair)) {
+            put16((e + 26), 0);
+            changed = true;
+        } // 大きさ 0: 鎖は全部空きにした
+    }
+    return changed;
+}
+
+// c->dirb の 128 項目を確かめる。*nchild に降りる子のフォルダの数。
+// 直したら true
+static bool ck_entries(ck_t *c, uint16_t first, uint16_t cur, uint16_t parent,
+                       unsigned *nchild) {
+    bool changed = false;
+    for (unsigned k = 0; (k < 128u); (k++)) {
+        uint8_t *e = ((c->dirb + (k * 32u)));
+        if ((e[0] == 0x00))
+            break;
+        if ((e[0] == 0xE5))
+            continue;
+        const uint8_t attr = e[11];
+        if (((attr == 0x0F) || (attr & 0x08u)))
+            continue;        // 長い名前・ボリュームの名前
+        if ((e[0] == '.')) { // `.` と `..`（壊れていることがある）
+            const uint16_t self = (((first == 0u) ? 0u : cur));
+            const uint16_t par = (((e[1] == '.') ? parent : self));
+            if ((c->repair &&
+                 ((get16((e + 26)) != par) || (get32((e + 28)) != 0u)))) {
+                put16((e + 26), par);
+                put32((e + 28), 0);
+                changed = true;
+            }
+            continue;
+        }
+        if ((attr & 0x10u)) { // フォルダ
+            const uint16_t start = get16((e + 26));
+            c->o->dirs++;
+            if (((start < 2u) || (start >= (DF_CLUSTERS + 2u)))) {
+                c->o->bad++;
+                continue;
+            }
+            (*nchild)++;
+            continue;
+        }
+        if (ck_file(c, e))
+            changed = true;
+    }
+    return changed;
+}
+
+static bool ck_dir(ck_t *c, uint16_t first, uint16_t parent, unsigned depth);
+
+// ブロック block の子のフォルダ（nchild 個）へ降りる
+static void ck_descend(ck_t *c, uint32_t block, unsigned nchild,
+                       uint16_t first, unsigned depth) {
+    for (unsigned k = 0, seen_dirs = 0; ((k < 128u) && (seen_dirs < nchild));
+         (k++)) {
+        sysdisk_flash_read(
+            (block * SYSDISK_BLOCK), c->dirb,
+            SYSDISK_BLOCK); // 降りる前に毎回（子が c->dirb を使う）
+        const uint8_t *e = ((c->dirb + (k * 32u)));
+        if ((e[0] == 0x00))
+            break;
+        if ((((((e[0] == 0xE5) || (e[0] == '.')) || (e[11] == 0x0F)) ||
+              (e[11] & 0x08u)) ||
+             (!(e[11] & 0x10u))))
+            continue;
+        seen_dirs++;
+        const uint16_t child = get16((e + 26));
+        if (((child < 2u) || (child >= (DF_CLUSTERS + 2u))))
+            continue;
+        (void)ck_dir(c, child, first, (depth + 1u)); // 途中の異常は数えて続ける
+    }
+}
+
 // 子のフォルダへは、自分のブロックを読み直して k 番目の項目から降りる（2026-11-13 精査: 子の一覧 256 バイトを
 // 段ごとにスタックへ積んでいて、32 段で 8KB を越えた）。降りたあとは c->dirb が子の中身になるので、毎回読み直す
 static bool ck_dir(ck_t *c, uint16_t first, uint16_t parent, unsigned depth) {
@@ -666,203 +884,23 @@ static bool ck_dir(ck_t *c, uint16_t first, uint16_t parent, unsigned depth) {
     uint16_t cur = first;
     unsigned guard = 0;
     for (;;) {
-        if ((first != 0u)) { // サブディレクトリのクラスタ
-            if (((cur < 2u) || (cur >= (DF_CLUSTERS + 2u)))) {
-                c->o->bad++;
-                c->incomplete = true;
-                return false;
-            }
-            if (ck_seen(c, cur)) {
-                c->incomplete = true;
-                return false;
-            }
-            ck_mark(c->seen, cur);
-            if (ck_used(c, cur))
-                c->o->cross++; // ほかのファイルと共有している
-            ck_mark(c->used, cur);
-        }
+        // サブディレクトリのクラスタ
+        if (((first != 0u) && (!ck_enter_cluster(c, cur))))
+            return false;
         const uint32_t block =
             (((first == 0u) ? 2u
                             : ((uint32_t)cur +
                                1u))); // データの先頭はブロック 3（クラスタ 2）
         sysdisk_flash_read((block * SYSDISK_BLOCK), c->dirb, SYSDISK_BLOCK);
         bool changed = false;
-        if (((first != 0u) && (cur == first))) {
-            const uint8_t *e0 = c->dirb;
-            const uint8_t *e1 = ((c->dirb + 32u));
-            const bool dot_ok =
-                (((((e0[0] == '.') && (e0[1] == ' ')) && (e0[11] & 0x10u)) &&
-                  (get16((e0 + 26)) == cur)));
-            const bool dotdot_ok =
-                (((((e1[0] == '.') && (e1[1] == '.')) && (e1[11] & 0x10u)) &&
-                  (get16((e1 + 26)) == parent)));
-            if (((!dot_ok) || (!dotdot_ok))) {
-                c->o->bad++;
-                if (c->repair) {
-                    const uint32_t dos = fs_dos_from_utc(fs_now_utc());
-                    if ((!dot_ok)) {
-                        memset(c->dirb, 0, 32);
-                        sfn_entry(c->dirb, ".          ", 0x10, cur, dos);
-                        changed = true;
-                    }
-                    if ((!dotdot_ok)) {
-                        memset((c->dirb + 32u), 0, 32);
-                        sfn_entry((c->dirb + 32u), "..         ", 0x10, parent,
-                                  dos);
-                        changed = true;
-                    }
-                    for (unsigned j = 2; (j < 128u); (j++)) {
-                        uint8_t *ej = ((c->dirb + (j * 32u)));
-                        if ((ej[0] == 0xFF)) {
-                            bool all_ff = true;
-                            for (unsigned m = j; (m < 128u); (m++)) {
-                                if ((c->dirb[(m * 32u)] != 0xFF)) {
-                                    all_ff = false;
-                                    break;
-                                }
-                            }
-                            if (all_ff) {
-                                memset(ej, 0, ((128u - j) * 32u));
-                                changed = true;
-                                break;
-                            } else {
-                                ej[0] = 0xE5;
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        if (((first != 0u) && (cur == first)))
+            changed = ck_fix_dots(c, cur, parent);
         unsigned nchild = 0;
-        for (unsigned k = 0; (k < 128u); (k++)) {
-            uint8_t *e = ((c->dirb + (k * 32u)));
-            if ((e[0] == 0x00))
-                break;
-            if ((e[0] == 0xE5))
-                continue;
-            const uint8_t attr = e[11];
-            if (((attr == 0x0F) || (attr & 0x08u)))
-                continue;        // 長い名前・ボリュームの名前
-            if ((e[0] == '.')) { // `.` と `..`（壊れていることがある）
-                const uint16_t self = (((first == 0u) ? 0u : cur));
-                const uint16_t par = (((e[1] == '.') ? parent : self));
-                if ((c->repair &&
-                     ((get16((e + 26)) != par) || (get32((e + 28)) != 0u)))) {
-                    put16((e + 26), par);
-                    put32((e + 28), 0);
-                    changed = true;
-                }
-                continue;
-            }
-            const uint16_t start = get16((e + 26));
-            if ((attr & 0x10u)) { // フォルダ
-                c->o->dirs++;
-                if (((start < 2u) || (start >= (DF_CLUSTERS + 2u)))) {
-                    c->o->bad++;
-                    continue;
-                }
-                nchild++;
-                continue;
-            }
-            c->o->files++;
-            uint32_t size = get32((e + 28));
-            if ((start == 0u)) {
-                if (size) {
-                    c->o->bad++;
-                    if (c->repair) {
-                        put32((e + 28), 0);
-                        changed = true;
-                    }
-                }
-                continue;
-            }
-            if (((start < 2u) || (start >= (DF_CLUSTERS + 2u)))) {
-                c->o->bad++;
-                if (c->repair) {
-                    put16((e + 26), 0);
-                    put32((e + 28), 0);
-                    changed = true;
-                }
-                continue;
-            }
-            unsigned ncl = 0;
-            uint16_t p = start, prev = 0;
-            bool cross = false;
-            while ((((p >= 2u) && (p < (DF_CLUSTERS + 2u))) &&
-                    (ncl < DF_CLUSTERS))) {
-                if (ck_used(c, p)) {
-                    cross = true;
-                    break;
-                }
-                ck_mark(c->used, p);
-                ncl++;
-                const uint16_t nx = (uint16_t)fat12_get(c->fat, p);
-                if ((nx >= 0xFF8u))
-                    break;
-                if ((nx == 0u)) { // 鎖が途中で切れている: 終端にする
-                    if (c->repair) {
-                        fat12_set(c->fat, p, DF_EOC);
-                        c->fat_changed = true;
-                    }
-                    break;
-                }
-                prev = p;
-                p = nx;
-            }
-            if (cross) {
-                c->o->cross++;
-                if (c->repair) {
-                    if (prev) {
-                        fat12_set(c->fat, prev, DF_EOC);
-                        c->fat_changed = true;
-                    } else {
-                        put16((e + 26), 0);
-                    } // 始まりから共有: このファイルは空にする
-                    size = (((uint32_t)ncl * SYSDISK_BLOCK));
-                    put32((e + 28), size);
-                    changed = true;
-                }
-                continue; // 切った後の鎖は ncl 個ちょうど
-            }
-            const unsigned need =
-                ((((size + SYSDISK_BLOCK) - 1u) / SYSDISK_BLOCK));
-            if ((ncl < need)) { // 鎖が短い: 読める分までに切り詰める
-                c->o->size_fixed++;
-                if (c->repair) {
-                    put32((e + 28), ((uint32_t)ncl * SYSDISK_BLOCK));
-                    changed = true;
-                }
-            } else if ((ncl > need)) {
-                ck_free_extra(c, start, need);
-                if (((need == 0u) && c->repair)) {
-                    put16((e + 26), 0);
-                    changed = true;
-                } // 大きさ 0: 鎖は全部空きにした
-            }
-        }
+        if (ck_entries(c, first, cur, parent, (&nchild)))
+            changed = true;
         if ((c->repair && changed))
             write_block(block, c->dirb);
-        for (unsigned k = 0, seen_dirs = 0;
-             ((k < 128u) && (seen_dirs < nchild)); (k++)) {
-            sysdisk_flash_read(
-                (block * SYSDISK_BLOCK), c->dirb,
-                SYSDISK_BLOCK); // 降りる前に毎回（子が c->dirb を使う）
-            const uint8_t *e = ((c->dirb + (k * 32u)));
-            if ((e[0] == 0x00))
-                break;
-            if ((((((e[0] == 0xE5) || (e[0] == '.')) || (e[11] == 0x0F)) ||
-                  (e[11] & 0x08u)) ||
-                 (!(e[11] & 0x10u))))
-                continue;
-            seen_dirs++;
-            const uint16_t child = get16((e + 26));
-            if (((child < 2u) || (child >= (DF_CLUSTERS + 2u))))
-                continue;
-            if ((!ck_dir(c, child, first,
-                         (depth + 1u)))) { /* 途中の異常は数えて続ける */
-            }
-        }
+        ck_descend(c, block, nchild, first, depth);
         if ((first == 0u))
             break; // ルートは 1 ブロック
         if (((guard++) > DF_CLUSTERS))
@@ -1638,6 +1676,37 @@ bool sysdisk_find(const char *path, uint32_t *lba, uint32_t *size) {
         return false;
     *lba = ((DATA_SEC + ((c - 2u) * SPB)));
     *size = sz;
+    return true;
+}
+bool sysdisk_file_lba(const char *path, uint32_t off, uint32_t *lba) {
+    uint32_t first, size;
+    if ((((!sysdisk_find(path, (&first), (&size))) || (off >= size)) ||
+         (off % SEC)))
+        return false;
+    unsigned c = (unsigned)(((first - DATA_SEC) / SPB) + 2u);
+    for (uint32_t k = (off / SYSDISK_BLOCK); k; (k--)) {
+        c = sf_fat_next(c);
+        if (((c < 2u) || (c >= 0xFF0u)))
+            return false;
+    }
+    *lba = (((DATA_SEC + ((c - 2u) * SPB)) + ((off % SYSDISK_BLOCK) / SEC)));
+    return true;
+}
+bool sysdisk_file_read(const char *path, uint32_t off, uint8_t *dst,
+                       uint32_t len) {
+    uint32_t lba;
+    if ((!sysdisk_file_lba(path, off, (&lba))))
+        return false;
+    for (uint32_t o = 0; (o < len); (o += SEC)) {
+        if ((o && (((off + o) % SYSDISK_BLOCK) == 0u))) { // 次のクラスタ
+            const unsigned c =
+                sf_fat_next((unsigned)((((lba - 1u) - DATA_SEC) / SPB) + 2u));
+            if (((c < 2u) || (c >= 0xFF0u)))
+                return false;
+            lba = ((DATA_SEC + ((c - 2u) * SPB)));
+        }
+        sf_sec_read((lba++), (dst + o));
+    }
     return true;
 }
 // lba から 4KB（1 クラスタ）を読む（書き溜めも見る）

@@ -16,6 +16,8 @@ bool isofs_stream(const char *path, const usbfat_stream_t *s);
 void isofs_stream_resume(void);
 void isofs_stream_cancel(void);
 bool isofs_busy(void);
+void isofs_use_vimg(
+    int slot); // 仮想 CD-ROM スロット（-1 = 物理 CD、0..3 = 仮想 CD。2026-12-06）
 void isofs_device_gone(void); // 光学ドライブが外れた（usbufi から）
 
 #endif

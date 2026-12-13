@@ -215,6 +215,9 @@ int mb_pause(void); // シグナルが来るまで眠る（POSIX の pause。202
 int mb_sleep_until(uint64_t at_us);
 uint64_t mb_now_us(void);
 void mb_set_slice_us(uint32_t us); // 既定のタイムスライス（0 = 回さない）
+// タスクごとのタイムスライス（0 = 既定）。同じ優先度に CPU を使い切るタスクが
+// いても、ほかのタスクが走れるように（2026-12-13）
+void mb_task_set_slice_us(mb_task_t *t, uint32_t us);
 // ---- 短い排他（割り込みも止める。中で待たない）----
 uint32_t mb_lock(void);
 void mb_unlock(uint32_t saved);

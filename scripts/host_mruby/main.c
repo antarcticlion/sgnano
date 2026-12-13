@@ -67,6 +67,10 @@ bool rbmachine_mrb_init(mrb_state *mrb);
 bool rbkernel_mrb_init(mrb_state *mrb);
 bool rbtime_mrb_init(mrb_state *mrb);
 bool rbfile_mrb_init(mrb_state *mrb);
+bool rbipc_mrb_init(mrb_state *mrb);
+// POSIX IPC（2026-12-12）: ホストでは持ち主は 1 つ、止める頼みは来ない
+const void *rb_ipc_owner(void) { static char own; return &own; }
+bool rb_stop_requested(void) { return false; }
 extern const char rbfile_mrb_prelude[];
 void rbm_host_dump(void);
 
@@ -135,6 +139,7 @@ int main(int argc, char **argv) {
     rbkernel_mrb_init(mrb);
     rbtime_mrb_init(mrb);
     rbfile_mrb_init(mrb);
+    rbipc_mrb_init(mrb);
     mrb_load_string(mrb, rbfile_mrb_prelude);
     if (report(mrb)) { printf("prelude failed\n"); return 2; }
     mrb_ccontext *c = mrb_ccontext_new(mrb);

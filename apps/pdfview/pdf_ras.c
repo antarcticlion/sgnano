@@ -95,7 +95,7 @@ static void raster(pdf_ras_t *r, bool eo, uint16_t color) {
             float sy = y + (s + 0.5f) / SS;
             int n = 0;
             for (int i = 0; i < r->ne; i++) {
-                pdf_edge_t *e = &r->e[i];
+                const pdf_edge_t *e = &r->e[i];
                 if (sy < e->y0 || sy >= e->y1)
                     continue;
                 xs[n * 2] = e->x0 + (sy - e->y0) * (e->x1 - e->x0) / (e->y1 - e->y0);

@@ -1,7 +1,7 @@
 # sgnano の外部実行ファイル（SGX）の ABI と使い方
 
 sgnano のファームとは別に組み、USB ストレージなどに置いて走らせるプログラム（**外部実行ファイル、拡張子 `.sgx`**）の作り方と、
-ファームの機能を使うための口（ABI）の説明。版は **ABI 5.36**（2026-12-05。5.36 = 画像の書き出し・EXIF・変形 `gfx_image_save` / `gfx_image_exif` / `gfx_image_xform`、5.35 = IME の文節と候補の窓 `ime_bunsetsu_*` / `ime_view_*`、5.34 = Core 0 の取得の待ち `core_stat_wait`、5.33 = PDF のベクタ文字（`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` / `gfx_font_subset`）、5.32 = オブジェクトの回転・拡大縮小 `lr_obj_set_transform` / `lr_obj_get_transform`、5.31 = M7 のアフィン面を BG0〜3 から選ぶ `lr_m7_set_plane` / `lr_m7_get_plane`、5.30 = IME の候補をアプリが描く口、5.29 = `gfx_text_rotate`、5.28 = `gfx_text_texture`、5.27 = `gfx_text_shadow`、5.26 = `gfx_text_outline`、5.25 = `gfx_text_alpha`、5.24 = `gfx_font_file`、5.23 = 画面モード 8・9（ローレゾの SNES Mode 7 風アフィン面）と `lr_m7_*`、5.22 = モード 6 の 31kHz 256x224 表示、5.21 = ローレゾ BG 4 面・オブジェクト優先度 5 段階、5.20 = `SGX_MODE_LR_FIXED`、5.19・5.18・5.17 も 2026-11-24、5.16 は 2026-11-22、5.15・5.14・5.13 は 2026-11-20、5.12 は 2026-11-17、5.11 は 2026-11-16、5.10・5.9・5.8・5.7 は 2026-11-15、5.6 は 2026-11-14、5.5・5.4・5.3 は 2026-11-13、5.2 は 2026-11-11、5.1 は 2026-11-11、5.0 は 2026-11-11、4.2 は 2026-11-07、4.1 は 2026-11-06、4.0 は 2026-11-06、3.5 は 2026-11-06、3.4 は 2026-11-04、3.3 は 2026-11-04、3.2 は 2026-11-03、3.1 は 2026-11-02、3.0 は 2026-10-31、2.0 は 2026-10-31、1.8 は 2026-10-30、1.7 は 2026-10-30、1.6 は 2026-10-29、1.5 は 2026-10-29、1.4 は 2026-10-29、1.3 は 2026-10-28、1.2 は 2026-10-28、1.1 は 2026-10-25、1.0 は 2026-10-24）。
+ファームの機能を使うための口（ABI）の説明。版は **ABI 5.42**（2026-12-12。5.42 = POSIX IPC に倣う共有メモリ・メッセージキュー・セマフォ・ミューテックス `ipc_*`、5.41 = 文字選択ダイアログ `char_select` と異体字の一覧 `gfx_font_ivs`、5.40 = Shift_JIS の 2 バイト文字を Unicode へ `sjis_to_ucs`、5.39 = FB をモードに合わせた大きさで確保する `fb_acquire_ex`、5.38 = `set_mode` の印 `SGX_MODE_BM240`（モード 7 のビットマップを 320x240x8 に）、5.37 = 共通ファイル選択ダイアログ `file_select`、5.36 = 画像の書き出し・EXIF・変形 `gfx_image_save` / `gfx_image_exif` / `gfx_image_xform`、5.35 = IME の文節と候補の窓 `ime_bunsetsu_*` / `ime_view_*`、5.34 = Core 0 の取得の待ち `core_stat_wait`、5.33 = PDF のベクタ文字（`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` / `gfx_font_subset`）、5.32 = オブジェクトの回転・拡大縮小 `lr_obj_set_transform` / `lr_obj_get_transform`、5.31 = M7 のアフィン面を BG0〜3 から選ぶ `lr_m7_set_plane` / `lr_m7_get_plane`、5.30 = IME の候補をアプリが描く口、5.29 = `gfx_text_rotate`、5.28 = `gfx_text_texture`、5.27 = `gfx_text_shadow`、5.26 = `gfx_text_outline`、5.25 = `gfx_text_alpha`、5.24 = `gfx_font_file`、5.23 = 画面モード 8・9（ローレゾの SNES Mode 7 風アフィン面）と `lr_m7_*`、5.22 = モード 6 の 31kHz 256x224 表示、5.21 = ローレゾ BG 4 面・オブジェクト優先度 5 段階、5.20 = `SGX_MODE_LR_FIXED`、5.19・5.18・5.17 も 2026-11-24、5.16 は 2026-11-22、5.15・5.14・5.13 は 2026-11-20、5.12 は 2026-11-17、5.11 は 2026-11-16、5.10・5.9・5.8・5.7 は 2026-11-15、5.6 は 2026-11-14、5.5・5.4・5.3 は 2026-11-13、5.2 は 2026-11-11、5.1 は 2026-11-11、5.0 は 2026-11-11、4.2 は 2026-11-07、4.1 は 2026-11-06、4.0 は 2026-11-06、3.5 は 2026-11-06、3.4 は 2026-11-04、3.3 は 2026-11-04、3.2 は 2026-11-03、3.1 は 2026-11-02、3.0 は 2026-10-31、2.0 は 2026-10-31、1.8 は 2026-10-30、1.7 は 2026-10-30、1.6 は 2026-10-29、1.5 は 2026-10-29、1.4 は 2026-10-29、1.3 は 2026-10-28、1.2 は 2026-10-28、1.1 は 2026-10-25、1.0 は 2026-10-24）。
 
 - 見出し: `sdk/sgx/include/sgx_api.h`（口の定義はこれがすべて。この文書は使い方と決まりごと）
 - 組む道具: `sdk/sgx/`（リンカの台本 `sgx.ld`・始まり `sgx_crt0.c`・libc の口 `sgx_libc.c`・CMake の `sgx.cmake`・像を作る `sgx_link.py`）
@@ -163,7 +163,7 @@ C++ の静的な初期化（`.init_array`）は入口の前に呼ぶ。
 ### 5.3 画面
 
 画面モードは `SGX_MODE_*`（0 表示なし・1 テキスト・2 テキスト + RGB555 の FB・3 + ローレゾ + CLUT8・4 + ローレゾ + CLUT4・5 テキスト + ローレゾ・
-6 ローレゾだけ・7 テキスト（25 行）+ 320x200x8 のビットマップ・8 テキスト + ローレゾ + M7・9 ローレゾ + M7）。
+6 ローレゾだけ・7 テキスト（25 行。320x240 は 30 行）+ 320x200x8 のビットマップ（5.38 の `SGX_MODE_BM240` で 320x240x8）・8 テキスト + ローレゾ + M7・9 ローレゾ + M7）。
 `set_mode(m | SGX_MODE_NO_TEXT)` はテキスト面を閉じて SRAM を約 52KB 空ける。モード 8・9 は **BG0 を SNES Mode 7 風のアフィン面**にする（§5.35）。
 
 | 群 | 関数 |
@@ -504,7 +504,7 @@ PT8211 のポートごとに独立したリング（4KB = 44.1kHz で約23ms）�
 ### 5.22 ページ切替ダブルバッファ（4.10、2026-11-10）
 
 モード 7 のビットマップを 2 枚持ち、表示面をフレームの境目で入れ替える。`bm_back` / `bm_present` の
-64KB コピーとは別の口（コピーしないので、PSRAM のビットマップでも 60Hz を保てる）。
+64,000 / 76,800 B コピーとは別の口（コピーしないので、PSRAM のビットマップでも 60Hz を保てる）。
 
 | 関数 | 中身 |
 |---|---|
@@ -545,6 +545,7 @@ PT8211 のポートごとに独立したリング（4KB = 44.1kHz で約23ms）�
 | `SGX_MODE_LR_FIXED`（0x8000、5.20） | ローレゾ面をパターン 16KB（256 タイル）・パレット 8 本の決まった大きさで開く。印が無いとき（と `SGX_MODE_LR_SMALL`）は、SRAM が空いていれば大きく取る（パターン 128KB・パレット 64 本まで）。SRAM の空きに左右されない形で測りたいとき（CPU パワーの計測）や、SRAM をほかへ回したいときに。BG の面の数は `SGX_MODE_LR_ONE_BG` で決まる |
 | `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4`（0x40000 / 0x80000、5.21） | ローレゾ面を BG 3 面 / 4 面で開く（面ごとにマップが 8KB 増える）。`SGX_MODE_LR_ONE_BG` と同時なら 1 面。BG2・BG3 の表示とスクロールは `lr_bg_set` / `lr_bg_get`（`lr_ctrl()` の決まった形は BG0・BG1 だけ）。`lr_map(plane)`・`raster_lowres(y, plane, …)`・`raster_wave(plane, …)` は plane 0〜3。BG2・BG3 のラスタの表は使ったときだけ SRAM から取る（5.8KB） |
 | `SGX_MODE_LR_256`（0x100000、5.22） | モード 6 のローレゾ面を **256x224** にする（31kHz の 640x480 タイミングのまま HSYNC を止めずに中央 512x448 で表示。上下 16 ライン・左右 64 画素の黒枠。マップは 64x64 のまま `(0,0)` から 32x28 タイルが表示される）。15kHz では 256x224 ネイティブタイミング、24kHz は 224 行が入らないためエラーを返す。`video_info()` の `lr_w` / `lr_h` で現在のローレゾ面の見える大きさ（画素）を取得できる |
+| `SGX_MODE_BM240`（0x200000、5.38） | モード 7 のビットマップを **320x240x8**（76,800 B/枚）にする。31kHz の 640x480 の全画面（上下の余白なし）に縦横 2 倍で出る。`SGX_MODE_NO_TEXT` と組み合わせると 2 枚（153,600 B）を要求し、取れなければ 1 枚で開く。テキストを出すときは 30 行の面で 1 枚。24kHz はエラー。5.37 以前のファームはこの印を無視する（320x200 のまま。`abi_minor >= 38` で確かめる） |
 | モード 8・9（5.23） | `SGX_MODE_TEXT_LR_M7`（8）・`SGX_MODE_LR_M7`（9）。BG0 を SNES Mode 7 風のアフィン面にする（§5.35）。BG1〜3 は通常のタイル面。`SGX_MODE_NO_TEXT` で 8 をテキストなしにできる。`SGX_MODE_LR_ONE_BG` / `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4` と組み合わせられる。テキスト面のある 8 は 31k/24k、テキストなしの 9 は 15kHz ネイティブも |
 | `SGX_MODE_FREQ_31K`（0x00000、5.17） | 31kHz タイミング（既定、640x480 / 320x240 等） |
 | `SGX_MODE_FREQ_24K`（0x10000、5.17） | 24kHz タイミング（PC-98 基準、640x400 / 320x200 等）。終了時は起動前のタイミングへ自動復帰 |
@@ -713,7 +714,7 @@ adc_capture(46, 47, buf, 4096);
 
 ### 5.28 FB のプリミティブ描画（5.3、2026-11-13）
 
-FB のプリミティブ描画を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末尾）。描く先 `t` は `SGX_GFX_FB`（いまの書き込みページ）・
+`SPEC_gfx.md` の描画を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h` の末尾）。描く先 `t` は `SGX_GFX_FB`（いまの書き込みページ）・
 `SGX_GFX_BITMAP`（モード 7）・`SGX_GFX_BITMAP_BACK`（後ろのページ）・`gfx_image_new` / `gfx_image_load` が返す番号（16 から）。
 状態（ペン・ブラシ・背景・ROP・塗りの規則・アンチエイリアス・切り抜き・行列・フォント・文字の色）は描く先ごとに持ち、プログラムが
 終わると既定へ戻り、画像は返す。色はその面の値（`gfx_rgb` で作れる）。点は `int32_t` の (x, y) の対。パスの座標は 24.8 の固定小数点、
@@ -822,7 +823,7 @@ FB のプリミティブ描画を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h
 
 ### 5.35 M7（5.23、2026-11-29）
 
-ローレゾ面の **BG0 を SNES Mode 7 風のアフィン面**にする。画面モード 8（テキスト + ローレゾ + M7）・9（ローレゾ + M7）で使う。詳しくは `lowres_extended_guide.md`。
+ローレゾ面の **BG0 を SNES Mode 7 風のアフィン面**にする。画面モード 8（テキスト + ローレゾ + M7）・9（ローレゾ + M7）で使う。仕様は `SPEC_lowres_m7.md`。
 **【追記 2026-12-03】5.31 から BG0〜3 のうち 1 面を選べる（既定は BG0。§5.43）。**
 
 | 関数 | 中身 |
@@ -946,7 +947,7 @@ FB のプリミティブ描画を `gfx_*` で出す（`sdk/sgx/include/sgx_api.h
   1 回）と `draw_obj_xf()`（コア 1 の描画）。倍率の表は 16 ビットの上位 8 ビット
   （符号付き）を番号にし、下位 8 ビットで補間する。
 - 試験 `scripts/test_obj_xform.py`、実機 `apps/testapp/objxform.c`、ベンチマーク
-  `apps/testapp/xfbench.c`。詳しくは `lowres_extended_guide.md`。
+  `apps/testapp/xfbench.c`。仕様は `SPEC_lowres_obj_xform.md`。
 
 ### 5.45 PDF のベクタ文字（5.33、2026-12-04）
 
@@ -1018,6 +1019,158 @@ JPEG・TIFF・WebP・PNG の EXIF の向き（Orientation）は読むときに�
 - 末尾に足しただけなので、5.35 以前のプログラムはそのまま動く。使う前に `size` でこの欄があるか確かめる。
 - 5.34 以前のファームでは表に無いので、`size` で確かめる（`offsetof(sgx_api_t, ime_view_window)`）。
 
+### 5.49 共通ファイル選択ダイアログ（5.37、2026-12-06）
+
+ファイラーとは独立に、SGX アプリからドライブ切替・ディレクトリ移動・拡張子フィルタ付きのファイル選択画面（モード 1・80×30 テキスト UI）を開いてファイル 1 つを選ばせる共通部品（`src/sgx/sgx_file_select.c`）。
+
+| 関数 | 中身 |
+|---|---|
+| `int file_select(const char *title, const char *start_dir, const char *exts, uint32_t flags, char *out_path, uint32_t out_size)` | ファイル選択画面を開き、選ばれた絶対パス（`A:/...`）を `out_path` へ書き込む。戻り値は `1` = 選択確定、`0` = ESC キャンセル、負 = `-SGX_E*`。`title`・`start_dir`・`exts`（`","` / `";"` 区切りの拡張子フィルタ、例 `".e98,.img,.fdi,.hdi"`）は `NULL` 可、`flags` は予約（0）。作業場（256 項目の一覧バッファ）は PSRAM から一時確保して終了時に解放する |
+
+- 操作: 上下/PgUp/PgDn で移動、Enter でフォルダ移動または確定、BS で親フォルダへ、Left/Right/Tab でドライブ切替、F1 で拡張子フィルタ ON/OFF、ESC でキャンセル。
+- 末尾に足しただけなので、5.36 以前のプログラムはそのまま動く。使う前に `size` でこの欄があるか確かめる（`offsetof(sgx_api_t, file_select)`）。
+
+### 5.50 モード 7 の 320x240 ビットマップ（5.38、2026-12-07）
+
+モード 7 のビットマップを、31kHz の 640x480 の全画面に出す **320x240x8**（1 画素 1 バイト、76,800 B/枚）にする。
+既存の 320x200x8 はそのまま（印を付けなければ今までどおり）。
+
+```c
+sgx->set_mode(SGX_MODE_TEXT_BM8 | SGX_MODE_BM240 | SGX_MODE_NO_TEXT);
+```
+
+| もの | 中身 |
+|---|---|
+| `SGX_MODE_BM240`（0x200000） | `set_mode` に足す印。モード 7 のビットマップの高さを 240 にする |
+| `SGX_BM240_W` / `SGX_BM240_H` | 320 / 240（画素） |
+| `bm_vram()` / `bm_back()` / `bm_page_flip()` / `bm_flush()` / `bm_present_from()` | 開いたビットマップの大きさ（320 x 高さ）を使う。高さは 200 でも 240 でも同じ関数 |
+
+- 31kHz 専用。24kHz（400 ライン）は 240 を 2 倍にすると入らないので `set_mode` がエラーを返す。
+- テキスト面を出さない（`SGX_MODE_NO_TEXT`）ときは、ちらつきを避けるために **2 枚**（153,600 B）を開くときに一緒に取る。
+  取れなければ 1 枚（76,800 B）で開く（1 枚のときは `bm_page_back()` が NULL を返す）。このときのちらつき対策（表示が読んだ行の後ろを書く）はまだ無い。
+- テキスト面を出すときは 30 行（480 / 16）の面を開き、ビットマップは 1 枚（76,800 + 約 56KB）。2 枚 + 30 行は SRAM に入らない。
+- `bm_vram()` の行の並びは `y * 320 + x`。`bm_palette` の 256 色は今までと同じ。
+- OSD（再生時間・操作・エラー）はアプリがビットマップへ直接描く（テキスト面は開かない）。`bm_page_flip` を使うときは、
+  裏の面に映像と OSD を描いてから切り替える。
+- 5.37 以前のファームは `SGX_MODE_BM240` を無視して 320x200 で開く。アプリは `sgx_api_t.abi_minor >= 38` で確かめる。
+
+### 5.51 FB をモードの大きさで確保する（5.39、2026-12-08）
+
+`fb_acquire` の 1 ページの大きさを指定できるようにした。モード 3（CLUT8）は 300KB、モード 4（CLUT4）は
+150KB で足りるので、モードに合わせて小さく取ると PSRAM の空きが増える（PC-98 エミュレータの 4MB RAM 用）。
+
+```c
+int pages = sgx->fb_acquire_ex(2, 640u * 480u); // 2 ページ x 300KB = 600KB
+```
+
+| もの | 中身 |
+|---|---|
+| `fb_acquire_ex(pages, page_bytes)` | `fb_acquire` と同じだが、1 ページの大きさを `page_bytes` で指定する。0 = 既定の RGB555 640x480x2 = 600KB |
+| モード 3（CLUT8） | `640x480` = 300KB/ページ |
+| モード 4（CLUT4） | `640x480/2` = 150KB/ページ |
+
+- 確保済みの FB と大きさが違うときは失敗する（先に `fb_release` すること）。
+- 5.38 以前のファームは `fb_acquire_ex` が無い（`sgx_api_t.abi_minor >= 39` で確かめる）。
+
+### 5.52 Shift_JIS の 2 バイト文字を Unicode へ（5.40、2026-12-09）
+
+ファイラーが持っている Shift_JIS（cp932）の表を、ほかのプログラムからも使えるようにした。
+表（22KB）をアプリごとに持たずに済む（pcemu の DOS/V 画面の日本語表示で使う）。
+
+```c
+uint32_t u = sgx->sjis_to_ucs(0x82, 0xB1); // 'こ' = U+3053（変換できなければ 0）
+```
+
+| もの | 中身 |
+|---|---|
+| `sjis_to_ucs(lead, trail)` | cp932 の 2 バイト文字なら Unicode（BMP）を返す。変換できなければ 0 |
+
+- 半角カナ（0xA1..0xDF）は 2 バイトではないので、呼び手が `0xFF61 + (b - 0xA1)` で直す。
+- 5.39 以前のファームは無い（`sgx_api_t.abi_minor >= 40` で確かめる）。
+
+### 5.53 文字選択ダイアログと異体字（5.41、2026-12-12）
+
+一覧から字を選ぶ・1 つの字の異体字（IVS）を選ぶための、ファームの共通の窓。FB（モード 2・3・4・7）に
+`ipa_mj` で描く。GJ の字（第 16 面の私用領域）は `Fonts.cfg` の `fallback=` のフォントで描き、一覧も
+そのフォントの cmap から作る（ファームに GJ の表は持たない）。テキスト面の IME は ROM フォントで描くので、
+GJ の字も異体字も出せない。それでアプリが呼ぶ窓にした。
+
+```c
+char b[16];
+int n = sgx->char_select("Fumit", cp, 0, b, sizeof b);              // 一覧
+int m = sgx->char_select("Fumit", 0x845B, SGX_CS_VARIANTS, b, sizeof b); // 葛 の異体字
+uint32_t vs[32];
+unsigned k = sgx->gfx_font_ivs(SGX_GFX_FB, 0x845B, vs, 32);          // いまのフォントの異体字
+```
+
+| もの | 中身 |
+|---|---|
+| `char_select(title, cp, flags, out, out_size)` | 選んだ字を UTF-8 で `out` に（終わりに 0）。戻り値はバイト数、やめたら 0、`ipa_mj` が無ければ `-SGX_ENOENT` |
+| flags `0` | 一覧。記号・ひらがな・カタカナ・漢字・GJ（Tab で替える）。`cp` のある所から始める（0 なら漢字の頭）。異体字のある字は淡い黄色、V でその字の異体字へ |
+| flags `SGX_CS_VARIANTS` | `cp` の異体字だけ（先頭は `cp` そのもの）。選ぶと基底の字 + セレクタ。無ければ `-SGX_ENOENT` |
+| `gfx_font_ivs(t, cp, vs, max)` | 描く先 `t` のいまのフォント（インストールの索引）にある `cp` の異体字のセレクタを並べ、数を返す（`vs` が NULL でも数える）。ROM のフォント・索引の無いフォントは 0 |
+
+- 窓はフォントと描く先の状態を変える。戻ったら呼び手が描き直す。
+- キー: 矢印・PgUp/PgDn・Home/End で選ぶ、Enter で決定、ESC でやめる（異体字の窓から一覧に戻る）。
+- GJ の字は PUP の順に並ぶ。GJ 名の順とは GJ009175 から先が食い違うので、GJ 名は出さない。
+- 5.40 以前のファームは無い（`sgx_api_t.abi_minor >= 41` で確かめる）。
+
+### 5.54 POSIX IPC（5.42、2026-12-12）
+
+POSIX の共有メモリ・メッセージキュー・名前付きセマフォに倣う口と、名前で開けるミューテックス。
+プログラム（SGX・Ruby・MicroPython・SG BASIC・シェル）どうしで、名前でつながる。中身は `src/ipc/ipc.c`
+で、3 言語とシェルのコマンド（`ipcs` `ipcrm` `shm` `mq` `sem`）も同じものを使う。`mmap` は無い
+（MMU が無いので、共有メモリは番地をそのまま返す）。
+
+```c
+int s = sgx->ipc_shm_open("/frame", SGX_IPC_CREAT, 4096);
+uint32_t n;
+uint8_t *p = sgx->ipc_shm_addr(s, &n);                 // 誰が開いても同じ番地
+int q = sgx->ipc_mq_open("jobs", SGX_IPC_CREAT, 16, 64);
+sgx->ipc_mq_send(q, "hello", 5, 3, SGX_WAIT_FOREVER);  // 優先度 3
+char b[64]; unsigned pr;
+int len = sgx->ipc_mq_receive(q, b, sizeof b, &pr, 100000); // 0.1 秒まで待つ
+int m = sgx->ipc_mutex_open("lock", SGX_IPC_CREAT);
+sgx->ipc_mutex_lock(m, SGX_WAIT_FOREVER); /* ... */ sgx->ipc_mutex_unlock(m);
+```
+
+| もの | 中身 |
+|---|---|
+| 名前 | 1〜31 文字の印字できる ASCII（空白と `/` を除く）。頭の `/` は付けても付けなくても同じ。種類ごとに別の名前の空間 |
+| `ipc_shm_open(name, flags, size)` | 口を返す。`SGX_IPC_CREAT` で無ければ作る（`size` バイト、0 で埋める。2MB まで）。`SGX_IPC_EXCL` を重ねるとあれば `-SGX_EEXIST`。開くだけなら `size` は 0 |
+| `ipc_shm_addr(h, &size)` | 番地と大きさ。PSRAM のキャッシュを通らない窓なので、どのコア・タスクから見ても同じ中身。閉じた口は NULL |
+| `ipc_mq_open(name, flags, maxmsg, msgsize)` | 作るときの 0 は既定（10 個・256 バイト）。256 個・8KB・合わせて 256KB まで |
+| `ipc_mq_send(h, msg, len, prio, timeout_us)` | 優先度 0〜31。いっぱいなら待つ。`len > msgsize` は `-SGX_EMSGSIZE` |
+| `ipc_mq_receive(h, buf, size, &prio, timeout_us)` | 優先度の高いものから、同じ優先度は来た順。戻り値はバイト数。`size < msgsize` は `-SGX_EMSGSIZE` |
+| `ipc_mq_getattr(h, &attr)` | `maxmsg` `msgsize` `curmsgs` |
+| `ipc_sem_open(name, flags, value)` | 名前付き（`name` が NULL なら名前なし）のセマフォ。値は 32767 まで |
+| `ipc_sem_wait(h, timeout_us)` / `ipc_sem_post(h)` / `ipc_sem_getvalue(h)` | post で上限を越えると `-SGX_EINVAL` |
+| `ipc_mutex_open(name, flags)` | 名前付き（NULL なら名前なし）のミューテックス。同じタスクは入れ子で取れる（取った回数だけ unlock で外す）。外せるのは取ったタスクだけ（ほかは `-SGX_EPERM`） |
+| `ipc_mutex_lock(h, timeout_us)` / `ipc_mutex_unlock(h)` | |
+| `ipc_close(h)` | 口を閉じる。持っていたミューテックスは返す |
+| `ipc_unlink(kind, name)` | 名前を消す（`kind` 0 はどの種類でも）。開いている口はそのまま使え、最後の口を閉じたとき中身を返す |
+| `ipc_list(out, max)` | 名前の一覧（`sgx_ipc_info_t`）。戻り値は全部の数 |
+
+- 待つ口の `timeout_us`: 0 は待たない（いっぱい・空・取れないなら `-SGX_ETIMEDOUT`）、`SGX_WAIT_FOREVER` はいつまでも。
+  待つ間は眠る。止める頼み（ESC・シェルの `ends`）が来たら待ちをやめてプログラムを止める。
+- 名前は 32 個（4 種類を合わせて）、口はファーム全体で 64 個。足りなければ `-SGX_ENOMEM`。
+- 名前の付いたものは、誰も開いていなくても `ipc_unlink` まで残る（POSIX と同じ）。プログラムが終わると、その
+  プログラムの口は閉じ、持っていたミューテックスは返す（優先度の継承は無い）。
+- 中身は PSRAM。待ちの仕組みだけ SRAM（1 つ 32 バイト）。
+- Core 0 のサブタスクからは使えない（`-SGX_ENOTSUP`）。
+- 5.41 以前のファームは無い（`sgx_api_t.abi_minor >= 42` で確かめる）。
+- 誤りの番号 `SGX_ETIMEDOUT` `SGX_EBADF` `SGX_EMSGSIZE` `SGX_EPERM` `SGX_EINTR` を末尾に足した。
+- 試し: ホスト `scripts/test_ipc.py`、実機 `S:/bin/ipctest.sgx`（`apps/abitest/ipctest.c`）と `samples/ipc/`
+  （4 言語を混ぜてシェルから同時に走らせる `s2.csh`〜`s5.csh`: 数の取り合い・優先度つきの
+  送り受け・ミューテックスを持ったままの終わり・待ちの途中の `ends`。S: の `S:/ipc` に置いて `source`）。
+
+- 2026-12-12: **5.42**（α4）。POSIX IPC の `ipc_*` 16 個を表の末尾に追加（§5.54）。5.41 以前のプログラムはそのまま動く。
+- 2026-12-12: **5.41**（α4）。`char_select` と `gfx_font_ivs` を表の末尾に追加（§5.53）。5.40 以前のプログラムはそのまま動く。
+- 2026-12-09: **5.40**（α4）。`sjis_to_ucs` を表の末尾に追加（§5.52）。5.39 以前のプログラムはそのまま動く。
+- 2026-12-08: **5.39**（α4）。`fb_acquire_ex` を表の末尾に追加（§5.51）。5.38 以前のプログラムはそのまま動く。
+- 2026-12-07: **5.38**（α4）。`set_mode` の印 `SGX_MODE_BM240`（モード 7 のビットマップを 320x240x8 に。§5.50）を追加。表は 5.37 と同じ。5.37 以前のプログラムはそのまま動く（印を付けなければ 320x200）。
+- 2026-12-06: **5.37**（α4）。`file_select` を表の末尾に追加（§5.49）。5.36 以前のプログラムはそのまま動く。
+- 2026-12-05: **5.36**（α3）。`gfx_image_save` / `gfx_image_exif` / `gfx_image_xform` を表の末尾に追加（§5.48）。5.35 以前のプログラムはそのまま動く。
 - 2026-12-04: **5.35**（α3）。`ime_bunsetsu_count` / `ime_bunsetsu_selected` / `ime_bunsetsu_text` / `ime_view_count` /
   `ime_view_item` / `ime_view_selected` / `ime_view_select` / `ime_view_window` を表の末尾に追加（§5.47）。5.34 以前の
   プログラムはそのまま動く。
@@ -1050,10 +1203,10 @@ JPEG・TIFF・WebP・PNG の EXIF の向き（Orientation）は読むときに�
   `S:/SystemSettings/Fonts.cfg` の名前・フォルダも使う。**【追記 2026-12-02】使うには
   ファイラーのメニュー「フォントをインストール」で索引 `<フォント名>.ivs` を作る**
   （表と版は 5.24 のまま。索引が無いフォントは `-SGX_ENOENT`）。5.23 以前のプログラムはそのまま動く。
-- 2026-11-29: **5.23**（α3）。画面モード 8 `SGX_MODE_TEXT_LR_M7`・9 `SGX_MODE_LR_M7` と、BG0 の M7 `lr_m7_set_affine` / `lr_m7_set_matrix` / `lr_m7_set_line` / `lr_m7_clear_lines` / `lr_m7_begin` / `lr_m7_commit` / `lr_m7_set_over` / `lr_m7_get_over`、`SGX_LR_M7_WRAP` / `SGX_LR_M7_TRANSPARENT` を表の末尾に追加。5.22 以前のプログラムはそのまま動く。
+- 2026-11-29: **5.23**（α3、`SPEC_lowres_m7.md`）。画面モード 8 `SGX_MODE_TEXT_LR_M7`・9 `SGX_MODE_LR_M7` と、BG0 の M7 `lr_m7_set_affine` / `lr_m7_set_matrix` / `lr_m7_set_line` / `lr_m7_clear_lines` / `lr_m7_begin` / `lr_m7_commit` / `lr_m7_set_over` / `lr_m7_get_over`、`SGX_LR_M7_WRAP` / `SGX_LR_M7_TRANSPARENT` を表の末尾に追加。5.22 以前のプログラムはそのまま動く。
 - 2026-11-29: **5.22**（α3）。モード 6 の 31kHz 256x224 表示（`set_mode` の印 `SGX_MODE_LR_256` 0x100000: 640x480 タイミングのまま HSYNC を止めずに中央 512x448 で表示。15kHz は 256x224 ネイティブ、24kHz はエラー）と、`sgx_video_info_t` 末尾の `lr_w` / `lr_h`（ローレゾ面の見える大きさ。5.21 以前のバイナリには従来通り 44 バイトのみ書き込むため後方互換）。テストは `apps/testapp/mode6_256.c`。5.21 以前のプログラムはそのまま動く。
-- 2026-11-29: **5.21**（α3）。ローレゾ面の BG を 4 面まで（`set_mode` の印 `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4`）、面ごとの表示とスクロール `lr_bg_set(plane, enable, sx, sy)` / `lr_bg_get(plane, &enable, &sx, &sy)` を表の末尾に、オブジェクトの優先度を 5 段階（`attr` の bit15 `SGX_LR_OBJ_PRI_EXT`: 立っていれば 3 + bit10-11、2・3 は描画しない）。重ねる順は T = max(面数, 2) として手前から「優先度 T 以上（大きい順）> BG0 > 優先度 T-1 > BG1 > … > BG(T-1) > 優先度 0」で、面数 2 以下は今までの並び（一番手前に 3・4 を足しただけ）。5.20 以前のプログラムはそのまま動く（bit15 を立てていなければ見た目も変わらない）。
-- 2026-11-28: **5.20**。`set_mode` の印 `SGX_MODE_LR_FIXED`（0x8000）: ローレゾ面をパターン 16KB・パレット 8 本の決まった大きさで開く。常駐コードの動的ロードで SRAM が空いたぶん、CPU パワーの計測のローレゾ面が 32KB から 64KB に大きくなり、計算の SRAM が減って測り比べがそろわなかった（ユーザー指示）。表は 5.19 と同じ。5.19 以前のプログラムはそのまま動く。
+- 2026-11-29: **5.21**（α3、`SPEC_lowres_bg4.md`）。ローレゾ面の BG を 4 面まで（`set_mode` の印 `SGX_MODE_LR_BG3` / `SGX_MODE_LR_BG4`）、面ごとの表示とスクロール `lr_bg_set(plane, enable, sx, sy)` / `lr_bg_get(plane, &enable, &sx, &sy)` を表の末尾に、オブジェクトの優先度を 5 段階（`attr` の bit15 `SGX_LR_OBJ_PRI_EXT`: 立っていれば 3 + bit10-11、2・3 は描画しない）。重ねる順は T = max(面数, 2) として手前から「優先度 T 以上（大きい順）> BG0 > 優先度 T-1 > BG1 > … > BG(T-1) > 優先度 0」で、面数 2 以下は今までの並び（一番手前に 3・4 を足しただけ）。5.20 以前のプログラムはそのまま動く（bit15 を立てていなければ見た目も変わらない）。
+- 2026-11-28: **5.20**。`set_mode` の印 `SGX_MODE_LR_FIXED`（0x8000）: ローレゾ面をパターン 16KB・パレット 8 本の決まった大きさで開く。常駐コードの動的ロード（`SPEC_dynload.md`）で SRAM が空いたぶん、CPU パワーの計測のローレゾ面が 32KB から 64KB に大きくなり、計算の SRAM が減って測り比べがそろわなかった（ユーザー指示）。表は 5.19 と同じ。5.19 以前のプログラムはそのまま動く。
 - 2026-11-24: **5.19**。Core 1 タスクから Core 0 サブタスクを起動する `task_create_core0`、`core_id`、`core_stat_sub` を表の末尾に追加し、`sgx_task_info_t.core` を追加（§5.34）。3 言語クラスライブラリにも `core_id` / `tasks` / `core_stat` を追加。テストは `apps/abitest/c0test.c`・`apps/cpubench/cpubench.c`。5.18 以前のプログラムはそのまま動く。
 - 2026-11-24: **5.18**。モード 2 フレームバッファの動的解放・再確保 `fb_release()` / `fb_acquire(pages)` を表の末尾に追加（§5.33）。テストは `apps/abitest/fbreltest.c`。5.17 以前のプログラムはそのまま動く。
 
@@ -1095,7 +1248,7 @@ JPEG・TIFF・WebP・PNG の EXIF の向き（Orientation）は読むときに�
   `sgx_store_config_t`・`sgx_store_stats_t`・`SGX_STORE_*`）と `SGX_EBUSY` を表の末尾に追加（§5.16）。**3.x で組んだ `.sgx` はそのまま動く**（`SGX_ABI_COMPAT_MAJOR`）。
   ファームの側: `.sgx` をファイルから置き場へ直に読む（ファイラー・シェルの 1MB の上限と、像の 2 倍の PSRAM を使っていたのをやめた）。
   シェルの子の起動の誤りは理由ごとの番号（PSRAM が足りない = `SGX_ENOMEM`）。exFAT・NTFS の書き込みの作業場を PSRAM から取ったとき返し損ねていた（`appmem.c`）のも直した。
-  sgnano_povray（POV-Ray 3.7 の移植）の素案から決めた。素案のオーバーレイ（固定スロットへのコードの入れ替え）と `.SGX4` の入れ物は
+  sgnano_povray（POV-Ray 3.7 の移植）の素案 `SPEC_sgx4_overlay_store.md` から決めた。素案のオーバーレイ（固定スロットへのコードの入れ替え）と `.SGX4` の入れ物は
   4.0 には入れない（POV-Ray のコードが約 1.4MB と測れて、常駐で収まるため。要るときに 4.x で足す）。§9
 - 2026-11-06: **3.5**。stderr へ書く `term_write_err` を表の末尾に追加（§5.15）。3.4 で組んだ `.sgx` はそのまま動く
 - 2026-11-04: **3.4**。シェルから組み込みトラッカーを開く `request_tracker` を表の末尾に追加。3.3 で組んだ `.sgx` はそのまま動く
@@ -1113,7 +1266,7 @@ JPEG・TIFF・WebP・PNG の EXIF の向き（Orientation）は読むときに�
 - 2026-10-31: **2.0**（ユーザー判断で 1.x を区切った）。表の並び・意味は 1.8 と同じで、`SGX_ABI_MAJOR` を 2、`SGX_ABI_MINOR` を 0 にした。
   ファームは major の違うプログラムを読み込まないので、**1.x で組んだ `.sgx` は 2.0 のファームでは動かない（組み直す）**。2.0 で組んだものも 1.x のファームでは動かない。
   `sgx_libc.c` は倍精度の表（`double_funcs`）を「major が 2 以上か minor が 1 以上」で使う（2.0 で minor が 0 に戻るため）。
-  手元の SGX アプリ（`apps/` のすべてと `sgnano_tracker`）を 2.0 で組み直した
+  `~/Project` の SGX アプリ（`apps/` のすべてと `sgnano_tracker`）を 2.0 で組み直した
 - 2026-10-30: 1.8。ローレゾのオブジェクトのアルファを削除。`attr` bit15 と `attr2` bit8-15 は予約（0 にすること）
 - 2026-10-30: 1.7。`sock_open` / `sock_open_tls` / `sock_start_tls` / `sock_write` / `sock_read` / `sock_close` / `sock_closed` / `sock_error` / `sock_available` / `sock_peer`（TCP / TLS 1.2）と、`fft` / `fft_real`（2〜4096 点）を表の末尾に追加。見本は `apps/abitest`。1.7 で組んだものは 1.6 以前のファームでは読み込まない（1.6 で組んだものは 1.7 のファームで動く）
 - 2026-10-29: 1.6。ローレゾのオブジェクトにアルファを追加（2026-10-30 の 1.8 で削除。いまは不透明のみ）
@@ -1136,7 +1289,7 @@ JPEG・TIFF・WebP・PNG の EXIF の向き（Orientation）は読むときに�
 
 ## 9. ABI 4.0 の決め方（2026-11-06）
 
-sgnano_povray の素案（<https://github.com/antarcticlion/sgnano_povray>）を読み、次のように決めた。
+sgnano_povray の素案（`~/Project/sgnano_povray/SPEC_sgx4_overlay_store.md`）を読み、次のように決めた。
 
 | 素案 | 4.0 | わけ |
 |---|---|---|

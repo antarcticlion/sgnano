@@ -1,0 +1,21 @@
+# pcemu 設定ファイル（.epc）の見本
+# 値が絶対パス（A:/...）でなければ、このファイルのあるフォルダからの相対パス。
+# 書式は 98 エミュレータの .e98 と同じ（key = value、# と ; はコメント）。
+
+# フロッピー（0 = A:, 1 = B:）
+fd0 = A:/pcemu/dos621_1.img
+# fd1 = A:/pcemu/dos621_2.img
+
+# ハードディスク（0 = C:, 1 = D:）
+hd0 = A:/pcemu/hdd.img
+# hd1 = A:/pcemu/hdd2.img
+
+# メモリ（1024..16384 KB、既定 4096）
+ram_kb = 8192
+
+# 起動ドライブ（auto / fd0 / hd0）
+boot = auto
+
+# sgnano のネイティブドライブを DOS のドライブとして見せる（D:..Z:）
+# net_drive = Z
+# net_root = A:/

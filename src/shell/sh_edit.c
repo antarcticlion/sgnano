@@ -434,24 +434,20 @@ static bool is_sep(uint32_t c) {
              (c == '`')));
 }
 
-static void complete(const char *prompt, bool listing) {
-    unsigned ws = lp;
-    while (((ws > 0) && (!is_sep(lb[(ws - 1u)]))))
-        ws--;
-    bool first = true;
+// 語の頭 ws がコマンドの位置か（前が ; | & ` か行の頭。空白と ( は飛ばす）
+static bool cmp_is_first(unsigned ws) {
     for (unsigned i = ws; (i > 0); (i--)) {
         const uint32_t c = lb[(i - 1u)];
         if ((((c == ' ') || (c == '\t')) || (c == '(')))
             continue;
-        if (((((c == ';') || (c == '|')) || (c == '&')) || (c == '`')))
-            break;
-        first = false;
-        break;
+        return (((((c == ';') || (c == '|')) || (c == '&')) || (c == '`')));
     }
-    char word[LMAX * 4u + 1u];
-    to_utf8((&lb[ws]), (lp - ws), word, sizeof word);
+    return true;
+}
+
+// 打った語をフォルダの部分（/ まで。X: は X:/）と名前の頭に分ける
+static void cmp_split(const char *word, char *dirpart, char *base) {
     const char *slash = strrchr(word, '/');
-    char dirpart[LMAX * 4u + 1u], base[LMAX * 4u + 1u];
     if (slash) {
         memcpy(dirpart, word, ((size_t)(slash - word) + 1u));
         dirpart[((slash - word) + 1)] = 0;
@@ -465,6 +461,71 @@ static void complete(const char *prompt, bool listing) {
         dirpart[0] = 0;
         strcpy(base, word);
     }
+}
+
+// 候補の共通の頭の長さ（大文字小文字を区別しない）
+static size_t cmp_common(const names_t *m) {
+    size_t common = strlen(m->v[0]);
+    for (unsigned i = 1; (i < m->n); (i++)) {
+        size_t k = 0;
+        while ((((k < common) && m->v[i][k]) &&
+                (lower(m->v[i][k]) == lower(m->v[0][k]))))
+            k++;
+        common = k;
+    }
+    return common;
+}
+
+// 候補の名前を入れる。空白などは \ で逃がし、UTF-8 は字ごとに
+static void cmp_insert_name(const char *p) {
+    for (; (*p); (p++)) {
+        if (strchr(" &;|()'\"", (*p)))
+            insert_str("\\");
+        if (((uint8_t)(*p) >= 0x80u)) {
+            const char *q = p;
+            // 続きのバイトは 3 つまで（壊れた UTF-8 で t[8] を越えていた。
+            // 監査 M2-9）
+            while (((((uint8_t)q[1] & 0xC0u) == 0x80u) && ((q - p) < 3)))
+                q++;
+            char t[8];
+            memcpy(t, p, ((size_t)(q - p) + 1u));
+            t[((q - p) + 1)] = 0;
+            insert_str(t);
+            p = q;
+        } else {
+            const char one[2] = {(*p), 0};
+            insert_str(one);
+        }
+    }
+}
+
+// 打った語（lb[ws, lp)）を dirpart + 置き換えの字に替え、カーソルの後ろ
+// （rest）を戻す。カーソルは置き換えの後ろ
+static void cmp_replace(unsigned ws, const char *dirpart, const char *add,
+                        const names_t *one, const uint32_t *rest,
+                        unsigned rn) {
+    ln = ws;
+    lp = ws;
+    insert_str(dirpart);
+    if (one) {
+        cmp_insert_name(one->v[0]);
+        insert_str((one->dir[0] ? "/" : " "));
+    } else
+        insert_str(add);
+    const unsigned keep = lp;
+    insert_cps(rest, rn);
+    lp = keep;
+}
+
+static void complete(const char *prompt, bool listing) {
+    unsigned ws = lp;
+    while (((ws > 0) && (!is_sep(lb[(ws - 1u)]))))
+        ws--;
+    const bool first = cmp_is_first(ws);
+    char word[LMAX * 4u + 1u];
+    to_utf8((&lb[ws]), (lp - ws), word, sizeof word);
+    char dirpart[LMAX * 4u + 1u], base[LMAX * 4u + 1u];
+    cmp_split(word, dirpart, base);
     names_t m = {0};
     filt_t f = {(&m), base};
     if ((first && (!dirpart[0])))
@@ -476,65 +537,310 @@ static void complete(const char *prompt, bool listing) {
         names_free((&m));
         return;
     }
-    // 打った語（lb[ws, lp)）を候補の綴りに置き換える。カーソルの後ろはそのまま残す
+    // 打った語を候補の綴りに置き換える。カーソルの後ろはそのまま残す
     uint32_t *rest = rest_buf;
     const unsigned rn = ((ln - lp));
     memcpy(rest, (&lb[lp]), (sizeof(uint32_t) * rn));
-    if ((listing || (m.n > 1u))) {
+    if (((!listing) && (m.n == 1u)))
+        cmp_replace(ws, dirpart, NULL, (&m), rest, rn);
+    else {
         // 共通の頭まで足す。足せなければ候補を並べる
-        size_t common = strlen(m.v[0]);
-        for (unsigned i = 1; (i < m.n); (i++)) {
-            size_t k = 0;
-            while ((((k < common) && m.v[i][k]) &&
-                    (lower(m.v[i][k]) == lower(m.v[0][k]))))
-                k++;
-            common = k;
-        }
+        const size_t common = cmp_common((&m));
         if (((common > strlen(base)) && (!listing))) {
             char add[300];
             snprintf(add, sizeof add, "%.*s", (int)common, m.v[0]);
-            ln = ws;
-            lp = ws;
-            insert_str(dirpart);
-            insert_str(add);
-            const unsigned keep = lp;
-            insert_cps(rest, rn);
-            lp = keep;
+            cmp_replace(ws, dirpart, add, NULL, rest, rn);
         } else
             list_matches((&m), prompt);
-    } else {
-        ln = ws;
-        lp = ws;
-        insert_str(dirpart);
-        for (const char *p = m.v[0]; (*p); (p++)) { // 空白などは \ で逃がす
-            if ((((((((((*p) == ' ') || ((*p) == '&')) || ((*p) == ';')) ||
-                     ((*p) == '|')) ||
-                    ((*p) == '(')) ||
-                   ((*p) == ')')) ||
-                  ((*p) == '\'')) ||
-                 ((*p) == '"')))
-                insert_str("\\");
-            if (((uint8_t)(*p) >= 0x80u)) {
-                const char *q = p;
-                // 続きのバイトは 3 つまで（壊れた UTF-8 で t[8] を越えていた。監査 M2-9）
-                while (((((uint8_t)q[1] & 0xC0u) == 0x80u) && ((q - p) < 3)))
-                    q++;
-                char t[8];
-                memcpy(t, p, ((size_t)(q - p) + 1u));
-                t[((q - p) + 1)] = 0;
-                insert_str(t);
-                p = q;
-            } else {
-                const char one[2] = {(*p), 0};
-                insert_str(one);
-            }
-        }
-        insert_str((m.dir[0] ? "/" : " "));
-        const unsigned keep = lp;
-        insert_cps(rest, rn);
-        lp = keep;
     }
     names_free((&m));
+}
+
+// 行の編集の続き（edit_line の 1 つのキーの結果）。EL_GO は行の編集を続ける
+#define EL_GO (-1000)
+
+// 履歴をたどる状態: nav は「いま出している履歴の位置」（h_count = 打っている行）
+typedef struct {
+    unsigned nav;
+    bool navigating;
+    char prefix[LMAX * 4u + 1u];
+    char saved[LMAX * 4u + 1u];
+} hnav_t;
+
+// 未確定の字をカーソルの位置に、候補の窓を重ねる（2026-11-15）。描いたら true。
+// 画面の無いシェルの表には無い（監査 M2-10）
+static bool el_ime_draw(void) {
+    if ((!(SA->ime_composing && SA->ime_composing())))
+        return false;
+    unsigned row, c;
+    term_cursor_pos((&row), (&c));
+    if ((c >= term_cols()))
+        c = ((term_cols() - 1u));
+    (void)SA->ime_draw(c, row, (term_cols() - c),
+                       ((SGX_T_FG(15) | SGX_T_BG_TRANS) | SGX_T_UNDER));
+    return true;
+}
+
+// IME が先に見る（Ctrl+Space でオン・オフ。確定した字は行へ。2026-11-15）。
+// IME が取ったキーなら true
+static bool el_ime_key(int k) {
+    char c[1024]; // 長い文をまとめて確定しても末尾を落とさない
+    if ((!(SA->ime_key && SA->ime_key(k, c, sizeof c))))
+        return false;
+    if (c[0])
+        insert_str(c);
+    return true;
+}
+
+// バックログを見るキー（PgUp・PgDn・Shift+上下）。取ったキーなら true。
+// 見ている最中のほかのキーは見るのをやめ、ESC はそこで捨てる
+static bool el_backlog_key(int k) {
+    const bool shift = SA->key_down(SGX_KEY_SHIFT);
+    if (((k == SGX_KEY_PGUP) || (shift && (k == SGX_KEY_UP)))) {
+        term_view_scroll(((k == SGX_KEY_PGUP) ? ((int)term_rows() - 1) : 1));
+        return true;
+    }
+    if (((k == SGX_KEY_PGDN) || (shift && (k == SGX_KEY_DOWN)))) {
+        term_view_scroll(
+            ((k == SGX_KEY_PGDN) ? (-((int)term_rows() - 1)) : -1));
+        return true;
+    }
+    if (term_view_active()) {
+        term_view_reset();
+        if ((k == SGX_KEY_ESC))
+            return true;
+    }
+    return false;
+}
+
+// 履歴を上へ: 打ちかけの頭で始まり、いまの行と違うものを探す
+static void hist_up(hnav_t *h) {
+    unsigned i = h->nav;
+    while ((i > 0)) {
+        i--;
+        const char *s = hist_at(i);
+        if (((!strncmp(s, h->prefix, strlen(h->prefix))) &&
+             strcmp(s, h->saved))) {
+            h->nav = i;
+            set_line(s);
+            return;
+        }
+    }
+}
+
+// 履歴を下へ: 無ければ打ちかけの行へ戻る
+static void hist_down(hnav_t *h) {
+    unsigned i = h->nav;
+    while (((i + 1u) < h_count)) {
+        i++;
+        const char *s = hist_at(i);
+        if ((!strncmp(s, h->prefix, strlen(h->prefix)))) {
+            h->nav = i;
+            set_line(s);
+            return;
+        }
+    }
+    h->nav = h_count;
+    set_line(h->saved);
+}
+
+// 履歴をたどるキー（上・下・Ctrl-P・Ctrl-N）。取ったキーなら true
+static bool el_history_key(int k, bool use_history, hnav_t *h) {
+    const bool up = (((k == SGX_KEY_UP) || (k == 0x10)));
+    if (((!up) && (!((k == SGX_KEY_DOWN) || (k == 0x0E))))) {
+        h->navigating = false;
+        return false;
+    }
+    if ((!use_history))
+        return true;
+    if ((!h->navigating)) {
+        to_utf8(lb, lp, h->prefix, sizeof h->prefix);
+        to_utf8(lb, ln, h->saved, sizeof h->saved);
+        h->nav = h_count;
+        h->navigating = true;
+    }
+    if (up)
+        hist_up(h);
+    else
+        hist_down(h);
+    return true;
+}
+
+// lb[i] を消して詰める
+static void el_delete_at(unsigned i) {
+    memmove((&lb[i]), (&lb[(i + 1u)]), (sizeof(uint32_t) * ((ln - i) - 1u)));
+    ln--;
+}
+
+// lb[from..to) を切り取って kill_buf へ（Ctrl-K・Ctrl-U・Ctrl-W）。カーソルは from
+static void el_kill(unsigned from, unsigned to) {
+    kill_n = ((to - from));
+    memcpy(kill_buf, (&lb[from]), (sizeof(uint32_t) * kill_n));
+    memmove((&lb[from]), (&lb[to]), (sizeof(uint32_t) * (ln - to)));
+    ln -= kill_n;
+    lp = from;
+}
+
+// Ctrl-W: カーソルの前の語（前の空白も）の頭
+static unsigned word_start(void) {
+    unsigned s = lp;
+    while (((s > 0) && (lb[(s - 1u)] == ' ')))
+        s--;
+    while (((s > 0) && (lb[(s - 1u)] != ' ')))
+        s--;
+    return s;
+}
+
+// カーソルを動かすキー。取ったキーなら true
+static bool el_move_key(int k) {
+    if (((k == SGX_KEY_LEFT) || (k == 0x02))) {
+        if ((lp > 0))
+            lp--;
+    } else if (((k == SGX_KEY_RIGHT) || (k == 0x06))) {
+        if ((lp < ln))
+            lp++;
+    } else if (((k == SGX_KEY_HOME) || (k == 0x01)))
+        lp = 0;
+    else if (((k == SGX_KEY_END) || (k == 0x05)))
+        lp = ln;
+    else
+        return false;
+    return true;
+}
+
+// 字を消す・切り取る・貼るキー。取ったキーなら true
+static bool el_edit_key(int k) {
+    switch (k) {
+    case SGX_KEY_BS:
+        if ((lp > 0)) {
+            el_delete_at((lp - 1u));
+            lp--;
+        }
+        return true;
+    case SGX_KEY_DEL:
+        if ((lp < ln))
+            el_delete_at(lp);
+        return true;
+    case 0x0B:
+        el_kill(lp, ln);
+        return true;
+    case 0x15:
+        el_kill(0, lp);
+        return true;
+    case 0x17:
+        el_kill(word_start(), lp);
+        return true;
+    case 0x19:
+        insert_cps(kill_buf, kill_n);
+        return true;
+    default:
+        return false;
+    }
+}
+
+// ESC: 端末の答え（ESC [ ... R など、先読みに積んだもの）はキーではないので
+// 読み捨てる。ESC だけなら行を消す
+static void el_esc(void) {
+    if (((kq_head != kq_tail) &&
+         (((kq[kq_head] == '[') || (kq[kq_head] == ']')) ||
+          (kq[kq_head] == 'O')))) {
+        kq_head = (((kq_head + 1u) % KQ));
+        while ((kq_head != kq_tail)) {
+            const int c = kq[kq_head];
+            kq_head = (((kq_head + 1u) % KQ));
+            if (((c >= 0x40) && (c <= 0x7E)))
+                break;
+        }
+        return;
+    }
+    ln = ((lp = 0));
+}
+
+// 画面を消して、行を上に描き直す（Ctrl-L）
+static void el_clear_screen(const char *prompt) {
+    unsigned r, col;
+    term_clear_to_backlog();
+    term_outs(prompt);
+    term_cursor_pos((&r), (&col));
+    srow = (int)r;
+    scol = col;
+}
+
+// 行を終えるキー（Enter・Ctrl-C・空の行の Ctrl-D）。終えたら返す値、ほかは EL_GO
+static int el_finish_key(int k, const char *prompt, char *buf, unsigned max) {
+    if (((k == SGX_KEY_ENTER) || (k == 0x0A))) {
+        lp = ln;
+        redraw();
+        term_outs_nolog("\r\n");
+        const unsigned n = to_utf8(lb, ln, buf, max);
+        SA->log(prompt, (unsigned)strlen(prompt));
+        SA->log(buf, n);
+        SA->log("\r\n", 2);
+        return (int)n;
+    }
+    if ((k == 0x03)) {
+        lp = ln;
+        redraw();
+        term_outs("^C\r\n");
+        buf[0] = 0;
+        return -2;
+    }
+    if (((k == 0x04) && (ln == 0))) {
+        term_outs("\r\n");
+        return -1;
+    }
+    return EL_GO;
+}
+
+// ほかのキー（Ctrl-D・Ctrl-L・ESC・Tab・字）
+static void el_other_key(int k, const char *prompt, bool last_tab) {
+    switch (k) {
+    case 0x04: // 行の途中は字を消す。行の終わりは候補を並べる（csh と同じ）
+        if ((lp < ln))
+            el_delete_at(lp);
+        else
+            complete(prompt, true);
+        break;
+    case 0x0C:
+        el_clear_screen(prompt);
+        break;
+    case SGX_KEY_ESC:
+        el_esc();
+        break;
+    case SGX_KEY_TAB:
+        complete(prompt, last_tab);
+        break;
+    default:
+        if ((((k >= 0x20) && (k < 0x7F)) || (k >= 0x100))) {
+            const uint32_t cp = (uint32_t)k;
+            insert_cps((&cp), 1);
+        }
+        break;
+    }
+}
+
+// 1 つのキーを行に当てる。行を終えたら返す値、ほかは EL_GO
+static int el_key(int k, const char *prompt, char *buf, unsigned max,
+                  bool use_history, hnav_t *h, bool *last_tab) {
+    if (el_ime_key(k)) {
+        h->navigating = false;
+        *last_tab = false;
+        return EL_GO;
+    }
+    if (el_backlog_key(k))
+        return EL_GO;
+    if (el_history_key(k, use_history, h)) {
+        if (use_history) // 履歴を使わない行の上下は何もしない（Tab の続きも残す）
+            *last_tab = false;
+        return EL_GO;
+    }
+    const int r = el_finish_key(k, prompt, buf, max);
+    if ((r != EL_GO))
+        return r;
+    if (((!el_move_key(k)) && (!el_edit_key(k))))
+        el_other_key(k, prompt, (*last_tab));
+    *last_tab = ((k == SGX_KEY_TAB));
+    return EL_GO;
 }
 
 int edit_line(const char *prompt, char *buf, unsigned max, bool use_history) {
@@ -549,233 +855,27 @@ int edit_line(const char *prompt, char *buf, unsigned max, bool use_history) {
     srow = (int)r;
     scol = col;
     ln = ((lp = 0));
-    // 履歴をたどる状態: nav は「いま出している履歴の位置」（h_count = 打っている行）
-    unsigned nav = h_count;
-    bool navigating = false;
-    char prefix[LMAX * 4u + 1u] = "";
-    char saved[LMAX * 4u + 1u] = "";
+    hnav_t h; // 前と同じくスタックに（.bss に置くと SRAM が 8KB 減る）
+    h.nav = h_count;
+    h.navigating = false;
+    h.prefix[0] = 0;
+    h.saved[0] = 0;
     bool last_tab = false;
     bool ime_drew = false;
     for (;;) {
         redraw();
-        if (ime_drew) {
+        // IME の字と窓は端末の写しに直接書かれる。全部を送り直して消す
+        if (ime_drew)
             term_force_redraw();
-            ime_drew = false;
-        } // IME の字と窓は端末の写しに直接書かれる。全部を送り直して消す
         if (sh_draw_ok())
             term_flush();
-        if ((SA->ime_composing && SA->ime_composing())) { // 未確定の字をカーソルの位置に、候補の窓を重ねる（2026-11-15）。画面の無いシェルの表には無い（監査 M2-10）
-            unsigned row, c;
-            term_cursor_pos((&row), (&c));
-            if ((c >= term_cols()))
-                c = ((term_cols() - 1u));
-            (void)SA->ime_draw(c, row, (term_cols() - c),
-                               ((SGX_T_FG(15) | SGX_T_BG_TRANS) | SGX_T_UNDER));
-            ime_drew = true;
-        }
+        ime_drew = el_ime_draw();
         const int k = sh_key(true);
         if ((k < 0))
             return -1;
-        { // IME が先に見る（Ctrl+Space でオン・オフ。確定した字は行へ。2026-11-15）
-            char c[256];
-            if ((SA->ime_key && SA->ime_key(k, c, sizeof c))) {
-                if (c[0])
-                    insert_str(c);
-                navigating = false;
-                last_tab = false;
-                continue;
-            }
-        }
-        // バックログを見る
-        const bool shift = SA->key_down(SGX_KEY_SHIFT);
-        if (((k == SGX_KEY_PGUP) || (shift && (k == SGX_KEY_UP)))) {
-            term_view_scroll(
-                ((k == SGX_KEY_PGUP) ? ((int)term_rows() - 1) : 1));
-            continue;
-        }
-        if (((k == SGX_KEY_PGDN) || (shift && (k == SGX_KEY_DOWN)))) {
-            term_view_scroll(
-                ((k == SGX_KEY_PGDN) ? (-((int)term_rows() - 1)) : -1));
-            continue;
-        }
-        if (term_view_active()) {
-            term_view_reset();
-            if ((k == SGX_KEY_ESC))
-                continue;
-        }
-        const bool tab = ((k == SGX_KEY_TAB));
-        if (((((k == SGX_KEY_UP) || (k == 0x10)) || (k == SGX_KEY_DOWN)) ||
-             (k == 0x0E))) {
-            if ((!use_history))
-                continue;
-            const bool up = (((k == SGX_KEY_UP) || (k == 0x10)));
-            if ((!navigating)) {
-                to_utf8(lb, lp, prefix, sizeof prefix);
-                to_utf8(lb, ln, saved, sizeof saved);
-                nav = h_count;
-                navigating = true;
-            }
-            if (up) {
-                unsigned i = nav;
-                while ((i > 0)) {
-                    i--;
-                    const char *h = hist_at(i);
-                    if (((!strncmp(h, prefix, strlen(prefix))) &&
-                         strcmp(h, saved))) {
-                        nav = i;
-                        set_line(h);
-                        break;
-                    }
-                }
-            } else {
-                unsigned i = nav;
-                bool found = false;
-                while (((i + 1u) < h_count)) {
-                    i++;
-                    const char *h = hist_at(i);
-                    if ((!strncmp(h, prefix, strlen(prefix)))) {
-                        nav = i;
-                        set_line(h);
-                        found = true;
-                        break;
-                    }
-                }
-                if ((!found)) {
-                    nav = h_count;
-                    set_line(saved);
-                }
-            }
-            last_tab = false;
-            continue;
-        }
-        navigating = false;
-        switch (k) {
-        case SGX_KEY_ENTER:
-        case 0x0A: {
-            lp = ln;
-            redraw();
-            term_outs_nolog("\r\n");
-            const unsigned n = to_utf8(lb, ln, buf, max);
-            SA->log(prompt, (unsigned)strlen(prompt));
-            SA->log(buf, n);
-            SA->log("\r\n", 2);
-            return (int)n;
-        }
-        case 0x03:
-            lp = ln;
-            redraw();
-            term_outs("^C\r\n");
-            buf[0] = 0;
-            return -2;
-        case 0x04:
-            if ((ln == 0)) {
-                term_outs("\r\n");
-                return -1;
-            }
-            if ((lp < ln)) {
-                memmove((&lb[lp]), (&lb[(lp + 1u)]),
-                        (sizeof(uint32_t) * ((ln - lp) - 1u)));
-                ln--;
-            } else
-                complete(
-                    prompt,
-                    true); // 行の終わりの Ctrl-D: 候補を並べる（csh と同じ）
-            break;
-        case SGX_KEY_BS:
-            if ((lp > 0)) {
-                memmove((&lb[(lp - 1u)]), (&lb[lp]),
-                        (sizeof(uint32_t) * (ln - lp)));
-                lp--;
-                ln--;
-            }
-            break;
-        case SGX_KEY_DEL:
-            if ((lp < ln)) {
-                memmove((&lb[lp]), (&lb[(lp + 1u)]),
-                        (sizeof(uint32_t) * ((ln - lp) - 1u)));
-                ln--;
-            }
-            break;
-        case SGX_KEY_LEFT:
-        case 0x02:
-            if ((lp > 0))
-                lp--;
-            break;
-        case SGX_KEY_RIGHT:
-        case 0x06:
-            if ((lp < ln))
-                lp++;
-            break;
-        case SGX_KEY_HOME:
-        case 0x01:
-            lp = 0;
-            break;
-        case SGX_KEY_END:
-        case 0x05:
-            lp = ln;
-            break;
-        case 0x0B:
-            kill_n = ((ln - lp));
-            memcpy(kill_buf, (&lb[lp]), (sizeof(uint32_t) * kill_n));
-            ln = lp;
-            break;
-        case 0x15:
-            kill_n = lp;
-            memcpy(kill_buf, lb, (sizeof(uint32_t) * kill_n));
-            memmove(lb, (&lb[lp]), (sizeof(uint32_t) * (ln - lp)));
-            ln -= lp;
-            lp = 0;
-            break;
-        case 0x17: {
-            unsigned s = lp;
-            while (((s > 0) && (lb[(s - 1u)] == ' ')))
-                s--;
-            while (((s > 0) && (lb[(s - 1u)] != ' ')))
-                s--;
-            kill_n = ((lp - s));
-            memcpy(kill_buf, (&lb[s]), (sizeof(uint32_t) * kill_n));
-            memmove((&lb[s]), (&lb[lp]), (sizeof(uint32_t) * (ln - lp)));
-            ln -= ((lp - s));
-            lp = s;
-            break;
-        }
-        case 0x19:
-            insert_cps(kill_buf, kill_n);
-            break;
-        case 0x0C: { // 画面を消して、行を上に描き直す
-            term_clear_to_backlog();
-            term_outs(prompt);
-            term_cursor_pos((&r), (&col));
-            srow = (int)r;
-            scol = col;
-            break;
-        }
-        case SGX_KEY_ESC:
-            // 端末の答え（ESC [ ... R など、先読みに積んだもの）はキーではないので読み捨てる。ESC だけなら行を消す
-            if (((kq_head != kq_tail) &&
-                 (((kq[kq_head] == '[') || (kq[kq_head] == ']')) ||
-                  (kq[kq_head] == 'O')))) {
-                kq_head = (((kq_head + 1u) % KQ));
-                while ((kq_head != kq_tail)) {
-                    const int c = kq[kq_head];
-                    kq_head = (((kq_head + 1u) % KQ));
-                    if (((c >= 0x40) && (c <= 0x7E)))
-                        break;
-                }
-                break;
-            }
-            ln = ((lp = 0));
-            break;
-        case SGX_KEY_TAB:
-            complete(prompt, last_tab);
-            break;
-        default:
-            if ((((k >= 0x20) && (k < 0x7F)) || (k >= 0x100))) {
-                const uint32_t cp = (uint32_t)k;
-                insert_cps((&cp), 1);
-            }
-            break;
-        }
-        last_tab = tab;
+        const int res =
+            el_key(k, prompt, buf, max, use_history, (&h), (&last_tab));
+        if ((res != EL_GO))
+            return res;
     }
 }

@@ -42,7 +42,9 @@ MODBIT = {'S': 0x100, 'C': 0x200, 'A': 0x400}
 def keycodes():
     """src/input/keycode.h の #define KEY_X 値（2026-10-05、ファイラーの特殊キー）"""
     d = {}
-    for m in re.finditer(r'#define\s+(KEY_[A-Z0-9_]+)\s+(\S+)', read('src/input/keycode.h')):
+    # 整形で値が次の行に回った #define（\ で続ける）もつなげて読む（2026-12-13）
+    src = re.sub(r'\\\n', ' ', read('src/input/keycode.h'))
+    for m in re.finditer(r'#define\s+(KEY_[A-Z0-9_]+)\s+(\S+)', src):
         v = m.group(2)
         mf = re.match(r'KEY_F\((\d+)\)', v)
         d[m.group(1)] = 0x80 + int(mf.group(1)) if mf else int(v, 0) if re.match(r'0x|\d', v) else None
@@ -79,6 +81,10 @@ def table_keys(path, table):
         sys.exit('table %s not found in %s' % (table, path))
     return [tok_to_key(k) for k in re.findall(r'\{\s*' + KEYTOK + r'\s*,\s*\d+\s*,\s*k_\w+\s*\}', m.group(1))]
 
+def unwrap(s):
+    """整形で 2 行に分かれた KEY_F(\n 12) を 1 つにする（2026-12-13）"""
+    return re.sub(r'(KEY_(?:SHIFT_)?F)\(\s*(\d+)\s*\)', r'\1(\2)', s)
+
 def func_cases(path, signature):
     """関数の本体（次のトップレベルの関数まで）にある case のキーを返す"""
     s = read(path)
@@ -86,7 +92,7 @@ def func_cases(path, signature):
     if i < 0:
         sys.exit('%s not found in %s' % (signature, path))
     j = s.find('\n}', i)
-    body = s[i:j]
+    body = unwrap(s[i:j])
     toks = re.findall(r'(?:case\s+|key\s*==\s*|rich\s*==\s*)' + KEYTOK, body)   # case X: と key / rich == X
     return list(dict.fromkeys(tok_to_key(k) for k in toks))
 
@@ -97,12 +103,13 @@ def range_cases(path, start, end):
     j = s.find(end, i)
     if i < 0 or j < 0:
         sys.exit('%s .. %s not found in %s' % (start, end, path))
-    toks = re.findall(r'(?:case\s+|key\s*==\s*|rich\s*==\s*)' + KEYTOK, s[i:j])
+    # 表の行 {キー, SC_...}（ビュアーのスクロール、2026-12-13）も拾う
+    toks = re.findall(r'(?:case\s+|key\s*==\s*|rich\s*==\s*|\{\s*(?=[^,]+,\s*SC_))' + KEYTOK, unwrap(s[i:j]))
     return list(dict.fromkeys(tok_to_key(k) for k in toks))
 
 GROUPS = [   # (見出し, キーの出どころ)。テスト用アプリ（映像・ローレゾ・音源・診断の表）は 2026-10-17 にビルドから外したので載せない
     ('ファイラー（起動直後）', lambda: range_cases('src/filer/filer.c', '// ---- キー（2026-10-17', '// ---- キーここまで')),
-    ('ビュアー（テキスト・ダンプ）', lambda: func_cases('src/filer/ftext.c', 'bool ftext_key(')),
+    ('ビュアー（テキスト・ダンプ）', lambda: range_cases('src/filer/ftext.c', '// ---- ビュアーのキー（2026-12-13', '// ---- ビュアーのキーここまで')),
 ]
 DISPATCH = []
 
@@ -131,7 +138,7 @@ DESC = {
         'i': 'ドライブの情報（Shift+F2。USB の文字列・INQUIRY・VPD・4K セクタか。HDD は ATA の IDENTIFY）',
         'k': '★ フォルダを作る（Shift+F5）。名前を打って Enter',
         'n': '★ 新しいファイル（0 バイト）を作る（Ctrl+F1）。名前を打って Enter。削除の確かめでは「消さない」',
-        'h': '★ シェル sgsh（Shift+F6。csh のサブセット。exit / Ctrl-D で戻る、help でコマンド）',
+        'h': '★ シェル sgsh（F6 / Shift+F6。csh のサブセット。exit / Ctrl-D で戻る、help でコマンド）',
         'j': 'FDD・LS-120・CD の媒体を取り出す（CD の再生中は止めてから）',
         'x': '★ 実行（F2）: カーソルのファイルを開く・実行する（Enter と同じ）',
         0x7F: '★ カーソルのファイルを消す（y で確かめる。フォルダは中身ごと。FAT・exFAT・NTFS）', 'y': '削除の確かめ: 消す', 'Y': '削除の確かめ: 消す',
@@ -147,7 +154,7 @@ DESC = {
         0x469: 'Ruby の REPL（Alt+I / Ctrl+F5）', 0x46D: '.rb をコンパイルして .mrb を書き出す（Alt+M / Ctrl+F10）', 0x470: 'MicroPython の REPL（Alt+P / Ctrl+Alt+F6）', 0x472: 'ZMODEM で PC から受け取る（Alt+R / Alt+F9）', 0x473: 'ZMODEM で PC へ送る（Alt+S / Alt+F10）',
         'u': 'USB の EP の一覧（F10）を出している間: 手で列挙し直す', 'U': 'USB の EP の一覧（F10）を出している間: 手で列挙し直す',
         0x81: '★ ヘルプ（F1）', 0x82: '★ 実行（F2。画像の表示中は FB の表示 オン/オフ）', 0x83: '★ コピー（F3。画像の表示中はテキスト面の表示 オン/オフ）',
-        0x84: '★ 削除（F4）', 0x85: '★ 名前を変える（F5）', 0x86: 'FB の表示ページを回す（画像の表示中。一覧では未割り当て）', 0x87: 'FB を 0 で消す', 0x88: 'FB の明るさを 1/2 にする（RGB555）', 0x8A: 'USB のエンドポイントと LAN の状態（F10）',
+        0x84: '★ 削除（F4）', 0x85: '★ 名前を変える（F5）', 0x86: '★ シェル sgsh（F6。画像の表示中は FB の表示ページを回す）', 0x87: 'FB を 0 で消す', 0x88: 'FB の明るさを 1/2 にする（RGB555）', 0x8A: 'USB のエンドポイントと LAN の状態（F10）',
         0x8B: '時計（F11。NTP で合わせた日本時間。s ですぐ合わせる）', 0x8C: '表計算 SGCALC（F12）',
         0xA1: '属性を変える（Shift+F1。画像の表示中は属性の見本）', 0xA2: 'ドライブの情報（Shift+F2。画像の表示中は FB を消す）', 0xA3: '移動（Shift+F3。画像の表示中は FB を 1/2 の明るさに）', 0xA4: 'フォルダを削除（Shift+F4。画像の表示中は EDID）',
         0x9B: '★ コンテキストメニュー（カーソルの項目にできる操作を小さな窓に。上下で選ぶ・Enter で決定・ESC でやめる。中身は S:/SystemSettings/ContextMenu.cfg）', 0x20D: 'コンテキストメニュー（メニューキーと同じ）',

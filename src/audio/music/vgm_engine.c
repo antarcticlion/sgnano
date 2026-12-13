@@ -523,31 +523,40 @@ static void ds_tick(void) {
     }
 }
 
-// ---------------- 開く ----------------
-static void chips_open(void) {
-    const uint32_t c_opm = (clk(0x30)),
-                   c_spcm = (clk(0x38));
-    const uint32_t c_opn = (clk(0x44)),
-                   c_oki = (clk(0x90));
-    const uint32_t c_sn = (clk(0x0C)),
-                   c_ym2612 = (clk(0x2C)); // bit30 = 2 台目、bit31 = YM3438
-    // YM2610・NES は bit31 が印（B 版・FDS）なので、clk() で上限だけ確かめて印は残す
-    const uint32_t c_ym2610 =
-                       (clk(0x4C) ? (hdr(0x4C) & 0x7FFFFFFFu) : 0u),
-                   c_nes = (clk(0x84) ? (hdr(0x84) & 0x7FFFFFFFu) : 0u);
-    const uint32_t c_msm = (clk(0xF0));
-    const uint32_t c_ym2608 = (clk(0x48)),
-                   c_ym3812 = (clk(0x50));
-    const uint32_t c_ym3526 = (clk(0x54)),
-                   c_ymf262 = (clk(0x5C));
-    const uint32_t c_c140 = (clk(0xA8)),
-                   c_huc = (clk(0xA4));
-    const uint32_t c_k051 = (clk(0x9C));
-    const uint32_t c_oki6295 = (clk(0x98)),
-                   c_k054539 = (clk(0xA0));
-    uint32_t c_c352 = (clk(0xDC));
-    const uint8_t c352_div = hdr8(0xD6);
-    uint32_t c_ssg = (clk(0x74));
+// ヘッダのクロック（clk() は大きすぎる値をログに出すので、元の順に 1 回ずつ読む）
+typedef struct {
+    uint32_t opm, spcm, opn, oki, sn, ym2612, ym2610, nes, msm, ym2608, ym3812;
+    uint32_t ym3526, ymf262, c140, huc, k051, oki6295, k054539, c352, ssg;
+} chip_clk_t;
+
+static void chips_open_clocks(chip_clk_t *k) {
+    k->opm = clk(0x30);
+    k->spcm = clk(0x38);
+    k->opn = clk(0x44);
+    k->oki = clk(0x90);
+    k->sn = clk(0x0C);
+    k->ym2612 = clk(0x2C); // bit30 = 2 台目、bit31 = YM3438
+    // YM2610・NES は bit31 が印（B 版・FDS）なので、上限だけ確かめて印は残す
+    k->ym2610 = ((clk(0x4C) ? (hdr(0x4C) & 0x7FFFFFFFu) : 0u));
+    k->nes = ((clk(0x84) ? (hdr(0x84) & 0x7FFFFFFFu) : 0u));
+    k->msm = clk(0xF0);
+    k->ym2608 = clk(0x48);
+    k->ym3812 = clk(0x50);
+    k->ym3526 = clk(0x54);
+    k->ymf262 = clk(0x5C);
+    k->c140 = clk(0xA8);
+    k->huc = clk(0xA4);
+    k->k051 = clk(0x9C);
+    k->oki6295 = clk(0x98);
+    k->k054539 = clk(0xA0);
+    k->c352 = clk(0xDC);
+    k->ssg = clk(0x74);
+}
+
+// FM 系と SN76489・RF5C を開く（開く順は元のまま）
+static void chips_open_fm(const chip_clk_t *k) {
+    const uint32_t c_opm = k->opm, c_opn = k->opn;
+    const uint32_t c_sn = k->sn, c_ym2612 = k->ym2612;
     if (c_opn) {
         V->have_opn = vgm_opn_open(0, c_opn);
         if ((V->have_opn && (hdr(0x44) & 0x40000000u)))
@@ -568,16 +577,21 @@ static void chips_open(void) {
             V->have_ym2612_2 =
                 vgm_ym2612_open(1, c_ym2612); // 2 台（bit30。セガ System 18）
     }
-    { // RF5C68（0x40）・RF5C164（0x6C）（2026-11-13、Moonwalker）
-        const uint32_t c_rf68 =
-                           (((V->hdr_end > 0x40u) ? clk(0x40)
-                                                  : 0u)),
-                       c_rf164 = (clk(0x6C));
-        if (c_rf68)
-            V->have_rf5c[0] = vgm_rf5c_open(0, c_rf68);
-        if (c_rf164)
-            V->have_rf5c[1] = vgm_rf5c_open(1, c_rf164);
-    }
+    // RF5C68（0x40）・RF5C164（0x6C）（2026-11-13、Moonwalker）
+    const uint32_t c_rf68 = (((V->hdr_end > 0x40u) ? clk(0x40) : 0u)),
+                   c_rf164 = (clk(0x6C));
+    if (c_rf68)
+        V->have_rf5c[0] = vgm_rf5c_open(0, c_rf68);
+    if (c_rf164)
+        V->have_rf5c[1] = vgm_rf5c_open(1, c_rf164);
+}
+
+// YM2610・YM2608・OPL 系と SSG を開く
+static void chips_open_fm2(const chip_clk_t *k) {
+    const uint32_t c_ym2610 = k->ym2610;
+    const uint32_t c_ym2608 = k->ym2608, c_ym3812 = k->ym3812;
+    const uint32_t c_ym3526 = k->ym3526, c_ymf262 = k->ymf262;
+    uint32_t c_ssg = k->ssg;
     if (c_ym2610) {
         V->ym2610_b = (((hdr(0x4C) & 0x80000000u) != 0));
         V->have_ym2610 = vgm_ym2610_open(c_ym2610, V->ym2610_b);
@@ -601,6 +615,16 @@ static void chips_open(void) {
         if ((V->have_ssg[0] && ssg2))
             V->have_ssg[1] = vgm_ssg_open(1, c_ssg);
     }
+}
+
+// NES・波形メモリ・PCM 系を開く
+static void chips_open_pcm(const chip_clk_t *k) {
+    const uint32_t c_nes = k->nes, c_spcm = k->spcm, c_oki = k->oki;
+    const uint32_t c_msm = k->msm, c_c140 = k->c140, c_huc = k->huc;
+    const uint32_t c_k051 = k->k051, c_oki6295 = k->oki6295;
+    const uint32_t c_k054539 = k->k054539;
+    uint32_t c_c352 = k->c352;
+    const uint8_t c352_div = hdr8(0xD6);
     if (c_nes)
         V->have_nes = vgm_nes_open(c_nes);
     if ((c_nes && (hdr(0x84) & 0x80000000u)))
@@ -628,9 +652,12 @@ static void chips_open(void) {
         V->have_oki = vgm_oki_open(c_oki, hdr8(0x94));
     if (c_spcm)
         V->have_spcm = vgm_spcm_open(c_spcm, hdr(0x3C));
-    // 出力の番号をチップの順に振る（5 つ目からは 4 つ目にまとめる）
-    // FM を先、PSG・PCM を後に（画面の chips: と同じ順。2026-11-08: Sonic で YM2612 が voice 0 になるように）。
-    // PSG 系（SN76489 x1〜2・AY-3-8910/YM2149 x1〜2）は 1 つのボイスにまとめる（2026-11-09、ユーザー指示）
+}
+
+// 出力の番号をチップの順に振り（5 つ目からは 4 つ目にまとめる）、info.chips を作る。
+// FM を先、PSG・PCM を後に（画面の chips: と同じ順。2026-11-08: Sonic で YM2612 が voice 0 になるように）。
+// PSG 系（SN76489 x1〜2・AY-3-8910/YM2149 x1〜2）は 1 つのボイスにまとめる（2026-11-09、ユーザー指示）
+static void chips_open_outputs(void) {
     enum { GRP_PSG = 1 };
     const struct {
         bool have;
@@ -670,9 +697,11 @@ static void chips_open(void) {
         {V->have_oki, VGM_CHIP_OKIM6258, (&V->oi_oki), 0},
         {V->have_msm, VGM_CHIP_MSM5205, (&V->oi_msm), 0}};
     unsigned psg_out = 0xFFu;
+    uint32_t chips = 0;
     for (unsigned i = 0; (i < (sizeof ch / sizeof ch[0])); (i++)) {
         if ((!ch[i].have))
             continue;
+        chips |= ch[i].chip; // 開いたチップ（この表は開くチップをすべて持つ）
         unsigned k;
         if ((ch[i].group == GRP_PSG)) {
             if ((psg_out == 0xFFu))
@@ -684,46 +713,16 @@ static void chips_open(void) {
         *ch[i].oi = (uint8_t)k;
         V->out_chip[k] |= ch[i].chip;
     }
-    V->info.chips =
-        ((((((((((((((((((((((((((((V->have_opn ? VGM_CHIP_YM2203 : 0u) |
-                                   (V->have_opn2 ? VGM_CHIP_YM2203x2 : 0u)) |
-                                  (V->have_opm ? VGM_CHIP_YM2151 : 0u)) |
-                                 (V->have_sn[0] ? VGM_CHIP_SN76489 : 0u)) |
-                                (V->have_sn[1] ? VGM_CHIP_SN76489x2 : 0u)) |
-                               (V->have_ym2612 ? VGM_CHIP_YM2612 : 0u)) |
-                              (V->have_nes ? VGM_CHIP_NES_APU : 0u)) |
-                             (V->have_ssg[0] ? (V->ssg_is_ay ? VGM_CHIP_AY8910
-                                                             : VGM_CHIP_YM2149)
-                                             : 0u)) |
-                            (V->have_ssg[1] ? (V->ssg_is_ay ? VGM_CHIP_AY8910x2
-                                                            : VGM_CHIP_YM2149x2)
-                                            : 0u)) |
-                           (V->have_ym2610 ? (V->ym2610_b ? VGM_CHIP_YM2610B
-                                                          : VGM_CHIP_YM2610)
-                                           : 0u)) |
-                          (V->have_ym2608 ? VGM_CHIP_YM2608 : 0u)) |
-                         (V->have_ym3812 ? VGM_CHIP_YM3812 : 0u)) |
-                        (V->have_ym3526 ? VGM_CHIP_YM3526 : 0u)) |
-                       (V->have_ymf262 ? VGM_CHIP_YMF262 : 0u)) |
-                      (V->have_c140 ? VGM_CHIP_C140 : 0u)) |
-                     (V->have_fds ? VGM_CHIP_FDS : 0u)) |
-                    (V->have_huc6280 ? VGM_CHIP_HUC6280 : 0u)) |
-                   (V->have_k051649 ? VGM_CHIP_K051649 : 0u)) |
-                  (V->have_oki6295 ? VGM_CHIP_OKIM6295 : 0u)) |
-                 (V->have_k054539 ? VGM_CHIP_K054539 : 0u)) |
-                (V->have_c352 ? VGM_CHIP_C352 : 0u)) |
-               (V->have_ym2612_2 ? VGM_CHIP_YM2612x2 : 0u)) |
-              (V->have_rf5c[0] ? VGM_CHIP_RF5C68 : 0u)) |
-             (V->have_rf5c[1] ? VGM_CHIP_RF5C164 : 0u)) |
-            (V->have_msm ? VGM_CHIP_MSM5205 : 0u)) |
-           (V->have_oki ? VGM_CHIP_OKIM6258 : 0u)) |
-          (V->have_spcm ? VGM_CHIP_SEGAPCM : 0u)));
-    // 鳴らさないチップ（クロックの欄が 0 でない）を数える。SN76489 0x0C・YM2612 0x2C・YM2610 0x4C・
-    // NES/FDS 0x84・OKIM6295 0x98・K051649 0x9C・K054539 0xA0・HuC6280 0xA4・C140 0xA8・C352 0xDC は除く
+    V->info.chips = chips;
+}
+
+// 鳴らさないチップ（クロックの欄が 0 でない）を数える。SN76489 0x0C・YM2612 0x2C・YM2610 0x4C・
+// NES/FDS 0x84・OKIM6295 0x98・K051649 0x9C・K054539 0xA0・HuC6280 0xA4・C140 0xA8・C352 0xDC は除く
+static void chips_open_unsupported(const chip_clk_t *k) {
     static const uint8_t other[] = {0x10, 0x58, 0x60, 0x64, 0x68, 0x70, 0x80,
                                     0x88, 0x8C, 0xAC, 0xB0, 0xB4, 0xB8, 0xC0,
                                     0xC4, 0xC8, 0xCC, 0xD0, 0xD8, 0xE0};
-    if ((c_c140 && (hdr8(0x96) == 2u)))
+    if ((k->c140 && (hdr8(0x96) == 2u)))
         V->info.unsupported++; // C219 はまだ鳴らさない
     // 版ごとに決まっている欄まで（1.70 の曲の 0xC0 から先は意味の無い値のことがある。2026-11-07 の Sorcerian）
     const uint32_t lim =
@@ -737,6 +736,17 @@ static void chips_open(void) {
     for (unsigned i = 0; (i < sizeof other); (i++))
         if (((other[i] < lim) && (hdr(other[i]) & 0x3FFFFFFFu)))
             V->info.unsupported++;
+}
+
+// ---------------- 開く ----------------
+static void chips_open(void) {
+    chip_clk_t k;
+    chips_open_clocks((&k));
+    chips_open_fm((&k));
+    chips_open_fm2((&k));
+    chips_open_pcm((&k));
+    chips_open_outputs();
+    chips_open_unsupported((&k));
 }
 
 const char *vgm_open(const uint8_t *data, uint32_t len) {

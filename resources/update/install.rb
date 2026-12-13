@@ -40,6 +40,26 @@ end
 def clusters(bytes) (bytes + 4095) / 4096 end
 def zip_name(dir) dir.split("/").join("_") + ".zip" end
 
+# S:/<dir> 配下の全ファイルを { フォルダ相対パス => [ファイル名, ...] } で返す
+def list_tree_files(rel_dir, out = {})
+  full = "S:/" + rel_dir
+  return out unless File.directory?(full)
+  Dir.entries(full).sort.each do |e|
+    next if e == "." || e == ".."
+    p = full + "/" + e
+    if File.directory?(p)
+      list_tree_files(rel_dir + "/" + e, out)
+    else
+      (out[rel_dir] ||= []) << e
+    end
+  end
+  out
+end
+
+def under_purge?(dir, purges)
+  purges.any? { |p| dir == p || dir.start_with?(p + "/") }
+end
+
 # ZIP の中の名前 -> [大きさ, CRC32 の 16 進]
 def zip_crcs(zip)
   h = {}
@@ -54,6 +74,7 @@ def main
   here = Dir.pwd
   rel = "update"
   entries = []
+  purges = []
   man_path = File.join(here, "MANIFEST.txt")
   fail_out("MANIFEST.txt がありません / MANIFEST.txt is missing: " + man_path) unless File.exist?(man_path)
   File.read(man_path).each_line do |l|
@@ -61,6 +82,7 @@ def main
     next if l.empty?
     if l.start_with?("#")
       rel = l[10, l.size - 10].strip if l.start_with?("# release ")
+      purges << l[8, l.size - 8].strip if l.start_with?("# purge ")
       next
     end
     path, size, crc = l.split("\t")
@@ -103,14 +125,25 @@ def main
   rm_rf(work)
   say "    OK"
 
-  # 2. S: の空き（置き換えで増える分だけ）
+  # 2. S: の空き（置き換え・整理で増える分だけ）
   need = 0
   existing = 0
+  purge_trees = {}
+  purges.each do |pdir|
+    tree = list_tree_files(pdir)
+    purge_trees[pdir] = tree
+    tree.each do |sdir, fnames|
+      fnames.each do |fn|
+        need -= clusters(File.size("S:/" + sdir + "/" + fn))
+      end
+    end
+  end
   groups.each do |dir, files|
+    in_p = under_purge?(dir, purges)
     need += 1 unless File.directory?("S:/" + dir)      # 新しいフォルダ
     files.each do |name, size, crc|
       dst = "S:/" + dir + "/" + name
-      old = File.exist?(dst) ? File.size(dst) : nil
+      old = (!in_p && File.exist?(dst)) ? File.size(dst) : nil
       existing += 1 if old
       need += clusters(size) - (old ? clusters(old) : 0)
     end
@@ -137,7 +170,37 @@ def main
   mkdir_p(bdir)
   blog = []
   nback = 0
+  purged_set = {}
+  # purge 対象のフォルダは中身をすべてサブフォルダ単位で控える
+  purges.each do |pdir|
+    purge_trees[pdir].each do |sdir, fnames|
+      olds = fnames.map { |fn| "S:/" + sdir + "/" + fn }
+      next if olds.empty?
+      bzip = File.join(bdir, zip_name(sdir))
+      begin
+        A.create(bzip, olds, A::STORE)
+        got = zip_crcs(bzip)
+      rescue => e
+        fail_out("控えを取れません / backup failed: " + sdir + " (" + e.message + ")")
+      end
+      olds.each do |p|
+        name = File.basename(p)
+        fail_out("控えに入っていません / missing in the backup: " + sdir + "/" + name) unless got[name] && got[name][0] == File.size(p)
+        relp = sdir + "/" + name
+        purged_set[relp] = true
+        blog << "K\t" + relp + "\t" + got[name][0].to_s + "\t" + got[name][1]
+        nback += 1
+      end
+    end
+  end
   groups.each do |dir, files|
+    if under_purge?(dir, purges)
+      files.each do |name, s, c|
+        relp = dir + "/" + name
+        blog << "N\t" + relp unless purged_set[relp]
+      end
+      next
+    end
     olds = files.map { |name, s, c| "S:/" + dir + "/" + name }.select { |p| File.exist?(p) }
     files.each { |name, s, c| blog << "N\t" + dir + "/" + name unless File.exist?("S:/" + dir + "/" + name) }
     next if olds.empty?
@@ -163,6 +226,15 @@ def main
   # 空きが減る分の小さいフォルダから
   say "4/5 S: へ入れています / installing"
   errs = []
+  # purge 対象のフォルダを先に空にして空きを確保する
+  purges.each do |pdir|
+    begin
+      rm_rf("S:/" + pdir)
+      mkdir_p("S:/" + pdir)
+    rescue => e
+      errs << pdir + " (purge): " + e.message
+    end
+  end
   order = groups.keys.sort_by do |dir|
     groups[dir].map { |name, size, crc| p = "S:/" + dir + "/" + name; clusters(size) - (File.exist?(p) ? clusters(File.size(p)) : 0) }.inject(0) { |a, b| a + b }
   end

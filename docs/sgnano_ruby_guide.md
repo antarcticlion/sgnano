@@ -7,7 +7,7 @@
 
 【2026-11-24 の変更】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19、`docs/multitask_architecture.md`）を反映した。シェル sgsh から **mruby を最大 4 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `Machine.core_stat`（Core 0 余裕度・サブタスク稼働率）・`Machine.core_id`・`Machine.tasks`（全タスク一覧）を足した（§7）。
 
-【2026-11-17 の変更】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送）と**圧縮と書庫**（`Machine::Archive`）を足した（§7・§6。ABI 5.3・5.12）。描画は `Machine.fb`・`Machine.bitmap`・`Machine::Image` が同じメソッドを持ち、状態と描画のメソッドは自分を返すので続けて書ける。
+【2026-11-17 の変更】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送）と**圧縮と書庫**（`Machine::Archive`）を足した（§7・§6。ABI 5.3・5.12、`SPEC_gfx.md`）。描画は `Machine.fb`・`Machine.bitmap`・`Machine::Image` が同じメソッドを持ち、状態と描画のメソッドは自分を返すので続けて書ける。
 
 【2026-11-01 の変更】**同じ機械を Python（MicroPython）と SG BASIC からも同じ口で使える**ようになった（対応表 `docs/machine_api.md`、
 仕様書 `docs/sgnano_python_guide.md`・`docs/sgnano_basic_guide.md`）。そろえるために Ruby に足したもの: 定数 `Machine::TEXT_GRAY`（8）と別名 `TEXT_UNDER`・`TEXT_DH`・`TEXT_DW`、
@@ -59,7 +59,7 @@ C で書くプログラム（外部実行ファイル `.sgx`）は別の文書 `
 
 ### 2.1 シェルから使う（2026-11-02、2026-11-24 改訂）
 
-ファイラーで **`H`**（または **`Shift+F6`**）を押すとシェル **sgsh** が開く。mruby のコマンドは POSIX 版に寄せてある。
+ファイラーで **`F6`**（または **`H`** / **`Shift+F6`**）を押すとシェル **sgsh** が開く。mruby のコマンドは POSIX 版に寄せてある。
 
 ```
 mruby [switches] [programfile] [arguments]
@@ -231,6 +231,8 @@ S: の空きとデフラグ。USB のドライブの空きは扱わない（`fs_
 - 見本: `samples/ruby/arctest.rb`（シェルの `zip` / `7z` / `tar` と突き合わせる実機の試し）。
 
 ## 7. 画面: Machine と Machine::FrameBuffer
+
+詳しくは `SPEC_rubymachine.md`。
 
 | 書き方 | 意味 |
 |---|---|
@@ -565,7 +567,7 @@ pio.sm_enable(0, false)
 pio.sm_unclaim(0)
 ```
 
-### FB・ビットマップ・画像の描画（2026-11-13）
+### FB・ビットマップ・画像の描画（2026-11-13、`SPEC_gfx.md`）
 
 `Machine.fb`（FrameBuffer）、`Machine.bitmap`（モード 7 の Bitmap）、`Machine::Image` は**同じ描画のメソッド**を持つ。
 状態と描画のメソッドは自分を返すので、続けて書ける（`fb.pen(c).brush(c2).ellipse(0, 0, 639, 479)`）。
@@ -786,7 +788,7 @@ end
 - パッド: `Machine.vsync` のあと `Machine.pad_pressed?(0, Machine::PAD_A)`（押した瞬間）・`pad_button?`（押している）・`pad_dir(0)`（[dx, dy]、上が -1）・`pad_stick(0, :left)`（-1.0〜1.0）
 - 音: `Sound.note_on(ch, note, vel)` / `note_off(ch)` / `adsr(ch, a, d, s, r)`（各 0〜127、ch は 0〜3）、曲は `Sound.play("x.mid")`（SMF）や `Sound.play("x.sgt")`（SGT）・`Sound.playing?`・`Sound.stop`。ノイズは `Sound.set_mode(ch, Sound::NOISE_MODE)`、パンは `Sound.pan(ch, v)`、PCM は `Sound.pcm(ch, data)` + `Sound.set_mode(ch, Sound::PCM)`。SMF のチャンネル 10 のドラムも鳴る
 - 経過時間は `Machine.ms`、日時は `Time.now`、乱数は `rand` / `srand`、待ちは `Machine.vsync` / `sleep`
-- ヒープは初期 64KB から最大 4MB まで自動拡張（`Machine.heap_reserve(n)` / `Machine.heap_info`）。CPU・タスク監視は `Machine.core_id`（常に 1）・`Machine.core_stat`（`:idle_pct` / `:busy_pct` / `:sub_pct` 等）・`Machine.tasks`（全タスク一覧）。シェル `sgsh`（ファイラーから `H` / `Shift+F6`）では最大 4 本同時実行やジョブ制御（`&`・`start`・`jobs`・`fg`・`bg`・`suspend`・`ends`・`Ctrl-Z`）が可能
+- ヒープは初期 64KB から最大 4MB まで自動拡張（`Machine.heap_reserve(n)` / `Machine.heap_info`）。CPU・タスク監視は `Machine.core_id`（常に 1）・`Machine.core_stat`（`:idle_pct` / `:busy_pct` / `:sub_pct` 等）・`Machine.tasks`（全タスク一覧）。シェル `sgsh`（ファイラーから `F6` / `H` / `Shift+F6`）では最大 4 本同時実行やジョブ制御（`&`・`start`・`jobs`・`fg`・`bg`・`suspend`・`ends`・`Ctrl-Z`）が可能
 - ソースは ASCII だけで書く（コメントも英語）
 - 実機は遅い（FB 表示中は空ループ 10 万回で約 0.36 秒、`pset` 1 回約 0.09ms、全面の `clear` 1 回 33ms）。画素ごとの処理は 640x480 全面で数十秒〜数分かかることを見込む
 

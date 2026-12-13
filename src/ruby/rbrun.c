@@ -123,6 +123,9 @@ typedef struct {
     uint8_t disp0, write0; // 実行前の FB のページ（終わったら戻す）
     // Machine（2026-10-11）: 画面の操作はアプリ時間に頼んで、終わるまで待つ
     volatile uint8_t rq_kind; // RQ_*（0 = 無し）
+    // アプリのタスクが頼みを受け取って片付けている途中（2026-12-13）。頼んだ側は
+    // これが立っていれば 2 秒であきらめない
+    volatile bool rq_taken;
     int rq_arg;
     const char *rq_result;
     // キー入力（2026-10-16）: ファイラーから届いたキー（ESC のほか）の環。Machine.key と標準入力の行の入力が取る
@@ -297,7 +300,7 @@ static bool
 static unsigned dynhold_users;
 void rb_dynhold_begin(const char *who) {
     const uint32_t irq = save_and_disable_interrupts();
-    const bool first = ((dynhold_users++) == 0u);
+    const bool first = (((dynhold_users++) == 0u));
     if (first) {
         sgx_dynhold_saved = dynload_hold_get();
         dynload_hold(true);
@@ -342,6 +345,7 @@ static volatile int rb_fg_child =
 #define RB_CHILD_MAX 4u
 #define RB_CHILD_PRIO                                                          \
     22u // シェル（prio 20）より低い（start /s 直後に即サスペンド可）
+#define RB_CHILD_SLICE_US 10000u // 子どうしのタイムスライス（µs）
 
 static void *cached(void *p) {
     return (void *)(((uintptr_t)p - PSRAM_NOCACHE_BASE) + PSRAM_CACHED_BASE);
@@ -569,16 +573,27 @@ static void free_src(void) {
     }
 }
 
+// 実行の状態 RS を取る（初めての 1 回だけ。返さない）。Machine の下回り（rbm_*）は
+// R を使うので、Ruby・シェル・SGX のほか Python を始めるときも呼ぶ（2026-12-13。
+// 起動して初めて走らせたのが Python だと RS が NULL のままで、fb_palette などが
+// 番地 0 の近く（ブート ROM）を読み書きしていた）
+bool rb_state_ensure(void) {
+    if (RS)
+        return true;
+    rb_state_t *s = pmem_alloc(sizeof *s, 8, VMEM_HEAP_HIGH, "ruby state");
+    if ((!s))
+        return false;
+    memset(s, 0, sizeof *s);
+    RS = s;
+    return true;
+}
+
 static bool rb_open_ex(const char *path, const char *name, uint32_t size,
                        const rb_run_opts_t *opts, const char **why,
                        bool image) {
-    if ((!RS)) {
-        RS = pmem_alloc(sizeof *RS, 8, VMEM_HEAP_HIGH, "ruby state");
-        if ((!RS)) {
-            *why = "no PSRAM";
-            return false;
-        }
-        memset(RS, 0, sizeof *RS);
+    if ((!rb_state_ensure())) {
+        *why = "no PSRAM";
+        return false;
     }
     if ((R.state != RB_IDLE)) {
         *why = "already running";
@@ -671,6 +686,7 @@ static bool rb_open_ex(const char *path, const char *name, uint32_t size,
         text_clear(TATTR_CLEAR);
     }
     R.stop_req = ((R.close_req = false));
+    R.rq_taken = false;
     R.rq_kind = RQ_NONE;
     R.key_head = ((R.key_tail = 0));
     R.in_len = ((R.in_pos = 0));
@@ -747,13 +763,9 @@ bool rb_open_tracker(const char *file, const char **why) {
 // REPL を始める（2026-10-30）。ファイルを読まず、ファイラーのいまのフォルダで VM を開いたまま 1 行ずつ走らせる。
 // 画面はモード 1（テキストのみ）。終わりは Ctrl-D か ESC。false = 開けない（why に理由）
 bool rb_open_repl(const rb_run_opts_t *opts, const char **why) {
-    if ((!RS)) {
-        RS = pmem_alloc(sizeof *RS, 8, VMEM_HEAP_HIGH, "ruby state");
-        if ((!RS)) {
-            *why = "no PSRAM";
-            return false;
-        }
-        memset(RS, 0, sizeof *RS);
+    if ((!rb_state_ensure())) {
+        *why = "no PSRAM";
+        return false;
     }
     if ((R.state != RB_IDLE)) {
         *why = "already running";
@@ -802,6 +814,7 @@ bool rb_open_repl(const rb_run_opts_t *opts, const char **why) {
     text_enable(true);
     text_clear(TATTR_CLEAR);
     R.stop_req = ((R.close_req = false));
+    R.rq_taken = false;
     R.rq_kind = RQ_NONE;
     R.key_head = ((R.key_tail = 0));
     R.in_len = ((R.in_pos = 0));
@@ -818,13 +831,9 @@ bool rb_open_repl(const rb_run_opts_t *opts, const char **why) {
 // シェル sgsh（2026-11-01、src/shell/）: ファイルを読まず、ファームに組み込んだ sgsh を SGX のプログラムと同じ段取りで走らせる
 bool rb_open_shell(const char **why) {
     const rb_run_opts_t *opts = NULL;
-    if ((!RS)) {
-        RS = pmem_alloc(sizeof *RS, 8, VMEM_HEAP_HIGH, "ruby state");
-        if ((!RS)) {
-            *why = "no PSRAM";
-            return false;
-        }
-        memset(RS, 0, sizeof *RS);
+    if ((!rb_state_ensure())) {
+        *why = "no PSRAM";
+        return false;
     }
     if ((R.state != RB_IDLE)) {
         *why = "already running";
@@ -880,6 +889,7 @@ bool rb_open_shell(const char **why) {
     text_enable(true);
     text_clear(TATTR_CLEAR);
     R.stop_req = ((R.close_req = false));
+    R.rq_taken = false;
     R.rq_kind = RQ_NONE;
     R.key_head = ((R.key_tail = 0));
     R.in_len = ((R.in_pos = 0));
@@ -1314,6 +1324,9 @@ int rb_child_open_ex(const rb_child_opts_t *o, const char **why) {
         *why = "could not start the Ruby task";
         goto fail;
     }
+    // 同じ優先度（22）の子どうしで時間を分け合う（2026-12-13。背景で CPU を
+    // 使い切る子がいると、後から起こした子が一度も走れなかった）
+    mb_task_set_slice_us((&s->tcb), RB_CHILD_SLICE_US);
     s->active = true;
     s->reserved = false;
     return id;
@@ -1468,298 +1481,337 @@ static void write_step(void) {
 
 static void fbpal_default(void);
 static void fbpal_default16(void);
+// ローレゾ面を使うモード（3〜6・8・9）か
+static bool lr_screen_mode(screen_mode_t m) {
+    return (((((((m == SCREEN_TEXT_LR_C8) || (m == SCREEN_TEXT_LR_C4)) ||
+                (m == SCREEN_TEXT_LR)) ||
+               (m == SCREEN_LR)) ||
+              (m == SCREEN_TEXT_LR_M7)) ||
+             (m == SCREEN_LR_M7)));
+}
+
+// set_mode の印から行き先のタイミングを選ぶ（替えないなら NULL）
+static const vga_timing_t *mode_target_timing(uint32_t arg, screen_mode_t m,
+                                              bool lr_256) {
+    const unsigned freq_bits = ((arg & SGX_MODE_FREQ_MASK));
+    const vga_timing_t *tgt_t = NULL;
+    if ((freq_bits == SGX_MODE_FREQ_15K)) {
+        if ((lr_256 && (m == SCREEN_LR)))
+            tgt_t = vga_timing_find(VGA_FREQ_15K, 256, 224);
+        if ((!tgt_t))
+            tgt_t = vga_timing_find(VGA_FREQ_15K, 320, 240);
+        if ((!tgt_t))
+            tgt_t = vga_timing_find(VGA_FREQ_15K, 320, 200);
+    } else if ((freq_bits == SGX_MODE_FREQ_24K)) {
+        tgt_t = vga_timing_find(VGA_FREQ_24K, 320, 200);
+        if ((!tgt_t))
+            tgt_t = vga_timing_find(VGA_FREQ_24K, 640, 400);
+    } else if (((freq_bits == SGX_MODE_FREQ_31K) &&
+                ((arg & SGX_MODE_FREQ_MASK) != 0))) {
+        tgt_t = vga_timing_find(VGA_FREQ_31K, 640, 480);
+    }
+    return tgt_t;
+}
+
+// ローレゾ面を入る形で開くときの、1 周・1 段の決まり
+typedef struct {
+    unsigned pass;    // 0 = 貸せる区画を借りない、1 = 借りる
+    uint32_t keep;    // 開いたあと残す空き
+    size_t lendable;  // 2 周目に借りられる大きさ
+    uint8_t lr_bg;    // BG の面の数
+    bool lr_text;     // テキスト面も出すモード
+    bool lr_small_ok; // 16KB でよいと言われた
+    bool lr_fixed;    // 決まった大きさ（16KB・8 本）だけ
+} lr_fit_t;
+
+// パターン pb で、パレットの本数を減らしながら開く。1 = 開いた、0 = 入らない、
+// -1 = 閉じられなくなった（それ以上試さない）
+static int lr_try_palettes(const lr_fit_t *f, uint32_t pb) {
+    // 【2026-10-30】空きが LAN の受け場で 35KB と 55KB に分かれることがある。パターンだけでなく
+    // パレットの本数も 64 -> 32 -> 16 -> 8 -> 5 と減らして、入る組み合わせを探す
+    static const uint8_t pals[] = {LR_PALETTES, 32, 16, 8, 5};
+    for (unsigned pi = 0; (pi < (sizeof pals / sizeof pals[0])); (pi++)) {
+        // 【2026-11-13】1 周目（借りない）は、パターン 32KB・パレット 16 本より小さい形を試さない。テスト用アプリなど
+        // （フォントにタイル 0〜255、オブジェクトの絵に 256〜）は 32KB を前提にしていて、16KB で開くとオブジェクトが
+        // 出なかった（ユーザー報告）。足りなければ 2 周目で VGM の区画を借りて 32KB 以上で開く（VGM はそのプログラムの間
+        // 鳴らせない。ユーザー判断）。16KB は 2 周目の最後の手段のまま
+        if ((((f->pass == 0u) && (!f->lr_small_ok)) &&
+             ((pb < (32u * 1024u)) || (pals[pi] < 16u))))
+            continue; // 16KB でよいと言われたら 1 周目から（2026-11-13）
+        // テキスト面のあるモードの 1 周目の段 0〜2 は、パレットを 16 本まで（残りをテキストの行へ。起動の状態で空きが数 KB
+        // 揺れると、32・64 本で開いてテキストの行が欠けた。2026-11-13）
+        if ((((f->pass == 0u) && f->lr_text) && (pals[pi] > 16u)))
+            continue; // 段 3 も（テキストの行を守る）
+        if ((f->lr_fixed && (pals[pi] != 8u)))
+            continue; // 決まった大きさ: パレット 8 本だけ
+        // 明らかに足りない組み合わせは試さない（[mem] のログを増やさない）
+        const uint32_t need =
+            ((((pb + (uint32_t)(((sizeof(lr_me_t) * LR_MAP_W) * LR_MAP_H) *
+                                f->lr_bg)) +
+               10144u) // lr_work_t x 2（lowres.c）
+              + ((uint32_t)pals[pi] * (uint32_t)(sizeof(uint16_t) * LR_COLORS))));
+        if (((need + f->keep) > (vmem_free_total() + f->lendable)))
+            continue;
+        const lr_config_t c = {pb, f->lr_bg, pals[pi]};
+        if (lr_open((&c)))
+            continue;
+        if ((vmem_free_largest() >= f->keep)) {
+            printf(
+                "[ruby] lowres plane: %lu KB of patterns, %u palettes (%lu tiles), %lu B of SRAM left (kept %lu)\n",
+                (unsigned long)(pb / 1024u), (unsigned)pals[pi],
+                (unsigned long)(pb / 64u), (unsigned long)vmem_free_largest(),
+                (unsigned long)f->keep);
+            return 1;
+        }
+        const char *ce = lr_close();
+        if (ce) {
+            printf("[ruby] lowres plane: %s\n", ce);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+// 残す空き f->keep の段で、パターンを 128 -> 96 -> 64 -> 32KB（-> 16KB）と減らして
+// 開く。1 = 開いた、0 = 入らない、-1 = 閉じられなくなった
+static int lr_try_patterns(const lr_fit_t *f, unsigned ti) {
+    int stop = 0;
+    // パターンは 128 -> 96 -> 64 -> 32KB。どの段でも開けなければ、最後に 16KB（256 タイル）でも試す（2026-10-31: 空きが 65KB と 15KB に
+    // 割れていて、パターンとマップの 64KB が 352 バイト足りず、jumps.sgx が開けずに終わった）
+    for (uint32_t pb = LR_PATTERN_BYTES; (pb >= (16u * 1024u));
+         (pb = (((pb > (32u * 1024u)) ? (pb - (32u * 1024u))
+                                       : (pb - (16u * 1024u)))))) {
+        if ((f->lr_fixed && (pb != (16u * 1024u))))
+            continue; // 決まった大きさ: 16KB まで飛ばす（どの段でも 16KB を試す）
+        if ((((pb < (32u * 1024u)) && (ti < 2u)) && (!f->lr_fixed)))
+            break; // 16KB は下の段（残す空き 0）だけ
+        // 閉じられなくなったら外の段・周は打ち切るが、このパターンの並びは
+        // 続ける（元の作りのまま）
+        const int r = lr_try_palettes(f, pb);
+        if ((r > 0))
+            return 1;
+        if ((r < 0))
+            stop = -1;
+    }
+    return stop;
+}
+
+// ローレゾ面（モード 3〜6）を、空きに入る形で開く
+static void lr_open_fitting(uint32_t arg, screen_mode_t m, bool no_text) {
+    // ローレゾ面（モード 3〜6）は、ファイラーの間はアリーナの空きの最大の塊が 128KB に少し足りない（実測 126KB）。
+    // パターンを 128 -> 96 -> 64 -> 32KB の順に、取れる大きさで先に開く（BG 2 面・パレット 64 本はそのまま。2026-10-17）
+    // 【2026-10-28】S: のファイル読み出しは USBFAT の受け場を取らない（フラッシュをそのまま指す）ので、
+    // パターンを大きめに取れる。USB のファイルを読むときは、受け場（16KB + 2KB）と名前（4KB）の余りを残す
+    // 【2026-10-31】残す空きを 3 段で: USB のファイルの読み書きの分（24KB）-> 最小の受け場の分（5KB: 1KB の受け場 3KB + 名前の作業場 2.2KB。LAN を動かしていると 8KB は残せない）-> 0。
+    // 上の段から順に、満たせるいちばん大きい形で開く。S: の Ruby は受け場を取らないので 0 から（SGX は USB を使うかを開く時点では
+    // 分からないので残す。以前は残さず、stress.sgx がモード 3 で USB に読み書きすると全部 I/O エラーになった）
+    static const uint32_t keep_tiers[] = {RB_LOWRES_RESERVE, ((5u * 1024u)),
+                                          0u};
+    (void)text_trim(); // 字の無い行のグリフを返してから（2026-11-13。行ごとに 1,280 B）
+    lr_fit_t f;
+    // SGX_MODE_LR_FIXED（ABI 5.20、2026-11-28）: パターン 16KB・パレット 8 本の形だけを試す（空いていても大きく取らない）
+    f.lr_fixed = (((arg & SGX_MODE_LR_FIXED) != 0));
+    f.lr_small_ok = (((((arg & SGX_MODE_LR_SMALL) != 0) ||
+                       screen_lowres_allow_small) ||
+                      f.lr_fixed));
+    f.lr_text = ((((m != SCREEN_LR) && (m != SCREEN_LR_M7)) &&
+                  (!no_text))); // テキスト面も出す（モード 3〜5・8）
+    // BG の面の数: SGX ABI 5.15 の SGX_MODE_LR_ONE_BG で 1 面、5.21 の SGX_MODE_LR_BG3 / BG4 で 3・4 面（2026-11-29、α3）、
+    // 3 言語は lowres_planes（screen_lowres_planes、モードを替える前に）。無ければ 2 面
+    f.lr_bg = (((arg & SGX_MODE_LR_ONE_BG)
+                    ? 1u
+                    : ((arg & SGX_MODE_LR_BG4)
+                           ? 4u
+                           : ((arg & SGX_MODE_LR_BG3)
+                                  ? 3u
+                                  : (screen_lowres_planes ? screen_lowres_planes
+                                                          : 2u)))));
+    // 【2026-11-13】1 周目は VGM の合成の区画（貸せる区画）を借りずに全部の形を試し、どれも入らなければ 2 周目で借りる
+    // （借りると、そのプログラムの間 VGM を鳴らせない）
+    int r = 0;
+    for (unsigned pass = 0; ((pass < 2u) && (r == 0)); (pass++)) {
+        vmem_lend_hold((pass == 0u));
+        f.pass = pass;
+        f.lendable = ((pass ? vmem_lend_idle_bytes() : 0u));
+        // 段 0〜2 = keep_tiers、段 3 = 残さない。【2026-11-13】テキスト面を出すモードでは、借りない 1 周目の段 0〜2 にテキストの行の分
+        // （16KB = 12 行）も残す（グリフを行ごとに取るようにしたら、ローレゾ面がパレット 64 本まで取り、テキスト面の下の行が出なかった）。
+        // 段 3 はテキストの行の分も残さない（それでも入らなければ 2 周目で VGM の区画を借りる）
+        for (unsigned ti = ((R.src_on_sys && (!R.is_sgx)) ? 2u : 0u);
+             ((ti < 4u) && (r == 0)); (ti++)) {
+            if (((ti == 3u) && (!((pass == 0u) && f.lr_text))))
+                break; // 段 3 は 1 周目のテキストのあるモードだけ（ほかは段 2 と同じ）
+            f.keep = ((((ti < 3u) ? keep_tiers[ti] : 0u) +
+                       ((((pass == 0u) && (ti < 3u)) && f.lr_text)
+                            ? RB_LOWRES_TEXT_KEEP
+                            : 0u)));
+            r = lr_try_patterns((&f), ti);
+        }
+    }
+    vmem_lend_hold(false);
+}
+
+// モードを替えられたあと: ローレゾの影・端末の行数・FB とテキスト面の見せ方
+static void mode_after_set(screen_mode_t m, bool lr_mode, bool no_lr,
+                           bool lr_was_open, bool bm8_was_open) {
+    if ((lr_mode && (!no_lr))) { // モード 3〜6（2026-10-17）: 既定のパレット、ローレゾの影を初めの値に
+        if ((!lr_was_open))
+            R.lr_opened = true;
+        if ((m == SCREEN_TEXT_LR_C8))
+            fbpal_default();
+        if ((m == SCREEN_TEXT_LR_C4))
+            fbpal_default16();
+        memset(R.lr_oam, 0, sizeof R.lr_oam);
+        R.lr_ctrl = (rbm_lr_ctrl_t){{true, true}, true, {0, 0}, {0, 0}};
+        memset((&R.lr_ext), 0, sizeof R.lr_ext);
+        R.lr_ext.bg[0] = ((R.lr_ext.bg[1] = true));
+        R.lr_dirty = true;
+    }
+    if (((m == SCREEN_TEXT_BM8) && (!bm8_was_open)))
+        R.bm8_opened = true;
+    if (sgx_full_text())
+        rbterm_set_rows(RBTERM_RING); // 30 行を使う SGX アプリ
+    else
+        rbterm_set_rows((
+            (m == SCREEN_TEXT_BM8)
+                ? bm8_text_rows()
+                : RBTERM_ROWS)); // モード 7 のテキストは 200 で 25 行、240 で 30 行（2026-10-23）
+    vga_set_fb_visible(
+        (((m == SCREEN_TEXT_FB) || (m == SCREEN_TEXT_LR_C8)) ||
+         (m == SCREEN_TEXT_LR_C4))); // FB を使うモードなら FB を見せる
+    if (text_is_open())
+        text_enable((
+            (m != SCREEN_LR) &&
+            (m != SCREEN_LR_M7))); // モード 6・9 はローレゾだけ（テキスト面は出ない。出力は UART のログに）
+}
+
+// SGX_MODE_CLOSE_PLANES（ABI 5.14、2026-11-20）: 替えたあと、新しいモードで使わない面（ローレゾ面・モード 7 のビットマップ）を閉じて
+// SRAM を返す。印が無ければ今までどおりプログラムの終わりまで開いたまま（モードを行き来しても絵が残る）。cpubench はローレゾのモードで
+// 計ったあとモード 1 に戻ると、ローレゾ面が SRAM を持ったままで、テキスト面の字の置き場（行ごとに 1,280 B）が取れず結果の行が欠け、
+// モード 7 のあとはビットマップ（64KB）が残って VGM の合成の区画が取れなかった
+static void close_unused_planes(screen_mode_t m) {
+    if ((lr_is_open() && (!lr_screen_mode(m)))) {
+        lr_ctrl.enable = false;
+        memset(lr_oam, 0, sizeof lr_oam);
+        const char *le = lr_close();
+        if (le)
+            printf("[sgx] lowres plane: %s\n", le);
+        else
+            R.lr_opened = false;
+    }
+    if ((bm8_is_open() && (m != SCREEN_TEXT_BM8))) {
+        const char *be = bm8_close();
+        if (be)
+            printf("[sgx] bitmap: %s\n", be);
+        else
+            R.bm8_opened = false;
+    }
+    (void)text_trim(); // 字の無い行の置き場（行ごとに 1,280 B）も返す。モード 0 でも 30 行（38KB）を持ったままだった
+}
+
+// 画面モードの頼み（RQ_MODE）。true = 表示経路を作り直した
+static bool machine_rq_mode(void) {
+    bool rebuilt = false;
+    const uint32_t arg = (uint32_t)R.rq_arg;
+    const screen_mode_t m = (screen_mode_t)(arg & 0xFF);
+    const bool no_text = ((
+        (arg & SGX_MODE_NO_TEXT) !=
+        0)); // 外部実行ファイル（2026-10-24）: テキスト面を閉じて SRAM を空ける
+    const bool small_text = (((arg & SGX_MODE_TEXT_SMALL) !=
+                              0)); // mplay のモード 7: 25 行・グリフ 19 行（2026-11-10）
+    const bool no_lr = (((arg & SGX_MODE_NO_LR) !=
+                         0)); // ローレゾ面を開かない（SGCALC、2026-11-15）
+    const bool lr_256 = ((
+        (arg & SGX_MODE_LR_256) !=
+        0)); // モード 6 のローレゾ面を 256x224 にする（2026-11-29、ABI 5.22）
+    // モード 7 のビットマップを 320x240x8 にする（2026-12-07、ABI 5.38）
+    const bool bm240 =
+        ((((arg & SGX_MODE_BM240) != 0) && (m == SCREEN_TEXT_BM8)));
+    if ((no_lr && lr_is_open())) {
+        lr_ctrl.enable = false;
+        const char *le = lr_close();
+        if (le)
+            printf("[sgx] lowres plane: %s\n", le);
+        else
+            R.lr_opened = false;
+    }
+    if ((no_text && text_is_open())) {
+        text_enable(false);
+        const char *te = text_close();
+        if (te)
+            printf("[sgx] text plane: %s\n", te);
+    }
+
+    const vga_timing_t *cur_t = vga_timing_current();
+    const vga_timing_t *tgt_t = mode_target_timing(arg, m, lr_256);
+    bool timing_changed = false;
+    // 【2026-11-27】タイミングを替える前の面の様子を控える。15kHz / 24kHz の 320 幅はローレゾだけのタイミングなので、
+    // screen_set_timing がローレゾ面（・ビットマップ）を開く。下の lr_was_open をそのあとで読んでいたため「前から開いていた」と見え、
+    // R.lr_opened が立たず、終わっても閉じなかった（mode6_15k.sgx のあと SRAM に約 14〜72KB が残り、ファイラーの一覧の置き場が取れなかった）
+    const bool lr_open_before_timing = lr_is_open(),
+               bm8_open_before_timing = bm8_is_open();
+    if ((tgt_t && (tgt_t != cur_t))) {
+        app_fb_keep = true;
+        const char *te = screen_set_timing(tgt_t);
+        app_fb_keep = false;
+        if (te)
+            printf("[sgx] screen_set_timing: %s\n", te);
+        else {
+            timing_changed = true;
+            rebuilt = true;
+        }
+    }
+    if (((!lr_open_before_timing) && lr_is_open()))
+        R.lr_opened = true; // タイミングの切り替えが開いた面も、このプログラムが開いたもの
+    if (((!bm8_open_before_timing) && bm8_is_open()))
+        R.bm8_opened = true;
+
+    if ((((m != screen_get_mode()) || timing_changed) ||
+         ((m == SCREEN_LR) && (lr_256 != screen_is_lr_256())))) {
+        const bool lr_was_open = lr_is_open(), bm8_was_open = bm8_is_open();
+        const bool lr_mode = lr_screen_mode(m);
+        if (((lr_mode && (!no_lr)) && (!lr_was_open)))
+            lr_open_fitting(arg, m, no_text);
+        app_fb_keep = true; // テストパターンを描かない（Ruby が描いた中身を残す）
+        bm8_set_cached_psram(((arg & SGX_MODE_BM_CACHED) != 0));
+        screen_no_text = no_text;
+        screen_text_small = small_text;
+        screen_no_lowres = no_lr;
+        screen_lr_256 = lr_256;
+        screen_bm240 = bm240;
+        R.rq_result = screen_set_mode(m);
+        screen_bm240 = false;
+        screen_lr_256 = false;
+        screen_no_lowres = false;
+        screen_text_small = false;
+        screen_no_text = false;
+        bm8_set_cached_psram(false);
+        app_fb_keep = false;
+        if ((!R.rq_result)) {
+            mode_after_set(m, lr_mode, no_lr, lr_was_open, bm8_was_open);
+            rebuilt = true; // 作り直したフレームはほかに何もしない（積み残し 35 の作法）
+        }
+    }
+    if (((arg & SGX_MODE_CLOSE_PLANES) && (!R.rq_result)))
+        close_unused_planes(m);
+    return rebuilt;
+}
+
 // Machine の頼みをアプリ時間に片付ける。true = このフレームはここまで（表示経路を作り直した）
 static bool machine_app_time(void) {
+    // 受け取りと印は割り込みを止めた中で（頼んだ側の取り下げと同じ
+    // core1 なので、これで入れ替わらない）
+    const uint32_t irq = save_and_disable_interrupts();
     const uint8_t k = R.rq_kind;
+    if ((k != RQ_NONE))
+        R.rq_taken = true;
+    restore_interrupts(irq);
     if ((k == RQ_NONE))
         return false;
     bool rebuilt = false;
     R.rq_result = NULL;
-    if ((k == RQ_MODE)) {
-        const screen_mode_t m = (screen_mode_t)(R.rq_arg & 0xFF);
-        const bool no_text = ((
-            (R.rq_arg & SGX_MODE_NO_TEXT) !=
-            0)); // 外部実行ファイル（2026-10-24）: テキスト面を閉じて SRAM を空ける
-        const bool small_text =
-            (((R.rq_arg & SGX_MODE_TEXT_SMALL) !=
-              0)); // mplay のモード 7: 25 行・グリフ 19 行（2026-11-10）
-        const bool no_lr = (((R.rq_arg & SGX_MODE_NO_LR) !=
-                             0)); // ローレゾ面を開かない（SGCALC、2026-11-15）
-        const bool lr_256 = ((
-            (R.rq_arg & SGX_MODE_LR_256) !=
-            0)); // モード 6 のローレゾ面を 256x224 にする（2026-11-29、ABI 5.22）
-        if ((no_lr && lr_is_open())) {
-            lr_ctrl.enable = false;
-            const char *le = lr_close();
-            if (le)
-                printf("[sgx] lowres plane: %s\n", le);
-            else
-                R.lr_opened = false;
-        }
-        if ((no_text && text_is_open())) {
-            text_enable(false);
-            const char *te = text_close();
-            if (te)
-                printf("[sgx] text plane: %s\n", te);
-        }
-
-        const unsigned freq_bits = ((R.rq_arg & SGX_MODE_FREQ_MASK));
-        const vga_timing_t *cur_t = vga_timing_current();
-        const vga_timing_t *tgt_t = NULL;
-        if ((freq_bits == SGX_MODE_FREQ_15K)) {
-            if ((lr_256 && (m == SCREEN_LR)))
-                tgt_t = vga_timing_find(VGA_FREQ_15K, 256, 224);
-            if ((!tgt_t))
-                tgt_t = vga_timing_find(VGA_FREQ_15K, 320, 240);
-            if ((!tgt_t))
-                tgt_t = vga_timing_find(VGA_FREQ_15K, 320, 200);
-        } else if ((freq_bits == SGX_MODE_FREQ_24K)) {
-            tgt_t = vga_timing_find(VGA_FREQ_24K, 320, 200);
-            if ((!tgt_t))
-                tgt_t = vga_timing_find(VGA_FREQ_24K, 640, 400);
-        } else if (((freq_bits == SGX_MODE_FREQ_31K) &&
-                    ((R.rq_arg & SGX_MODE_FREQ_MASK) != 0))) {
-            tgt_t = vga_timing_find(VGA_FREQ_31K, 640, 480);
-        }
-        bool timing_changed = false;
-        // 【2026-11-27】タイミングを替える前の面の様子を控える。15kHz / 24kHz の 320 幅はローレゾだけのタイミングなので、
-        // screen_set_timing がローレゾ面（・ビットマップ）を開く。下の lr_was_open をそのあとで読んでいたため「前から開いていた」と見え、
-        // R.lr_opened が立たず、終わっても閉じなかった（mode6_15k.sgx のあと SRAM に約 14〜72KB が残り、ファイラーの一覧の置き場が取れなかった）
-        const bool lr_open_before_timing = lr_is_open(),
-                   bm8_open_before_timing = bm8_is_open();
-        if ((tgt_t && (tgt_t != cur_t))) {
-            app_fb_keep = true;
-            const char *te = screen_set_timing(tgt_t);
-            app_fb_keep = false;
-            if (te)
-                printf("[sgx] screen_set_timing: %s\n", te);
-            else {
-                timing_changed = true;
-                rebuilt = true;
-            }
-        }
-        if (((!lr_open_before_timing) && lr_is_open()))
-            R.lr_opened =
-                true; // タイミングの切り替えが開いた面も、このプログラムが開いたもの
-        if (((!bm8_open_before_timing) && bm8_is_open()))
-            R.bm8_opened = true;
-
-        if ((((m != screen_get_mode()) || timing_changed) ||
-             ((m == SCREEN_LR) && (lr_256 != screen_is_lr_256())))) {
-            const bool lr_was_open = lr_is_open(), bm8_was_open = bm8_is_open();
-            // ローレゾ面（モード 3〜6）は、ファイラーの間はアリーナの空きの最大の塊が 128KB に少し足りない（実測 126KB）。
-            // パターンを 128 -> 96 -> 64 -> 32KB の順に、取れる大きさで先に開く（BG 2 面・パレット 64 本はそのまま。2026-10-17）
-            // 【2026-10-28】S: のファイル読み出しは USBFAT の受け場を取らない（フラッシュをそのまま指す）ので、
-            // パターンを大きめに取れる。USB のファイルを読むときは、受け場（16KB + 2KB）と名前（4KB）の余りを残す
-            const bool lr_mode =
-                (((((((m == SCREEN_TEXT_LR_C8) || (m == SCREEN_TEXT_LR_C4)) ||
-                     (m == SCREEN_TEXT_LR)) ||
-                    (m == SCREEN_LR)) ||
-                   (m == SCREEN_TEXT_LR_M7)) ||
-                  (m == SCREEN_LR_M7)));
-            if (((lr_mode && (!no_lr)) && (!lr_was_open))) {
-                // 【2026-10-30】空きが LAN の受け場で 35KB と 55KB に分かれることがある。パターンだけでなく
-                // パレットの本数も 64 -> 32 -> 16 -> 8 -> 5 と減らして、入る組み合わせを探す
-                static const uint8_t pals[] = {LR_PALETTES, 32, 16, 8, 5};
-                // 【2026-10-31】残す空きを 3 段で: USB のファイルの読み書きの分（24KB）-> 最小の受け場の分（5KB: 1KB の受け場 3KB + 名前の作業場 2.2KB。LAN を動かしていると 8KB は残せない）-> 0。
-                // 上の段から順に、満たせるいちばん大きい形で開く。S: の Ruby は受け場を取らないので 0 から（SGX は USB を使うかを開く時点では
-                // 分からないので残す。以前は残さず、stress.sgx がモード 3 で USB に読み書きすると全部 I/O エラーになった）
-                static const uint32_t keep_tiers[] = {RB_LOWRES_RESERVE,
-                                                      ((5u * 1024u)), 0u};
-                bool opened = false;
-                (void)
-                    text_trim(); // 字の無い行のグリフを返してから（2026-11-13。行ごとに 1,280 B）
-                // SGX_MODE_LR_FIXED（ABI 5.20、2026-11-28）: パターン 16KB・パレット 8 本の形だけを試す（空いていても大きく取らない）
-                const bool lr_fixed = (((R.rq_arg & SGX_MODE_LR_FIXED) != 0));
-                const bool lr_small_ok =
-                    (((((R.rq_arg & SGX_MODE_LR_SMALL) != 0) ||
-                       screen_lowres_allow_small) ||
-                      lr_fixed));
-                const bool lr_text =
-                    ((((m != SCREEN_LR) && (m != SCREEN_LR_M7)) &&
-                      (!no_text))); // テキスト面も出す（モード 3〜5・8）
-                // BG の面の数: SGX ABI 5.15 の SGX_MODE_LR_ONE_BG で 1 面、5.21 の SGX_MODE_LR_BG3 / BG4 で 3・4 面（2026-11-29、α3）、
-                // 3 言語は lowres_planes（screen_lowres_planes、モードを替える前に）。無ければ 2 面
-                const uint8_t lr_bg =
-                    (((R.rq_arg & SGX_MODE_LR_ONE_BG)
-                          ? 1u
-                          : ((R.rq_arg & SGX_MODE_LR_BG4)
-                                 ? 4u
-                                 : ((R.rq_arg & SGX_MODE_LR_BG3)
-                                        ? 3u
-                                        : (screen_lowres_planes
-                                               ? screen_lowres_planes
-                                               : 2u)))));
-                // 【2026-11-13】1 周目は VGM の合成の区画（貸せる区画）を借りずに全部の形を試し、どれも入らなければ 2 周目で借りる
-                // （借りると、そのプログラムの間 VGM を鳴らせない）
-                for (unsigned pass = 0; ((pass < 2u) && (!opened)); (pass++)) {
-                    vmem_lend_hold((pass == 0u));
-                    const size_t lendable =
-                        ((pass ? vmem_lend_idle_bytes() : 0u));
-                    // 段 0〜2 = keep_tiers、段 3 = 残さない。【2026-11-13】テキスト面を出すモードでは、借りない 1 周目の段 0〜2 にテキストの行の分
-                    // （16KB = 12 行）も残す（グリフを行ごとに取るようにしたら、ローレゾ面がパレット 64 本まで取り、テキスト面の下の行が出なかった）。
-                    // 段 3 はテキストの行の分も残さない（それでも入らなければ 2 周目で VGM の区画を借りる）
-                    for (unsigned ti =
-                             ((R.src_on_sys && (!R.is_sgx)) ? 2u : 0u);
-                         ((ti < 4u) && (!opened)); (ti++)) {
-                        if (((ti == 3u) && (!((pass == 0u) && lr_text))))
-                            break; // 段 3 は 1 周目のテキストのあるモードだけ（ほかは段 2 と同じ）
-                        const uint32_t keep =
-                            ((((ti < 3u) ? keep_tiers[ti] : 0u) +
-                              ((((pass == 0u) && (ti < 3u)) && lr_text)
-                                   ? RB_LOWRES_TEXT_KEEP
-                                   : 0u)));
-                        // パターンは 128 -> 96 -> 64 -> 32KB。どの段でも開けなければ、最後に 16KB（256 タイル）でも試す（2026-10-31: 空きが 65KB と 15KB に
-                        // 割れていて、パターンとマップの 64KB が 352 バイト足りず、jumps.sgx が開けずに終わった）
-                        for (uint32_t pb = LR_PATTERN_BYTES;
-                             ((pb >= (16u * 1024u)) && (!opened));
-                             (pb = (((pb > (32u * 1024u))
-                                         ? (pb - (32u * 1024u))
-                                         : (pb - (16u * 1024u)))))) {
-                            if ((lr_fixed && (pb != (16u * 1024u))))
-                                continue; // 決まった大きさ: 16KB まで飛ばす（どの段でも 16KB を試す）
-                            if ((((pb < (32u * 1024u)) && (ti < 2u)) &&
-                                 (!lr_fixed)))
-                                break; // 16KB は下の段（残す空き 0）だけ
-                            for (unsigned pi = 0;
-                                 (pi < (sizeof pals / sizeof pals[0]));
-                                 (pi++)) {
-                                // 【2026-11-13】1 周目（借りない）は、パターン 32KB・パレット 16 本より小さい形を試さない。テスト用アプリなど
-                                // （フォントにタイル 0〜255、オブジェクトの絵に 256〜）は 32KB を前提にしていて、16KB で開くとオブジェクトが
-                                // 出なかった（ユーザー報告）。足りなければ 2 周目で VGM の区画を借りて 32KB 以上で開く（VGM はそのプログラムの間
-                                // 鳴らせない。ユーザー判断）。16KB は 2 周目の最後の手段のまま
-                                if ((((pass == 0u) && (!lr_small_ok)) &&
-                                     ((pb < (32u * 1024u)) ||
-                                      (pals[pi] < 16u))))
-                                    continue; // 16KB でよいと言われたら 1 周目から（2026-11-13）
-                                // テキスト面のあるモードの 1 周目の段 0〜2 は、パレットを 16 本まで（残りをテキストの行へ。起動の状態で空きが数 KB
-                                // 揺れると、32・64 本で開いてテキストの行が欠けた。2026-11-13）
-                                if ((((pass == 0u) && lr_text) &&
-                                     (pals[pi] > 16u)))
-                                    continue; // 段 3 も（テキストの行を守る）
-                                if ((lr_fixed && (pals[pi] != 8u)))
-                                    continue; // 決まった大きさ: パレット 8 本だけ
-                                // 明らかに足りない組み合わせは試さない（[mem] のログを増やさない）
-                                const uint32_t need = ((
-                                    ((pb +
-                                      (uint32_t)(((sizeof(lr_me_t) * LR_MAP_W) *
-                                                  LR_MAP_H) *
-                                                 lr_bg)) +
-                                     10144u) // lr_work_t x 2（lowres.c）
-                                    + ((uint32_t)pals[pi] *
-                                       (uint32_t)(sizeof(uint16_t) *
-                                                  LR_COLORS))));
-                                if (((need + keep) >
-                                     (vmem_free_total() + lendable)))
-                                    continue;
-                                const lr_config_t c = {pb, lr_bg, pals[pi]};
-                                if (lr_open((&c)))
-                                    continue;
-                                if ((vmem_free_largest() >= keep)) {
-                                    printf(
-                                        "[ruby] lowres plane: %lu KB of patterns, %u palettes (%lu tiles), %lu B of SRAM left (kept %lu)\n",
-                                        (unsigned long)(pb / 1024u),
-                                        (unsigned)pals[pi],
-                                        (unsigned long)(pb / 64u),
-                                        (unsigned long)vmem_free_largest(),
-                                        (unsigned long)keep);
-                                    opened = true;
-                                    break;
-                                }
-                                const char *ce = lr_close();
-                                if (ce) {
-                                    printf("[ruby] lowres plane: %s\n", ce);
-                                    ti = 4u;
-                                    pass = 2u;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                vmem_lend_hold(false);
-            }
-            app_fb_keep =
-                true; // テストパターンを描かない（Ruby が描いた中身を残す）
-            bm8_set_cached_psram(((R.rq_arg & SGX_MODE_BM_CACHED) != 0));
-            screen_no_text = no_text;
-            screen_text_small = small_text;
-            screen_no_lowres = no_lr;
-            screen_lr_256 = lr_256;
-            R.rq_result = screen_set_mode(m);
-            screen_lr_256 = false;
-            screen_no_lowres = false;
-            screen_text_small = false;
-            screen_no_text = false;
-            bm8_set_cached_psram(false);
-            app_fb_keep = false;
-            if ((((!R.rq_result) && lr_mode) &&
-                 (!no_lr))) { // モード 3〜6（2026-10-17）: 既定のパレット、ローレゾの影を初めの値に
-                if ((!lr_was_open))
-                    R.lr_opened = true;
-                if ((m == SCREEN_TEXT_LR_C8))
-                    fbpal_default();
-                if ((m == SCREEN_TEXT_LR_C4))
-                    fbpal_default16();
-                memset(R.lr_oam, 0, sizeof R.lr_oam);
-                R.lr_ctrl = (rbm_lr_ctrl_t){{true, true}, true, {0, 0}, {0, 0}};
-                memset((&R.lr_ext), 0, sizeof R.lr_ext);
-                R.lr_ext.bg[0] = ((R.lr_ext.bg[1] = true));
-                R.lr_dirty = true;
-            }
-            if ((!R.rq_result)) {
-                if (((m == SCREEN_TEXT_BM8) && (!bm8_was_open)))
-                    R.bm8_opened = true;
-                if (sgx_full_text())
-                    rbterm_set_rows(RBTERM_RING); // 30 行を使う SGX アプリ
-                else
-                    rbterm_set_rows((
-                        (m == SCREEN_TEXT_BM8)
-                            ? BM8_TEXT_ROWS
-                            : RBTERM_ROWS)); // モード 7 のテキストは 25 行（2026-10-23）
-                vga_set_fb_visible(
-                    (((m == SCREEN_TEXT_FB) || (m == SCREEN_TEXT_LR_C8)) ||
-                     (m ==
-                      SCREEN_TEXT_LR_C4))); // FB を使うモードなら FB を見せる
-                if (text_is_open())
-                    text_enable((
-                        (m != SCREEN_LR) &&
-                        (m !=
-                         SCREEN_LR_M7))); // モード 6・9 はローレゾだけ（テキスト面は出ない。出力は UART のログに）
-                rebuilt =
-                    true; // 作り直したフレームはほかに何もしない（積み残し 35 の作法）
-            }
-        }
-        // SGX_MODE_CLOSE_PLANES（ABI 5.14、2026-11-20）: 替えたあと、新しいモードで使わない面（ローレゾ面・モード 7 のビットマップ）を閉じて
-        // SRAM を返す。印が無ければ今までどおりプログラムの終わりまで開いたまま（モードを行き来しても絵が残る）。cpubench はローレゾのモードで
-        // 計ったあとモード 1 に戻ると、ローレゾ面が SRAM を持ったままで、テキスト面の字の置き場（行ごとに 1,280 B）が取れず結果の行が欠け、
-        // モード 7 のあとはビットマップ（64KB）が残って VGM の合成の区画が取れなかった
-        if (((R.rq_arg & SGX_MODE_CLOSE_PLANES) && (!R.rq_result))) {
-            if (((((((lr_is_open() && (m != SCREEN_TEXT_LR_C8)) &&
-                     (m != SCREEN_TEXT_LR_C4)) &&
-                    (m != SCREEN_TEXT_LR)) &&
-                   (m != SCREEN_LR)) &&
-                  (m != SCREEN_TEXT_LR_M7)) &&
-                 (m != SCREEN_LR_M7))) {
-                lr_ctrl.enable = false;
-                memset(lr_oam, 0, sizeof lr_oam);
-                const char *le = lr_close();
-                if (le)
-                    printf("[sgx] lowres plane: %s\n", le);
-                else
-                    R.lr_opened = false;
-            }
-            if ((bm8_is_open() && (m != SCREEN_TEXT_BM8))) {
-                const char *be = bm8_close();
-                if (be)
-                    printf("[sgx] bitmap: %s\n", be);
-                else
-                    R.bm8_opened = false;
-            }
-            (void)
-                text_trim(); // 字の無い行の置き場（行ごとに 1,280 B）も返す。モード 0 でも 30 行（38KB）を持ったままだった
-        }
-    } else if ((k == RQ_FB_VISIBLE))
+    if ((k == RQ_MODE))
+        rebuilt = machine_rq_mode();
+    else if ((k == RQ_FB_VISIBLE))
         vga_set_fb_visible((R.rq_arg != 0));
     else if ((k == RQ_TEXT_VISIBLE))
         text_enable((R.rq_arg != 0));
@@ -1776,9 +1828,12 @@ static bool machine_app_time(void) {
         else if ((!app_fb_free()))
             R.rq_result = "framebuffer is borrowed or busy";
     } else if ((k == RQ_FB_ACQUIRE)) {
-        if ((!app_fb_alloc((unsigned)R.rq_arg)))
+        // 下位 8 ビット = ページ数、上位 = 1 ページのバイト数（0 = 600KB）
+        if ((!app_fb_alloc((unsigned)(R.rq_arg & 0xFF),
+                           (size_t)((uint32_t)R.rq_arg >> 8))))
             R.rq_result = "not enough PSRAM for framebuffer";
     }
+    R.rq_taken = false;
     R.rq_kind = RQ_NONE;
     return rebuilt;
 }
@@ -1825,9 +1880,11 @@ static void fbpal_default16(void) {
     vga_set_palette_all(R.fbpal, 16u);
 }
 
-// 頼んで、片付くまで待つ（上限 2 秒）。外部実行ファイルはいくつものタスクから頼むので、1 つずつ（2026-10-24）
+// 頼んで、片付くまで待つ（受け取られるまで 2 秒、片付くまで 15 秒）。外部実行ファイルはいくつものタスクから頼むので、1 つずつ（2026-10-24）
 static mb_mutex_t rq_lock;
 static bool rq_lock_ready;
+#define RQ_WAIT_MS 2000u // 受け取られるまでの上限
+#define RQ_TAKEN_MAX_MS 15000u // 受け取られたあと、片付くまでの上限
 static const char *machine_request_one(uint8_t kind, int arg);
 static const char *machine_request(uint8_t kind, int arg) {
     if ((!rq_lock_ready)) { // 初めの 1 回を 2 つのタスクが同時にしないように（H2-8）
@@ -1853,8 +1910,22 @@ static const char *machine_request_one(uint8_t kind, int arg) {
     while ((R.rq_kind != RQ_NONE)) {
         (void)mb_sleep_us(
             500); // アプリのタスクがアプリ時間に片付ける（2026-10-23。以前は app_yield でループを回した）
-        if (((to_ms_since_boot(get_absolute_time()) - t0) > 2000u)) {
+        const uint32_t el = ((to_ms_since_boot(get_absolute_time()) - t0));
+        if ((el <= RQ_WAIT_MS))
+            continue;
+        // 【2026-12-13】受け取られていなければ取り下げる。片付けている
+        // 途中なら待つ（以前は途中でもあきらめ、遅れて終わったモードの
+        // 切り替えが、あとで書いた FB のパレットを既定に戻した。次の頼みを
+        // 消すこともあった）
+        const uint32_t irq = save_and_disable_interrupts();
+        const bool taken = R.rq_taken;
+        if ((!taken))
             R.rq_kind = RQ_NONE;
+        restore_interrupts(irq);
+        if (((!taken) || (el > RQ_TAKEN_MAX_MS))) {
+            if (taken)
+                printf("[ruby] screen request %u still running after %lu ms\n",
+                       (unsigned)kind, (unsigned long)el);
             return "the screen did not answer";
         }
     }
@@ -1935,6 +2006,12 @@ const char *rbm_fb_release(void) {
 }
 const char *rbm_fb_acquire(unsigned pages) {
     return machine_request(RQ_FB_ACQUIRE, (int)pages);
+}
+// 1 ページの大きさを指定して確保する（2026-12-08、ABI 5.39）。
+// 下位 8 ビット = ページ数、上位 = バイト数（RQ_FB_ACQUIRE のハンドラが解く）。
+const char *rbm_fb_acquire_ex(unsigned pages, uint32_t page_bytes) {
+    return machine_request(
+        RQ_FB_ACQUIRE, (int)((pages & 0xFFu) | (page_bytes << 8)));
 }
 int rbm_disp_page(void) {
     return (int)app_fb_disp();

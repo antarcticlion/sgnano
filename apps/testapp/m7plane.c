@@ -53,8 +53,7 @@ static void setup(void) {
             continue;
         const uint16_t transparent =
             (uint16_t)(1u | ((uint16_t)p << SGX_LR_ME_PAL_SHIFT));
-        const uint16_t band =
-            (uint16_t)(0u | ((uint16_t)p << SGX_LR_ME_PAL_SHIFT));
+        const uint16_t band = (uint16_t)((uint16_t)p << SGX_LR_ME_PAL_SHIFT);
         for (unsigned ty = 0; (ty < SGX_LR_MAP_H); (ty++))
             for (unsigned tx = 0; (tx < SGX_LR_MAP_W); (tx++))
                 m[((ty * SGX_LR_MAP_W) + tx)] =

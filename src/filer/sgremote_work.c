@@ -15,6 +15,7 @@
 #include "input/usbpad.h"
 #include "filer/filer.h"
 #include "storage/sysdisk.h"
+#include "storage/vimg.h"
 #include "app/app.h"
 #include "board/board.h"
 #include "mod/sgmod.h"
@@ -131,7 +132,8 @@ static const char *cmd_arg(const char *p) {
     return skip_ws(p);
 }
 
-static void cmd_cwd(void) {
+static void cmd_cwd(const char *arg) {
+    (void)arg;
     filer_cwd(cwd, sizeof cwd);
     send_field("@SG\tCWD\t", cwd, (unsigned)strlen(cwd));
 }
@@ -326,7 +328,8 @@ static void cmd_sysfsck(
         filer_request_relist();
 }
 
-static void cmd_drives(void) {
+static void cmd_drives(const char *arg) {
+    (void)arg;
     unsigned n = 0;
     for (char letter = 'A'; (letter <= 'T'); (letter++)) {
         filer_drive_t d;
@@ -1003,14 +1006,769 @@ static void cmd_audcap(const char *arg) {
     send_line("@SG\tOK\tAUDCAP");
 }
 
-// 遠隔コマンドの振り分け。1 行につき 1 コマンドで、戻りは必ず @SG で始まる行。
-// 大まかな並び:
-//   状態・診断（PING/MEM/COMPACT/NET/USBINFO/FSTATE/DRIVES/CWD）
-//   言語の実行（RBRUN/PYRUN/PYTHON/PYKEY/RSTOP）
-//   ファイラーの操作（FKEY/FCD/FSEL）
-//   ファイル（LIST/STAT/DEL/REN/MKDIR/COPY/JOIN/SPLIT/ZPUT/ZGET）
-// SGNANO_RUBY の外では、rbfs を使うコマンドだけ「Ruby support is disabled」を返す。
-// 引数の解析は cmd_arg()（空白の後ろ）と、タブ区切りの引数（RBRUN など）を各本体で行う。
+// 遠隔コマンドは「名前・処理・印」の表（rc_table）で引く。1 行につき 1
+// コマンドで、 戻りは必ず @SG
+// で始まる行。名前は語全体で比べる（is_cmd）ので並びは結果に効かない。 RC_IDLE
+// の付いたコマンドは、外部実行ファイル（SGX）が走っている間は busy で断る
+// （知らないコマンドも同じ。2026-10-24 からの振る舞い）。
+// SGNANO_RUBY の外では、rbfs を使うコマンドだけ「Ruby support is
+// disabled」を返す。
+#define RC_IDLE 1u // SGX が走っている間は断る
+typedef struct {
+    const char *name;
+    void (*fn)(const char *arg); // arg は名前の後ろ（空白を飛ばしたところ）
+    uint8_t flags;
+} rc_entry_t;
+
+static void rc_ping(const char *arg) {
+    (void)arg;
+    send_line("@SG\tPONG\tSGNANO");
+}
+
+// 基板 P/C（2026-11-10）
+static void rc_board(const char *arg) {
+    (void)arg;
+    snprintf(line, sizeof line, "@SG\tBOARD\t%s", board_name());
+    send_line(line);
+}
+
+// 止まったときの記録（app/crash.c）の試し。ウォッチドッグで再起動する
+static void rc_panictest(const char *arg) {
+    (void)arg;
+    panic("PANICTEST from the remote command (%d)", 42);
+}
+
+static void rc_mem(const char *arg) {
+    (void)arg;
+    vmem_print();
+    pmem_print();
+    send_line("@SG\tOK\tMEM");
+}
+
+// 音楽の様子（2026-11-14）
+static void rc_musicinfo(const char *arg) {
+    (void)arg;
+    music_debug_print();
+    send_line("@SG\tOK\tMUSICINFO");
+}
+
+// 常駐コードの区画（SPEC_dynload.md、2026-11-28）:
+// 名前・sram/flash・番地・大きさ・置き場・跳び台・載せた/下ろした/載せなかった
+// 回数
+static void rc_dyn(const char *arg) {
+    // DYN HOLD: 区画を全部下ろして載せない（フラッシュのままの道の試し）、DYN
+    // FREE: 元に戻す
+    const char *a = arg;
+    if ((!strncmp(a, "HOLD", 4)))
+        dynload_hold(true);
+    else if ((!strncmp(a, "FREE", 4)))
+        dynload_hold(false);
+    const unsigned n = dynload_count();
+    for (unsigned i = 0; (i < n); (i++)) {
+        dynload_info_t di;
+        if ((!dynload_info(i, (&di))))
+            continue;
+        snprintf(line, sizeof line,
+                 "@SG\tDYN\t%s\t%s\t%08lx\t%lu\t%lu\t%lu\t%lu\t%lu\t%lu",
+                 di.name, (di.in_sram ? "sram" : "flash"),
+                 (unsigned long)(uintptr_t)di.sram,
+                 (unsigned long)di.code_bytes, (unsigned long)di.relocs,
+                 (unsigned long)di.tramps, (unsigned long)di.loads,
+                 (unsigned long)di.unloads, (unsigned long)di.skipped);
+        send_line(line);
+    }
+    snprintf(line, sizeof line, "@SG\tOK\tDYN\t%u", n);
+    send_line(line);
+}
+
+// 動的モジュール目録（2026-11-27）
+static void rc_mods(const char *arg) {
+    (void)arg;
+    const unsigned n = sgmod_count();
+    for (unsigned i = 0; (i < n); (i++)) {
+        sgmod_info_t mi;
+        if ((!sgmod_info(i, (&mi))))
+            continue;
+        const char *st =
+            (((!mi.loaded) ? "idle" : (mi.in_sram ? "sram" : "flash")));
+        snprintf(line, sizeof line, "@SG\tMOD\t%s\t%u\t%s\t%u\t%08lx\t%lu\t%lu",
+                 mi.name, (unsigned)mi.kind, st, (unsigned)mi.ref_count,
+                 (unsigned long)(uintptr_t)mi.base,
+                 (unsigned long)mi.image_size, (unsigned long)mi.bss_size);
+        send_line(line);
+    }
+    snprintf(line, sizeof line, "@SG\tOK\tMODS\t%u", n);
+    send_line(line);
+}
+
+// COMPACT [bytes]: SRAM をコンパクションする（2026-11-03、切り分け用）
+static void rc_compact(const char *arg) {
+    const char *a = arg;
+    unsigned long n = 0;
+    for (const char *p = a; ((p && ((*p) >= '0')) && ((*p) <= '9')); (p++))
+        n = (((n * 10u) + (unsigned long)((*p) - '0')));
+    if ((!n))
+        n = ((96u * 1024u));
+    // 一覧の隣に空きを作る（診断の準備。次の描画で取り直す）
+    filer_release_compose();
+    // 画面をモード 0
+    // にしてテキスト面を返す。アリーナが一覧で埋まっているときでも、
+    // 大きな空きを作って一覧を動かせる（表示は一瞬消える。ユーザー了承済み）。
+    const screen_mode_t saved = screen_get_mode();
+    if ((saved != SCREEN_OFF)) {
+        (void)screen_set_mode(SCREEN_OFF);
+        if (text_is_open())
+            (void)text_close();
+        if (lr_is_open())
+            (void)lr_close();
+        if (bm8_is_open())
+            (void)bm8_close();
+    }
+    const bool ok = vmem_compact_request_here(
+        (size_t)n); // アプリは一覧のポインタをローカルに持っていない
+    const unsigned largest = (unsigned)vmem_free_largest();
+    const unsigned total = (unsigned)vmem_free_total();
+    if (filer_task_active())
+        (void)filer_task_app_time(); // 画面を戻す前にファイラーを 1
+                                     // フレーム進めて止める
+    if ((saved != SCREEN_OFF)) {
+        (void)screen_set_mode(saved); // 画面を作り直す（中身は空）
+        filer_request_redraw();       // 一覧を描き直す（読み直さない）
+    }
+    snprintf(line, sizeof line, "@SG\tCOMPACT\t%u\t%u\t%u", (ok ? 1u : 0u),
+             largest, total);
+    send_line(line);
+}
+
+// NET OFF / NET ON / NET（状態）
+static void rc_net(const char *arg) {
+    const char *a = arg;
+    if ((!strcmp(a, "OFF"))) {
+        ecm_set_enabled(false);
+        send_line("@SG\tOK\tNET OFF");
+    } else if ((!strcmp(a, "ON"))) {
+        ecm_set_enabled(true);
+        send_line("@SG\tOK\tNET ON");
+    } else {
+        char b[160];
+        netstack_describe(b, sizeof b);
+        snprintf(line, sizeof line, "@SG\tNET\t%s", b);
+        send_line(line);
+    }
+}
+
+// MicroPython REPL（2026-10-30）
+static void rc_python(const char *arg) {
+    (void)arg;
+    if (((rb_active() || py_active()) || sgx_active()))
+        send_err(16, "busy: a program is running");
+    else {
+        const char *why = NULL;
+        if (py_open_repl((&why))) {
+            filer_begin_language();
+            send_line("@SG\tOK\tPYTHON");
+        } else
+            send_err(4, (why ? why : "could not start"));
+    }
+}
+
+// 符号つきの 10 進を読む（数字が無ければ 0。PYKEY・FKEY）
+static int parse_signed(const char *a) {
+    int v = 0;
+    bool neg = false;
+    if (((*a) == '-')) {
+        neg = true;
+        a++;
+    }
+    while ((((*a) >= '0') && ((*a) <= '9'))) {
+        v = (((v * 10) + ((*a) - '0')));
+        a++;
+    }
+    return ((neg ? (-v) : v));
+}
+
+// Python にキーを 1 つ（回帰テスト用。10 進）
+static void rc_pykey(const char *arg) {
+    py_key(parse_signed(arg));
+    send_line("@SG\tOK\tPYKEY");
+}
+
+// RBRUN <path>[<TAB>引数…]: .rb / .mrb / .sgx
+// を走らせる（回帰テスト用、2026-10-30。引数は .sgx の argv[1..]、2026-10-31）
+static void rc_rbrun(const char *arg) {
+    rbfs_st_t st;
+    static char rarg[160];
+    const char *av[4];
+    int ac = 0;
+    snprintf(rarg, sizeof rarg, "%s", arg);
+    for (char *t = strchr(rarg, '\t'); (t && (ac < 4)); (t = strchr(t, '\t'))) {
+        *t++ = 0;
+        av[(ac++)] = t;
+    }
+    filer_cwd(cwd, sizeof cwd);
+    if ((!rb_path_resolve((cwd[0] ? cwd : NULL), rarg, abs, sizeof abs)))
+        send_err(2, "invalid path");
+    else if (rbfs_stat_ex(abs, (&st)))
+        send_err(2, "no such file");
+    else if (st.is_dir)
+        send_err(2, "is a directory");
+    else if ((!rbrun_use_src(abs)))
+        send_err(3, "could not select the drive to read from");
+    else if (filer_run_ruby_args(abs, rb_path_base(abs), st.size, ac, av))
+        send_line("@SG\tOK\tRBRUN");
+    else
+        send_err(4, "ruby could not start (see the log)");
+}
+
+// 走っている Ruby/SGX を ESC で止める
+static void rc_rstop(const char *arg) {
+    (void)arg;
+    rb_key(KEY_ESC);
+    send_line("@SG\tOK\tRSTOP");
+}
+
+// FKEY <decimal>: ファイラーのキー経路を試す（手操作の再現。2026-11-04）
+static void rc_fkey(const char *arg) {
+    const int key = parse_signed(arg);
+    if (filer_task_active())
+        filer_task_post_key(key, 0);
+    else
+        (void)filer_key(key, 0);
+    send_line("@SG\tOK\tFKEY");
+}
+
+// 時間切れの道を実機で試す（2026-11-05、積み残し 52）。MSCSTUCK ON / OFF
+static void rc_mscstuck(const char *arg) {
+    const char *a = arg;
+    const bool on = (((!((a[0] == 'O') || (a[0] == 'o'))) ||
+                      (!((a[1] == 'F') || (a[1] == 'f')))));
+    usbmsc_test_no_answer(on);
+    send_line((on ? "@SG\tOK\tMSCSTUCK ON" : "@SG\tOK\tMSCSTUCK OFF"));
+}
+
+// USB の状態と数（U キー相当。2026-11-05、実機の試し用）
+static void rc_usbinfo(const char *arg) {
+    const char *a = arg;
+    if (((a[0] == 'A') || (a[0] == 'a')))
+        usbkbd_print_info(); // USBINFO ALL: 機器の木と HID
+                             // の様子も（2026-11-05、積み残し 28）
+    else
+        usbkbd_print_usb_state();
+    send_line("@SG\tOK\tUSBINFO");
+}
+
+// PADPORT [i]: パッドの親ハブのポートをリセット（2026-11-20）
+static void rc_padport(const char *arg) {
+    const char *a = arg;
+    const unsigned idx = parse_uint((&a), 0);
+    const bool ok = usbpad_reset_port(idx);
+    snprintf(line, sizeof line, "@SG\tOK\tPADPORT %u %s", idx,
+             (ok ? "started" : "no"));
+    send_line(line);
+}
+
+// PADSTAT [i]: パッドの親ハブのポートの状態（2026-11-20）
+static void rc_padstat(const char *arg) {
+    const char *a = arg;
+    const unsigned idx = parse_uint((&a), 0);
+    const bool ok = usbpad_port_status(idx);
+    snprintf(line, sizeof line, "@SG\tOK\tPADSTAT %u %s", idx,
+             (ok ? "started" : "no"));
+    send_line(line);
+}
+
+// HUBSTAT・HUBRESET・HUBPOWER の共通: <hub> <port> を読み、op を呼んで答える
+static void hub_port_cmd(const char *a, const char *name,
+                         bool (*op)(unsigned, unsigned)) {
+    const unsigned h = parse_uint((&a), 0xFFFFFFFFu);
+    const unsigned p = parse_uint((&a), 0xFFFFFFFFu);
+    if (((h == 0xFFFFFFFFu) || (p == 0xFFFFFFFFu))) {
+        char use[40]; // send_err は line に書くので別の置き場で作る
+        snprintf(use, sizeof use, "usage: %s <hub> <port>", name);
+        send_err(2, use);
+    } else {
+        const bool ok = op(h, p);
+        snprintf(line, sizeof line, "@SG\tOK\t%s %u %u %s", name, h, p,
+                 (ok ? "started" : "no"));
+        send_line(line);
+    }
+}
+
+// HUBSTAT <hub> <port>: ハブのポート状態を番号で直接読む（診断、2026-11-29）
+static void rc_hubstat(const char *arg) {
+    hub_port_cmd(arg, "HUBSTAT", usbhub_port_status);
+}
+
+// HUBRESET <hub> <port>:
+// ハブのポートをリセットして列挙をやり直す（診断、2026-11-29）
+static void rc_hubreset(const char *arg) {
+    hub_port_cmd(arg, "HUBRESET", usbhub_port_reset);
+}
+
+// HUBPOWER <hub> <port>: ハブのポートの電源を入れ直す（診断、2026-11-30）
+static void rc_hubpower(const char *arg) {
+    hub_port_cmd(arg, "HUBPOWER", usbhub_port_power_cycle);
+}
+
+// USBHW: 割り込みエンドポイントのハードの状態（切り分け用。2026-11-20）
+static void rc_usbhw(const char *arg) {
+    (void)arg;
+    usbkbd_print_hw();
+    send_line("@SG\tOK\tUSBHW");
+}
+
+// MSCINFO: USB
+// ストレージの台と番地（同じ機器の別の区画かを見分ける。2026-11-08）
+static void rc_mscinfo(const char *arg) {
+    (void)arg;
+    usbmsc_print_info();
+    send_line("@SG\tOK\tMSCINFO");
+}
+
+// MIDISTAT: USB MIDI の受け口の数（2026-11-15、切り分け用）
+static void rc_midistat(const char *arg) {
+    (void)arg;
+    char st[200];
+    midi_usb_host_stat(st, sizeof st);
+    snprintf(line, sizeof line, "@SG\tOK\tMIDISTAT\t%s", st);
+    send_line(line);
+}
+
+// COPYGAP <ms>: 書き込み確定から次のファイルまでの間（切り分け用）
+static void rc_copygap(const char *arg) {
+    const char *a = arg;
+    uint32_t v = 0;
+    while ((((*a) >= '0') && ((*a) <= '9')))
+        v = (((v * 10u) + (uint32_t)((*(a++)) - '0')));
+    fcopy_sync_gap_ms = v;
+    snprintf(line, sizeof line, "@SG\tOK\tCOPYGAP\t%lu", (unsigned long)v);
+    send_line(line);
+}
+
+// USBDEV: 引き受け手のいない機器の構成を出す（& キー相当。2026-11-05）
+static void rc_usbdev(const char *arg) {
+    (void)arg;
+    usbkbd_dump_interfaces(0);
+    send_line("@SG\tOK\tUSBDEV");
+}
+
+// USBRESTART: USB
+// ホストスタックを作り直す（キーボードが戻らないとき。2026-11-08）
+static void rc_usbrestart(const char *arg) {
+    (void)arg;
+    usbkbd_restart();
+    send_line("@SG\tOK\tUSBRESTART");
+}
+
+// KBDTRACE: キーボードのレポートの記録（割り込みの道と GET_REPORT
+// の道。2026-11-16）
+static void rc_kbdtrace(const char *arg) {
+    (void)arg;
+    kbd_trace_dump();
+    send_line("@SG\tOK\tKBDTRACE");
+}
+
+// KBDPOLL ON|OFF: ハブ越しのロースピードのキーボードを GET_REPORT
+// で読むか（比べるため。2026-11-16）
+static void rc_kbdpoll(const char *arg) {
+    const bool on = ((strstr(arg, "ON") != NULL));
+    const bool now = kbd_poll_set(on);
+    send_line(
+        (on ? (now ? "@SG\tOK\tKBDPOLL ON"
+                   : "@SG\tOK\tKBDPOLL ON (no low speed keyboard behind a hub)")
+            : "@SG\tOK\tKBDPOLL OFF"));
+}
+
+// PADRUMBLE [i] <weak> <strong>: DS3 の振動（weak 0/1、strong 0..255）
+static void rc_padrumble(const char *arg) {
+    const char *a = arg;
+    const unsigned n1 = parse_uint((&a), 0xFFFFFFFFu),
+                   n2 = parse_uint((&a), 0xFFFFFFFFu),
+                   n3 = parse_uint((&a), 0xFFFFFFFFu);
+    unsigned idx = 0, w = 0, st = 0;
+    if ((n3 != 0xFFFFFFFFu)) {
+        idx = n1;
+        w = n2;
+        st = n3;
+    } else {
+        w = (((n1 == 0xFFFFFFFFu) ? 0 : n1));
+        st = (((n2 == 0xFFFFFFFFu) ? 0 : n2));
+    }
+    if ((w > 1u))
+        w = 1u;
+    if ((st > 255u))
+        st = 255u;
+    const bool ok = usbpad_rumble(idx, (uint8_t)w, (uint8_t)st);
+    snprintf(line, sizeof line, "@SG\tOK\tPADRUMBLE %u %u %u %s", idx, w, st,
+             (ok ? "1" : "0"));
+    send_line(line);
+}
+
+// PADIDLE [i] <n>: パッドへ SET_IDLE（単位 4ms、0 = 変化時のみ）
+static void rc_padidle(const char *arg) {
+    const char *a = arg;
+    const unsigned n1 = parse_uint((&a), 0xFFFFFFFFu),
+                   n2 = parse_uint((&a), 0xFFFFFFFFu);
+    unsigned idx = 0, v = 0;
+    if ((n2 != 0xFFFFFFFFu)) {
+        idx = n1;
+        v = n2;
+    } else {
+        v = (((n1 == 0xFFFFFFFFu) ? 0 : n1));
+    }
+    if ((v > 255u))
+        v = 255u;
+    usbpad_set_idle(idx, (uint8_t)v);
+    snprintf(line, sizeof line, "@SG\tOK\tPADIDLE %u %u", idx, v);
+    send_line(line);
+}
+
+// PADPROTO [i]: パッドへ SET_PROTOCOL(report)
+static void rc_padproto(const char *arg) {
+    const char *a = arg;
+    const unsigned idx = parse_uint((&a), 0);
+    usbpad_set_protocol_report(idx);
+    snprintf(line, sizeof line, "@SG\tOK\tPADPROTO %u", idx);
+    send_line(line);
+}
+
+// PADGET [i]: パッドへ GET_REPORT を 1 回
+static void rc_padget(const char *arg) {
+    const char *a = arg;
+    const unsigned idx = parse_uint((&a), 0);
+    usbpad_get_report_once(idx);
+    snprintf(line, sizeof line, "@SG\tOK\tPADGET %u", idx);
+    send_line(line);
+}
+
+// ハブの見張りの張り直しを実機で試す（2026-11-05、積み残し 55）
+static void rc_usbhubrearmtest(const char *arg) {
+    const char *a = arg;
+    unsigned v = 0;
+    while ((((*a) >= '0') && ((*a) <= '9'))) {
+        v = (((v * 10u) + (unsigned)((*(a++)) - '0')));
+        if ((v > 255u))
+            v = 255u;
+    }
+    if (usbfix_hub_rearm_test((uint8_t)v))
+        send_line("@SG\tOK\tUSBHUBREARMTEST");
+    else
+        send_err(2, "no such hub (or not a hub address)");
+}
+
+// REPORT ON / OFF: 毎秒の詳細報告（診断用。既定は出さない）
+static void rc_report(const char *arg) {
+    const char *a = arg;
+    const bool on = ((((a[0] == 'O') || (a[0] == 'o')) &&
+                      ((a[1] == 'N') || (a[1] == 'n'))));
+    app_report_fast(on);
+    send_line((on ? "@SG\tOK\tREPORT ON" : "@SG\tOK\tREPORT OFF"));
+}
+
+// CORESTAT: core0 余裕度・稼働率・ペア時間
+static void rc_corestat(const char *arg) {
+    (void)arg;
+    // 静的に置く（遠隔コマンドはアプリのタスクの 4KB のスタックで走る）。
+    // 2026-12-04 に draw_max を足して 160 では切れた
+    static char b[256];
+    app_core0_stat_line(b, sizeof b);
+    send_line(b);
+}
+
+// COUNTS: 表示経路カウンタ（underrun, fifo_stall 等）
+static void rc_counts(const char *arg) {
+    (void)arg;
+    char b[160];
+    app_counts_line(b, sizeof b);
+    send_line(b);
+}
+
+static void rc_rstat(const char *arg) {
+    (void)arg;
+    snprintf(line, sizeof line, "@SG\tRSTAT\t%d\t%s",
+             ((rb_active() || py_active()) ? 1 : 0), rb_last_timing());
+    send_line(line);
+}
+
+// PYRUN <path>: .py を走らせる（2026-10-30）
+static void rc_pyrun(const char *arg) {
+    rbfs_st_t st;
+    if (((rb_active() || py_active()) || sgx_active()))
+        send_err(16, "busy: a program is running");
+    else {
+        filer_cwd(cwd, sizeof cwd);
+        if ((!rb_path_resolve((cwd[0] ? cwd : NULL), arg, abs, sizeof abs)))
+            send_err(2, "invalid path");
+        else if (rbfs_stat_ex(abs, (&st)))
+            send_err(2, "no such file");
+        else if (st.is_dir)
+            send_err(2, "is a directory");
+        else {
+            const char *why = NULL;
+            if (py_open_file(abs, rb_path_base(abs), st.size, (&why))) {
+                filer_begin_language();
+                send_line("@SG\tOK\tPYRUN");
+            } else
+                send_err(4, (why ? why : "could not start"));
+        }
+    }
+}
+
+static void rc_fstate(const char *arg) {
+    (void)arg;
+    char b[400];
+    filer_state(b, sizeof b);
+    snprintf(line, sizeof line, "@SG\tFSTATE\t%s", b);
+    send_line(line);
+}
+
+#if SGNANO_RUBY
+// SHOT [dir]: 見えている画面を PNG 保存（ファイラー・SGX・3
+// 言語すべて可。2026-11-27）
+static void rc_shot(const char *arg) {
+    if ((arg && arg[0]))
+        snprintf(cwd, sizeof cwd, "%s", arg);
+    else
+        filer_cwd(cwd, sizeof cwd);
+    if (((!cwd[0]) || (!rbfs_writable(cwd))))
+        snprintf(cwd, sizeof cwd, "S:/");
+    filer_request_shot(cwd);
+    send_line("@SG\tOK\tSHOT");
+}
+#endif
+
+// マウスの生のレポート（2026-11-07）
+static void rc_mousedump(const char *arg) {
+    (void)arg;
+    usbmouse_raw_dump();
+    send_line("@SG\tOK\tMOUSEDUMP");
+}
+
+#if SGNANO_RUBY
+static void rc_join(const char *arg) {
+    cmd_split_join(arg, true);
+}
+#endif
+
+#if SGNANO_RUBY
+static void rc_split(const char *arg) {
+    cmd_split_join(arg, false);
+}
+#endif
+
+#if SGNANO_RUBY
+// 仮想ドライブの区画 slot が見えているドライブ文字（無ければ '?'）
+static char vimg_letter(unsigned slot, const vimg_status_t *st) {
+    const uint8_t want_msc = (uint8_t)(USBFAT_VIMG_BASE + slot);
+    for (char c = 'A'; (c <= 'Z'); (c++)) {
+        filer_drive_t fd;
+        if (((filer_drive_lookup(c, (&fd)) && (fd.msc == want_msc)) &&
+             ((st->is_cd && (fd.type == FDRV_ISO)) ||
+              ((!st->is_cd) && (fd.type == FDRV_FAT_MSC)))))
+            return c;
+    }
+    return '?';
+}
+
+static void rc_mount(const char *arg) {
+    filer_cwd(cwd, sizeof cwd);
+    if ((((!arg) || (!arg[0])) ||
+         (!rb_path_resolve((cwd[0] ? cwd : NULL), arg, abs, sizeof abs)))) {
+        send_err(2, "invalid path");
+    } else {
+        char err[96];
+        err[0] = 0;
+        const int slot = vimg_mount(abs, 0u, err, sizeof err);
+        if ((slot < 0)) {
+            send_err(5, (err[0] ? err : "mount failed"));
+        } else {
+            filer_refresh_drives();
+            vimg_status_t st;
+            char lt = '?';
+            if (vimg_get((unsigned)slot, (&st))) {
+                lt = vimg_letter((unsigned)slot, (&st));
+                snprintf(line, sizeof line, "@SG\tOK\tMOUNT\t%c:\t%s\t%s", lt,
+                         (st.is_cd ? "VCD" : "VFD"), vimg_fmt_name(st.fmt));
+            } else {
+                snprintf(line, sizeof line, "@SG\tOK\tMOUNT");
+            }
+            send_line(line);
+        }
+    }
+}
+#endif
+
+#if SGNANO_RUBY
+static void rc_umount(const char *arg) {
+    if (((!arg) || (!arg[0]))) {
+        send_err(2, "usage: UMOUNT <letter:|ALL>");
+    } else if ((((((arg[0] == 'A') || (arg[0] == 'a')) &&
+                  ((arg[1] == 'L') || (arg[1] == 'l'))) &&
+                 ((arg[2] == 'L') || (arg[2] == 'l'))) &&
+                (arg[3] == 0))) {
+        vimg_umount_all();
+        filer_refresh_drives();
+        send_line("@SG\tOK\tUMOUNT");
+    } else {
+        filer_drive_t fd;
+        if (((!filer_drive_lookup(arg[0], (&fd))) ||
+             (!USBFAT_IS_VIMG(fd.msc)))) {
+            send_err(4, "not a virtual drive");
+        } else {
+            char err[96];
+            err[0] = 0;
+            const bool ok = vimg_umount((unsigned)(fd.msc - USBFAT_VIMG_BASE),
+                                        err, sizeof err);
+            filer_refresh_drives();
+            if (ok) {
+                send_line("@SG\tOK\tUMOUNT");
+            } else {
+                send_err(5, (err[0] ? err : "umount failed"));
+            }
+        }
+    }
+}
+#endif
+
+#if SGNANO_RUBY
+static void rc_mounts(const char *arg) {
+    (void)arg;
+    for (unsigned i = 0u; (i < VIMG_MAX); (i++)) {
+        vimg_status_t st;
+        if ((!vimg_get(i, (&st)))) {
+            continue;
+        }
+        const char lt = vimg_letter(i, (&st));
+        snprintf(line, sizeof line, "@SG\tMOUNT\t%u\t%c:\t%s\t%s\t%s", i, lt,
+                 vimg_fmt_name(st.fmt), (st.read_only ? "RO" : "RW"),
+                 st.img_path);
+        send_line(line);
+    }
+    send_line("@SG\tOK\tMOUNTS");
+}
+#endif
+
+// FSEL パス / FCD フォルダ:
+// ファイラーの一覧をそこへ（2026-10-31、ファイラーの試しの口。
+// あとはキーを送る）
+static void fsel_fcd(const char *arg, bool fcd) {
+    filer_cwd(cwd, sizeof cwd);
+    if ((!rb_path_resolve((cwd[0] ? cwd : NULL), arg, abs, sizeof abs)))
+        send_err(2, "invalid path");
+    else if (filer_select_path(abs, fcd))
+        send_line((fcd ? "@SG\tOK\tFCD" : "@SG\tOK\tFSEL"));
+    else
+        send_err(4, "the filer is busy or the drive is unknown");
+}
+static void rc_fsel(const char *arg) {
+    fsel_fcd(arg, false);
+}
+static void rc_fcd(const char *arg) {
+    fsel_fcd(arg, true);
+}
+#if (!SGNANO_RUBY)
+static void rc_no_ruby(const char *arg) {
+    (void)arg;
+    send_err(10, "Ruby support is disabled");
+}
+#endif
+
+static const rc_entry_t rc_table[] __in_flash("sgremote") = {
+    {"PING", rc_ping, 0},
+    {"BOARD", rc_board, 0},
+    {"PANICTEST", rc_panictest, 0},
+    // SRAM・PSRAM のアリーナの一覧をログへ（2026-10-24、切り分け用）
+    {"MEM", rc_mem, 0},
+    {"MUSICINFO", rc_musicinfo, 0},
+    {"DYN", rc_dyn, 0},
+    {"MODS", rc_mods, 0},
+    // 試し: PSRAM を細切れにする（2026-12-05）
+    {"PSRAMFRAG", cmd_psram_frag, 0},
+    // 試し: SRAM のアリーナの空きを全部取る / 返す（2026-11-13、#78）
+    {"SRAMHOG", cmd_sram_hog, 0},
+    {"COMPACT", rc_compact, 0},
+    {"NET", rc_net, 0},
+    {"PYTHON", rc_python, 0},
+    {"PYKEY", rc_pykey, 0},
+    {"RBRUN", rc_rbrun, 0},
+    {"RSTOP", rc_rstop, 0},
+    {"FKEY", rc_fkey, 0},
+    {"MSCSTUCK", rc_mscstuck, 0},
+    {"USBINFO", rc_usbinfo, 0},
+    {"PADPORT", rc_padport, 0},
+    {"PADSTAT", rc_padstat, 0},
+    {"HUBSTAT", rc_hubstat, 0},
+    {"HUBRESET", rc_hubreset, 0},
+    {"HUBPOWER", rc_hubpower, 0},
+    {"USBHW", rc_usbhw, 0},
+    {"MSCINFO", rc_mscinfo, 0},
+    // USBSYNC A: 書き込みの確定（切り分け用）
+    {"USBSYNC", cmd_usbsync, 0},
+    // USBRESET A: BOT の立て直し（切り分け用）
+    {"USBRESET", cmd_usbreset, 0},
+    {"USBREAD", cmd_usbread, 0},
+    {"MIDISTAT", rc_midistat, 0},
+    {"COPYGAP", rc_copygap, 0},
+    {"USBDEV", rc_usbdev, 0},
+    {"USBRESTART", rc_usbrestart, 0},
+    {"KBDTRACE", rc_kbdtrace, 0},
+    {"KBDPOLL", rc_kbdpoll, 0},
+    {"PADRUMBLE", rc_padrumble, 0},
+    {"PADIDLE", rc_padidle, 0},
+    {"PADPROTO", rc_padproto, 0},
+    {"PADGET", rc_padget, 0},
+    {"USBHUBREARMTEST", rc_usbhubrearmtest, 0},
+    {"REPORT", rc_report, 0},
+    {"CORESTAT", rc_corestat, 0},
+    {"COUNTS", rc_counts, 0},
+    {"RSTAT", rc_rstat, 0},
+    {"PYRUN", rc_pyrun, 0},
+    {"FSTATE", rc_fstate, 0},
+#if SGNANO_RUBY
+    {"SHOT", rc_shot, 0},
+#endif
+    // ここから下は SGX が走っている間は断る（2026-10-24）
+    // ピンの切り分け（2026-10-29）
+    {"GPIOTEST", cmd_gpio_test, RC_IDLE},
+    // 音の出力のピンの切り分け（2026-11-07）
+    {"AUDCAP", cmd_audcap, RC_IDLE},
+    {"MOUSEDUMP", rc_mousedump, RC_IDLE},
+    {"CWD", cmd_cwd, RC_IDLE},
+    {"FSEL", rc_fsel, RC_IDLE},
+    {"FCD", rc_fcd, RC_IDLE},
+    {"DRIVES", cmd_drives, RC_IDLE},
+    {"SYSFSCK", cmd_sysfsck, RC_IDLE},
+#if SGNANO_RUBY
+    {"LIST", cmd_list, RC_IDLE},
+    {"STAT", cmd_stat, RC_IDLE},
+    {"ZPUT", cmd_zput, RC_IDLE},
+    {"ZGET", cmd_zget, RC_IDLE},
+    {"DEL", cmd_del, RC_IDLE},
+    {"REN", cmd_ren, RC_IDLE},
+    {"MKDIR", cmd_mkdir, RC_IDLE},
+    {"JOIN", rc_join, RC_IDLE},
+    {"SPLIT", rc_split, RC_IDLE},
+    {"COPY", cmd_copy, RC_IDLE},
+    {"MOUNT", rc_mount, RC_IDLE},
+    {"UMOUNT", rc_umount, RC_IDLE},
+    {"MOUNTS", rc_mounts, RC_IDLE},
+#else
+    {"LIST", rc_no_ruby, RC_IDLE},
+    {"STAT", rc_no_ruby, RC_IDLE},
+    {"DEL", rc_no_ruby, RC_IDLE},
+    {"REN", rc_no_ruby, RC_IDLE},
+    {"MKDIR", rc_no_ruby, RC_IDLE},
+#endif
+};
+
+static const rc_entry_t *rc_find(const char *cmd) {
+    for (unsigned i = 0; (i < (sizeof rc_table / sizeof rc_table[0])); (i++)) {
+        if (is_cmd(cmd, rc_table[i].name))
+            return (&rc_table[i]);
+    }
+    return NULL;
+}
+
 void sgremote_work(void) {
     const char *cmd;
     bool overflow;
@@ -1018,558 +1776,14 @@ void sgremote_work(void) {
         return;
     if (overflow)
         send_err(3, "command too long");
-    else if (is_cmd(cmd, "PING"))
-        send_line("@SG\tPONG\tSGNANO");
-    else if (is_cmd(cmd, "BOARD")) {
-        snprintf(line, sizeof line, "@SG\tBOARD\t%s", board_name());
-        send_line(line);
-        // 基板 P/C（2026-11-10）
-    } else if (is_cmd(cmd, "PANICTEST"))
-        panic(
-            "PANICTEST from the remote command (%d)",
-            42); // 止まったときの記録（app/crash.c）の試し。ウォッチドッグで再起動する
-    else if (is_cmd(cmd, "MEM")) {
-        vmem_print();
-        pmem_print();
-        send_line("@SG\tOK\tMEM");
-    } else if (is_cmd(cmd, "MUSICINFO")) {
-        music_debug_print();
-        send_line("@SG\tOK\tMUSICINFO");
-        // 音楽の様子（2026-11-14）
-    } else if (
-        is_cmd(
-            cmd,
-            "DYN")) { // 常駐コードの区画（SPEC_dynload.md、2026-11-28）: 名前・sram/flash・番地・大きさ・置き場・跳び台・載せた/下ろした/載せなかった回数
-        // DYN HOLD: 区画を全部下ろして載せない（フラッシュのままの道の試し）、DYN FREE: 元に戻す
-        const char *a = cmd_arg(cmd);
-        if ((!strncmp(a, "HOLD", 4)))
-            dynload_hold(true);
-        else if ((!strncmp(a, "FREE", 4)))
-            dynload_hold(false);
-        const unsigned n = dynload_count();
-        for (unsigned i = 0; (i < n); (i++)) {
-            dynload_info_t di;
-            if ((!dynload_info(i, (&di))))
-                continue;
-            snprintf(line, sizeof line,
-                     "@SG\tDYN\t%s\t%s\t%08lx\t%lu\t%lu\t%lu\t%lu\t%lu\t%lu",
-                     di.name, (di.in_sram ? "sram" : "flash"),
-                     (unsigned long)(uintptr_t)di.sram,
-                     (unsigned long)di.code_bytes, (unsigned long)di.relocs,
-                     (unsigned long)di.tramps, (unsigned long)di.loads,
-                     (unsigned long)di.unloads, (unsigned long)di.skipped);
-            send_line(line);
-        }
-        snprintf(line, sizeof line, "@SG\tOK\tDYN\t%u", n);
-        send_line(line);
-    } else if (is_cmd(cmd, "MODS")) { // 動的モジュール目録（2026-11-27）
-        const unsigned n = sgmod_count();
-        for (unsigned i = 0; (i < n); (i++)) {
-            sgmod_info_t mi;
-            if ((!sgmod_info(i, (&mi))))
-                continue;
-            const char *st =
-                (((!mi.loaded) ? "idle" : (mi.in_sram ? "sram" : "flash")));
-            snprintf(line, sizeof line,
-                     "@SG\tMOD\t%s\t%u\t%s\t%u\t%08lx\t%lu\t%lu", mi.name,
-                     (unsigned)mi.kind, st, (unsigned)mi.ref_count,
-                     (unsigned long)(uintptr_t)mi.base,
-                     (unsigned long)mi.image_size, (unsigned long)mi.bss_size);
-            send_line(line);
-        }
-        snprintf(line, sizeof line, "@SG\tOK\tMODS\t%u", n);
-        send_line(line);
-    } else if (is_cmd(cmd, "PSRAMFRAG"))
-        cmd_psram_frag(cmd_arg(cmd)); // 試し: PSRAM を細切れにする（2026-12-05）
-    else if (is_cmd(cmd, "SRAMHOG"))
-        cmd_sram_hog(cmd_arg(
-            cmd)); // 試し: SRAM のアリーナの空きを全部取る / 返す（2026-11-13、#78）   // SRAM・PSRAM のアリーナの一覧をログへ（2026-10-24、切り分け用）
-    else if (
-        is_cmd(
-            cmd,
-            "COMPACT")) { // COMPACT [bytes]: SRAM をコンパクションする（2026-11-03、切り分け用）
-        const char *a = cmd_arg(cmd);
-        unsigned long n = 0;
-        for (const char *p = a; ((p && ((*p) >= '0')) && ((*p) <= '9')); (p++))
-            n = (((n * 10u) + (unsigned long)((*p) - '0')));
-        if ((!n))
-            n = ((96u * 1024u));
-        filer_release_compose(); // 一覧の隣に空きを作る（診断の準備。次の描画で取り直す）
-        // 画面をモード 0 にしてテキスト面を返す。アリーナが一覧で埋まっているときでも、
-        // 大きな空きを作って一覧を動かせる（表示は一瞬消える。ユーザー了承済み）。
-        const screen_mode_t saved = screen_get_mode();
-        if ((saved != SCREEN_OFF)) {
-            (void)screen_set_mode(SCREEN_OFF);
-            if (text_is_open())
-                (void)text_close();
-            if (lr_is_open())
-                (void)lr_close();
-            if (bm8_is_open())
-                (void)bm8_close();
-        }
-        const bool ok = vmem_compact_request_here(
-            (size_t)n); // アプリは一覧のポインタをローカルに持っていない
-        const unsigned largest = (unsigned)vmem_free_largest();
-        const unsigned total = (unsigned)vmem_free_total();
-        if (filer_task_active())
-            (void)
-                filer_task_app_time(); // 画面を戻す前にファイラーを 1 フレーム進めて止める
-        if ((saved != SCREEN_OFF)) {
-            (void)screen_set_mode(saved); // 画面を作り直す（中身は空）
-            filer_request_redraw();       // 一覧を描き直す（読み直さない）
-        }
-        snprintf(line, sizeof line, "@SG\tCOMPACT\t%u\t%u\t%u", (ok ? 1u : 0u),
-                 largest, total);
-        send_line(line);
-    } else if (is_cmd(cmd, "NET")) { // NET OFF / NET ON / NET（状態）
-        const char *a = cmd_arg(cmd);
-        if ((!strcmp(a, "OFF"))) {
-            ecm_set_enabled(false);
-            send_line("@SG\tOK\tNET OFF");
-        } else if ((!strcmp(a, "ON"))) {
-            ecm_set_enabled(true);
-            send_line("@SG\tOK\tNET ON");
-        } else {
-            char b[160];
-            netstack_describe(b, sizeof b);
-            snprintf(line, sizeof line, "@SG\tNET\t%s", b);
-            send_line(line);
-        }
-    } else if (is_cmd(cmd, "PYTHON")) { // MicroPython REPL（2026-10-30）
-        if (((rb_active() || py_active()) || sgx_active()))
+    else {
+        const rc_entry_t *e = rc_find(cmd);
+        if ((sgx_active() && ((!e) || (e->flags & RC_IDLE))))
             send_err(16, "busy: a program is running");
-        else {
-            const char *why = NULL;
-            if (py_open_repl((&why))) {
-                filer_begin_language();
-                send_line("@SG\tOK\tPYTHON");
-            } else
-                send_err(4, (why ? why : "could not start"));
-        }
-    } else if (is_cmd(cmd,
-                      "PYKEY")) { // Python にキーを 1 つ（回帰テスト用。10 進）
-        const char *a = cmd_arg(cmd);
-        int v = 0;
-        bool neg = false;
-        if (((*a) == '-')) {
-            neg = true;
-            a++;
-        }
-        while ((((*a) >= '0') && ((*a) <= '9'))) {
-            v = (((v * 10) + ((*a) - '0')));
-            a++;
-        }
-        py_key((neg ? (-v) : v));
-        send_line("@SG\tOK\tPYKEY");
-    } else if (
-        is_cmd(
-            cmd,
-            "RBRUN")) { // RBRUN <path>[<TAB>引数…]: .rb / .mrb / .sgx を走らせる（回帰テスト用、2026-10-30。引数は .sgx の argv[1..]、2026-10-31）
-        rbfs_st_t st;
-        static char rarg[160];
-        const char *av[4];
-        int ac = 0;
-        snprintf(rarg, sizeof rarg, "%s", cmd_arg(cmd));
-        for (char *t = strchr(rarg, '\t'); (t && (ac < 4));
-             (t = strchr(t, '\t'))) {
-            *t++ = 0;
-            av[(ac++)] = t;
-        }
-        filer_cwd(cwd, sizeof cwd);
-        if ((!rb_path_resolve((cwd[0] ? cwd : NULL), rarg, abs, sizeof abs)))
-            send_err(2, "invalid path");
-        else if (rbfs_stat_ex(abs, (&st)))
-            send_err(2, "no such file");
-        else if (st.is_dir)
-            send_err(2, "is a directory");
-        else if ((!rbrun_use_src(abs)))
-            send_err(3, "could not select the drive to read from");
-        else if (filer_run_ruby_args(abs, rb_path_base(abs), st.size, ac, av))
-            send_line("@SG\tOK\tRBRUN");
+        else if ((!e))
+            send_err(1, "unknown command");
         else
-            send_err(4, "ruby could not start (see the log)");
-    } else if (is_cmd(cmd, "RSTOP")) {
-        rb_key(KEY_ESC);
-        send_line("@SG\tOK\tRSTOP");
-        // 走っている Ruby/SGX を ESC で止める
-    } else if (
-        is_cmd(
-            cmd,
-            "FKEY")) { // FKEY <decimal>: ファイラーのキー経路を試す（手操作の再現。2026-11-04）
-        const char *a = cmd_arg(cmd);
-        int v = 0;
-        bool neg = false;
-        if (((*a) == '-')) {
-            neg = true;
-            a++;
-        }
-        while ((((*a) >= '0') && ((*a) <= '9'))) {
-            v = (((v * 10) + ((*a) - '0')));
-            a++;
-        }
-        const int key = ((neg ? (-v) : v));
-        if (filer_task_active())
-            filer_task_post_key(key, 0);
-        else
-            (void)filer_key(key, 0);
-        send_line("@SG\tOK\tFKEY");
-    } else if (
-        is_cmd(
-            cmd,
-            "MSCSTUCK")) { // 時間切れの道を実機で試す（2026-11-05、積み残し 52）。MSCSTUCK ON / OFF
-        const char *a = cmd_arg(cmd);
-        const bool on = (((!((a[0] == 'O') || (a[0] == 'o'))) ||
-                          (!((a[1] == 'F') || (a[1] == 'f')))));
-        usbmsc_test_no_answer(on);
-        send_line((on ? "@SG\tOK\tMSCSTUCK ON" : "@SG\tOK\tMSCSTUCK OFF"));
-    } else if (
-        is_cmd(
-            cmd,
-            "USBINFO")) { // USB の状態と数（U キー相当。2026-11-05、実機の試し用）
-        const char *a = cmd_arg(cmd);
-        if (((a[0] == 'A') || (a[0] == 'a')))
-            usbkbd_print_info(); // USBINFO ALL: 機器の木と HID の様子も（2026-11-05、積み残し 28）
-        else
-            usbkbd_print_usb_state();
-        send_line("@SG\tOK\tUSBINFO");
-    } else if (
-        is_cmd(
-            cmd,
-            "PADPORT")) { // PADPORT [i]: パッドの親ハブのポートをリセット（2026-11-20）
-        const char *a = cmd_arg(cmd);
-        const unsigned idx = parse_uint((&a), 0);
-        const bool ok = usbpad_reset_port(idx);
-        snprintf(line, sizeof line, "@SG\tOK\tPADPORT %u %s", idx,
-                 (ok ? "started" : "no"));
-        send_line(line);
-    } else if (
-        is_cmd(
-            cmd,
-            "PADSTAT")) { // PADSTAT [i]: パッドの親ハブのポートの状態（2026-11-20）
-        const char *a = cmd_arg(cmd);
-        const unsigned idx = parse_uint((&a), 0);
-        const bool ok = usbpad_port_status(idx);
-        snprintf(line, sizeof line, "@SG\tOK\tPADSTAT %u %s", idx,
-                 (ok ? "started" : "no"));
-        send_line(line);
-    } else if (
-        is_cmd(
-            cmd,
-            "HUBSTAT")) { // HUBSTAT <hub> <port>: ハブのポート状態を番号で直接読む（診断、2026-11-29）
-        const char *a = cmd_arg(cmd);
-        const unsigned h = parse_uint((&a), 0xFFFFFFFFu);
-        const unsigned p = parse_uint((&a), 0xFFFFFFFFu);
-        if (((h == 0xFFFFFFFFu) || (p == 0xFFFFFFFFu))) {
-            send_err(2, "usage: HUBSTAT <hub> <port>");
-        } else {
-            const bool ok = usbhub_port_status(h, p);
-            snprintf(line, sizeof line, "@SG\tOK\tHUBSTAT %u %u %s", h, p,
-                     (ok ? "started" : "no"));
-            send_line(line);
-        }
-    } else if (
-        is_cmd(
-            cmd,
-            "HUBRESET")) { // HUBRESET <hub> <port>: ハブのポートをリセットして列挙をやり直す（診断、2026-11-29）
-        const char *a = cmd_arg(cmd);
-        const unsigned h = parse_uint((&a), 0xFFFFFFFFu);
-        const unsigned p = parse_uint((&a), 0xFFFFFFFFu);
-        if (((h == 0xFFFFFFFFu) || (p == 0xFFFFFFFFu))) {
-            send_err(2, "usage: HUBRESET <hub> <port>");
-        } else {
-            const bool ok = usbhub_port_reset(h, p);
-            snprintf(line, sizeof line, "@SG\tOK\tHUBRESET %u %u %s", h, p,
-                     (ok ? "started" : "no"));
-            send_line(line);
-        }
-    } else if (
-        is_cmd(
-            cmd,
-            "HUBPOWER")) { // HUBPOWER <hub> <port>: ハブのポートの電源を入れ直す（診断、2026-11-30）
-        const char *a = cmd_arg(cmd);
-        const unsigned h = parse_uint((&a), 0xFFFFFFFFu);
-        const unsigned p = parse_uint((&a), 0xFFFFFFFFu);
-        if (((h == 0xFFFFFFFFu) || (p == 0xFFFFFFFFu))) {
-            send_err(2, "usage: HUBPOWER <hub> <port>");
-        } else {
-            const bool ok = usbhub_port_power_cycle(h, p);
-            snprintf(line, sizeof line, "@SG\tOK\tHUBPOWER %u %u %s", h, p,
-                     (ok ? "started" : "no"));
-            send_line(line);
-        }
-    } else if (
-        is_cmd(
-            cmd,
-            "USBHW")) { // USBHW: 割り込みエンドポイントのハードの状態（切り分け用。2026-11-20）
-        usbkbd_print_hw();
-        send_line("@SG\tOK\tUSBHW");
-    } else if (
-        is_cmd(
-            cmd,
-            "MSCINFO")) { // MSCINFO: USB ストレージの台と番地（同じ機器の別の区画かを見分ける。2026-11-08）
-        usbmsc_print_info();
-        send_line("@SG\tOK\tMSCINFO");
-    } else if (is_cmd(cmd, "USBSYNC")) {
-        cmd_usbsync(cmd_arg(cmd));
-        // USBSYNC A: 書き込みの確定（切り分け用）
-    } else if (is_cmd(cmd, "USBRESET")) {
-        cmd_usbreset(cmd_arg(cmd));
-        // USBRESET A: BOT の立て直し（切り分け用）
-    } else if (is_cmd(cmd, "USBREAD")) {
-        cmd_usbread(cmd_arg(cmd));
-    } else if (
-        is_cmd(
-            cmd,
-            "MIDISTAT")) { // MIDISTAT: USB MIDI の受け口の数（2026-11-15、切り分け用）
-        char st[200];
-        midi_usb_host_stat(st, sizeof st);
-        snprintf(line, sizeof line, "@SG\tOK\tMIDISTAT\t%s", st);
-        send_line(line);
-    } else if (
-        is_cmd(
-            cmd,
-            "COPYGAP")) { // COPYGAP <ms>: 書き込み確定から次のファイルまでの間（切り分け用）
-        const char *a = cmd_arg(cmd);
-        uint32_t v = 0;
-        while ((((*a) >= '0') && ((*a) <= '9')))
-            v = (((v * 10u) + (uint32_t)((*(a++)) - '0')));
-        fcopy_sync_gap_ms = v;
-        snprintf(line, sizeof line, "@SG\tOK\tCOPYGAP\t%lu", (unsigned long)v);
-        send_line(line);
-    } else if (
-        is_cmd(
-            cmd,
-            "USBDEV")) { // USBDEV: 引き受け手のいない機器の構成を出す（& キー相当。2026-11-05）
-        usbkbd_dump_interfaces(0);
-        send_line("@SG\tOK\tUSBDEV");
-    } else if (
-        is_cmd(
-            cmd,
-            "USBRESTART")) { // USBRESTART: USB ホストスタックを作り直す（キーボードが戻らないとき。2026-11-08）
-        usbkbd_restart();
-        send_line("@SG\tOK\tUSBRESTART");
-    } else if (
-        is_cmd(
-            cmd,
-            "KBDTRACE")) { // KBDTRACE: キーボードのレポートの記録（割り込みの道と GET_REPORT の道。2026-11-16）
-        kbd_trace_dump();
-        send_line("@SG\tOK\tKBDTRACE");
-    } else if (
-        is_cmd(
-            cmd,
-            "KBDPOLL")) { // KBDPOLL ON|OFF: ハブ越しのロースピードのキーボードを GET_REPORT で読むか（比べるため。2026-11-16）
-        const bool on = ((strstr(cmd, "ON") != NULL));
-        const bool now = kbd_poll_set(on);
-        send_line((
-            on ? (now ? "@SG\tOK\tKBDPOLL ON"
-                      : "@SG\tOK\tKBDPOLL ON (no low speed keyboard behind a hub)")
-               : "@SG\tOK\tKBDPOLL OFF"));
-    } else if (
-        is_cmd(
-            cmd,
-            "PADRUMBLE")) { // PADRUMBLE [i] <weak> <strong>: DS3 の振動（weak 0/1、strong 0..255）
-        const char *a = cmd_arg(cmd);
-        const unsigned n1 = parse_uint((&a), 0xFFFFFFFFu),
-                       n2 = parse_uint((&a), 0xFFFFFFFFu),
-                       n3 = parse_uint((&a), 0xFFFFFFFFu);
-        unsigned idx = 0, w = 0, st = 0;
-        if ((n3 != 0xFFFFFFFFu)) {
-            idx = n1;
-            w = n2;
-            st = n3;
-        } else {
-            w = (((n1 == 0xFFFFFFFFu) ? 0 : n1));
-            st = (((n2 == 0xFFFFFFFFu) ? 0 : n2));
-        }
-        if ((w > 1u))
-            w = 1u;
-        if ((st > 255u))
-            st = 255u;
-        const bool ok = usbpad_rumble(idx, (uint8_t)w, (uint8_t)st);
-        snprintf(line, sizeof line, "@SG\tOK\tPADRUMBLE %u %u %u %s", idx, w,
-                 st, (ok ? "1" : "0"));
-        send_line(line);
-    } else if (
-        is_cmd(
-            cmd,
-            "PADIDLE")) { // PADIDLE [i] <n>: パッドへ SET_IDLE（単位 4ms、0 = 変化時のみ）
-        const char *a = cmd_arg(cmd);
-        const unsigned n1 = parse_uint((&a), 0xFFFFFFFFu),
-                       n2 = parse_uint((&a), 0xFFFFFFFFu);
-        unsigned idx = 0, v = 0;
-        if ((n2 != 0xFFFFFFFFu)) {
-            idx = n1;
-            v = n2;
-        } else {
-            v = (((n1 == 0xFFFFFFFFu) ? 0 : n1));
-        }
-        if ((v > 255u))
-            v = 255u;
-        usbpad_set_idle(idx, (uint8_t)v);
-        snprintf(line, sizeof line, "@SG\tOK\tPADIDLE %u %u", idx, v);
-        send_line(line);
-    } else if (is_cmd(
-                   cmd,
-                   "PADPROTO")) { // PADPROTO [i]: パッドへ SET_PROTOCOL(report)
-        const char *a = cmd_arg(cmd);
-        const unsigned idx = parse_uint((&a), 0);
-        usbpad_set_protocol_report(idx);
-        snprintf(line, sizeof line, "@SG\tOK\tPADPROTO %u", idx);
-        send_line(line);
-    } else if (is_cmd(cmd,
-                      "PADGET")) { // PADGET [i]: パッドへ GET_REPORT を 1 回
-        const char *a = cmd_arg(cmd);
-        const unsigned idx = parse_uint((&a), 0);
-        usbpad_get_report_once(idx);
-        snprintf(line, sizeof line, "@SG\tOK\tPADGET %u", idx);
-        send_line(line);
-    } else if (
-        is_cmd(
-            cmd,
-            "USBHUBREARMTEST")) { // ハブの見張りの張り直しを実機で試す（2026-11-05、積み残し 55）
-        const char *a = cmd_arg(cmd);
-        unsigned v = 0;
-        while ((((*a) >= '0') && ((*a) <= '9'))) {
-            v = (((v * 10u) + (unsigned)((*(a++)) - '0')));
-            if ((v > 255u))
-                v = 255u;
-        }
-        if (usbfix_hub_rearm_test((uint8_t)v))
-            send_line("@SG\tOK\tUSBHUBREARMTEST");
-        else
-            send_err(2, "no such hub (or not a hub address)");
-    } else if (
-        is_cmd(
-            cmd,
-            "REPORT")) { // REPORT ON / OFF: 毎秒の詳細報告（診断用。既定は出さない）
-        const char *a = cmd_arg(cmd);
-        const bool on = ((((a[0] == 'O') || (a[0] == 'o')) &&
-                          ((a[1] == 'N') || (a[1] == 'n'))));
-        app_report_fast(on);
-        send_line((on ? "@SG\tOK\tREPORT ON" : "@SG\tOK\tREPORT OFF"));
-    } else if (is_cmd(cmd,
-                      "CORESTAT")) { // CORESTAT: core0 余裕度・稼働率・ペア時間
-        // 静的に置く（遠隔コマンドはアプリのタスクの 4KB のスタックで走る）。
-        // 2026-12-04 に draw_max を足して 160 では切れた
-        static char b[256];
-        app_core0_stat_line(b, sizeof b);
-        send_line(b);
-    } else if (
-        is_cmd(
-            cmd,
-            "COUNTS")) { // COUNTS: 表示経路カウンタ（underrun, fifo_stall 等）
-        char b[160];
-        app_counts_line(b, sizeof b);
-        send_line(b);
-    } else if (is_cmd(cmd, "RSTAT")) {
-        snprintf(line, sizeof line, "@SG\tRSTAT\t%d\t%s",
-                 ((rb_active() || py_active()) ? 1 : 0), rb_last_timing());
-        send_line(line);
-    } else if (is_cmd(cmd,
-                      "PYRUN")) { // PYRUN <path>: .py を走らせる（2026-10-30）
-        rbfs_st_t st;
-        if (((rb_active() || py_active()) || sgx_active()))
-            send_err(16, "busy: a program is running");
-        else {
-            filer_cwd(cwd, sizeof cwd);
-            if ((!rb_path_resolve((cwd[0] ? cwd : NULL), cmd_arg(cmd), abs,
-                                  sizeof abs)))
-                send_err(2, "invalid path");
-            else if (rbfs_stat_ex(abs, (&st)))
-                send_err(2, "no such file");
-            else if (st.is_dir)
-                send_err(2, "is a directory");
-            else {
-                const char *why = NULL;
-                if (py_open_file(abs, rb_path_base(abs), st.size, (&why))) {
-                    filer_begin_language();
-                    send_line("@SG\tOK\tPYRUN");
-                } else
-                    send_err(4, (why ? why : "could not start"));
-            }
-        }
-    } else if (is_cmd(cmd, "FSTATE")) {
-        char b[400];
-        filer_state(b, sizeof b);
-        snprintf(line, sizeof line, "@SG\tFSTATE\t%s", b);
-        send_line(line);
-    } // 画面の試し用（2026-11-03）
-#if SGNANO_RUBY
-    else if (
-        is_cmd(
-            cmd,
-            "SHOT")) { // SHOT [dir]: 見えている画面を PNG 保存（ファイラー・SGX・3 言語すべて可。2026-11-27）
-        const char *arg = cmd_arg(cmd);
-        if ((arg && arg[0]))
-            snprintf(cwd, sizeof cwd, "%s", arg);
-        else
-            filer_cwd(cwd, sizeof cwd);
-        if (((!cwd[0]) || (!rbfs_writable(cwd))))
-            snprintf(cwd, sizeof cwd, "S:/");
-        filer_request_shot(cwd);
-        send_line("@SG\tOK\tSHOT");
+            e->fn(cmd_arg(cmd));
     }
-#endif
-    else if (sgx_active())
-        send_err(
-            16,
-            "busy: a program is running"); // 外部実行ファイルの間も（2026-10-24）
-    else if (is_cmd(cmd, "GPIOTEST"))
-        cmd_gpio_test(cmd_arg(cmd)); // ピンの切り分け（2026-10-29）
-    else if (is_cmd(cmd, "AUDCAP"))
-        cmd_audcap(cmd_arg(cmd)); // 音の出力のピンの切り分け（2026-11-07）
-    else if (is_cmd(cmd, "MOUSEDUMP")) {
-        usbmouse_raw_dump();
-        send_line("@SG\tOK\tMOUSEDUMP");
-        // マウスの生のレポート（2026-11-07）
-    } else if (is_cmd(cmd, "CWD"))
-        cmd_cwd();
-    else if (
-        (is_cmd(cmd, "FSEL") ||
-         is_cmd(
-             cmd,
-             "FCD"))) { // FSEL パス / FCD フォルダ: ファイラーの一覧をそこへ（2026-10-31、ファイラーの試しの口。あとはキーを送る）
-        filer_cwd(cwd, sizeof cwd);
-        if ((!rb_path_resolve((cwd[0] ? cwd : NULL), cmd_arg(cmd), abs,
-                              sizeof abs)))
-            send_err(2, "invalid path");
-        else if (filer_select_path(abs, is_cmd(cmd, "FCD")))
-            send_line((is_cmd(cmd, "FCD") ? "@SG\tOK\tFCD" : "@SG\tOK\tFSEL"));
-        else
-            send_err(4, "the filer is busy or the drive is unknown");
-    } else if (is_cmd(cmd, "DRIVES"))
-        cmd_drives();
-    else if (is_cmd(cmd, "SYSFSCK"))
-        cmd_sysfsck(cmd_arg(cmd));
-#if SGNANO_RUBY
-    else if (is_cmd(cmd, "LIST"))
-        cmd_list(cmd_arg(cmd));
-    else if (is_cmd(cmd, "STAT"))
-        cmd_stat(cmd_arg(cmd));
-    else if (is_cmd(cmd, "ZPUT"))
-        cmd_zput(cmd_arg(cmd));
-    else if (is_cmd(cmd, "ZGET"))
-        cmd_zget(cmd_arg(cmd));
-    else if (is_cmd(cmd, "DEL"))
-        cmd_del(cmd_arg(cmd));
-    else if (is_cmd(cmd, "REN"))
-        cmd_ren(cmd_arg(cmd));
-    else if (is_cmd(cmd, "MKDIR"))
-        cmd_mkdir(cmd_arg(cmd));
-    else if (is_cmd(cmd, "JOIN"))
-        cmd_split_join(cmd_arg(cmd), true);
-    else if (is_cmd(cmd, "SPLIT"))
-        cmd_split_join(cmd_arg(cmd), false);
-    else if (is_cmd(cmd, "COPY"))
-        cmd_copy(cmd_arg(cmd));
-#else
-    else if (((((is_cmd(cmd, "LIST") || is_cmd(cmd, "STAT")) ||
-                is_cmd(cmd, "DEL")) ||
-               is_cmd(cmd, "REN")) ||
-              is_cmd(cmd, "MKDIR")))
-        send_err(10, "Ruby support is disabled");
-#endif
-    else
-        send_err(1, "unknown command");
     sgremote_end_work();
 }

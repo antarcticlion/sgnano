@@ -65,7 +65,9 @@ int main(int argc, char **argv) {
             run();
             if (!done_flag || !done_ok) { printf("LIST %s failed\n", argv[i + 1]); rc = 1; }
             else for (unsigned k = 0; k < lst.n; k++)
-                printf("ENT %c %u %s\n", (ents[k].attr & USBFAT_ATTR_DIR) ? 'D' : 'F', ents[k].size, pool + ents[k].name_off);
+                printf("ENT %c%s %u %s\n", (ents[k].attr & USBFAT_ATTR_DIR) ? 'D' : 'F',
+                       (ents[k].attr & USBFAT_ATTR_HIDDEN) ? "H" : "",
+                       ents[k].size, pool + ents[k].name_off);
         } else if (!strcmp(argv[i], "S") || !strcmp(argv[i], "E")) {
             st_early = argv[i][0] == 'E';
             between_ops = st_early ? early_resume : NULL;

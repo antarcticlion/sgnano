@@ -267,10 +267,11 @@ static bool lzw_encode(buf_t *b, const uint8_t *idx, uint32_t n, unsigned min_bi
     put8(b, min_bits);
     gw_t g = {b, {0}, 0, 0, 0};
     const unsigned clear = 1u << min_bits, eoi = clear + 1u;
-    unsigned next = eoi + 1u, bits = min_bits + 1u;
+    unsigned bits = min_bits + 1u;
     memset(hkey, 0xFF, HSIZE * sizeof(int32_t));
     gw_code(&g, clear, bits);
     if (n) {
+        unsigned next = eoi + 1u;
         unsigned cur = idx[0];
         for (uint32_t i = 1; i < n; i++) {
             const unsigned c = idx[i];
@@ -481,7 +482,7 @@ static bool encode_bmp(buf_t *b, const uint8_t *rgba, int32_t w, int32_t h) {
         for (int i = 0; i < 12; i++)
             put32le(b, 0);
     }
-    uint8_t pad[3] = {0, 0, 0};
+    const uint8_t pad[3] = {0, 0, 0};
     for (int32_t y = h - 1; y >= 0; y--) {
         for (int32_t x = 0; x < w; x++) {
             const uint8_t *p = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4u;

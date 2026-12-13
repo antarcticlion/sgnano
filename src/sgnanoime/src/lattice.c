@@ -337,11 +337,66 @@ static bool add_unknown(sgime_t *ime, uint32_t start, uint32_t end, int base,
         cost = 32000;
     uint64_t sh = sgime_surface_hash(surface, slen);
     uint64_t wh = sgime_word_hash(reading, rlen, surface, slen);
-    cost += sgime_learn_word_bonus_hash(ime, wh);
-    if ((cost < -32000))
-        cost = -32000;
     return node_add(ime, start, end, SGIME_NO_ENTRY, surface, slen, off, rlen,
                     (int16_t)cost, ime->dict->unknown_class, flags, sh, wh);
+}
+
+// 学習の点で安くしてよい幅（かな 1 字あたり）。同じ読みのいちばん安い語
+// （学習前）から測る。長い語ほど、よその文を割る害が少ないので広くする。
+// 値は tests/bench_learn.c で決めた（docs/learning.md）
+#define LEARN_GAIN_PER_KANA 1500
+
+static int32_t node_learned(const sgime_t *ime, const sgime_node_t *n) {
+    return sgime_learn_bonus(
+        ime, n->flags, (ime->node_readings.p + n->reading_off), n->reading_len,
+        (ime->node_surfaces.p + n->surface_off), n->surface_len, n->word_hash);
+}
+
+// pos から始まる節（first 以降）に、学習の点を効かせる（2026-12-11）。
+// 学習は「同じ読みのどの語にするか」を覚えるものだが、点をそのまま引くと
+// 「どこで区切るか」にも効く。「て」「が」「見」を覚えると「手紙」が
+// 「て|が|見」になり、使うほど文の区切りが悪くなっていた。そこで
+// 同じ範囲の語どうしの順は点のとおりにし、範囲全体として安くなる幅だけを
+// LEARN_GAIN_PER_KANA x 字数 までに抑える
+static void apply_learning(sgime_t *ime, uint32_t first, uint32_t pos) {
+    int32_t *base = ime->span_base; // 学習前のいちばん安い点（字数ごと）
+    int32_t *best = ime->span_best; // 学習後の。学習済みが無ければ INT32_MAX
+    bool any = false;
+    if ((!ime->learn.n_words))
+        return;
+    for (uint32_t i = 0; (i <= SGIME_MAX_INPUT); (i++))
+        base[i] = ((best[i] = INT32_MAX));
+    for (uint32_t i = first; (i < ime->n_nodes); (i++)) {
+        const sgime_node_t *n = (&ime->nodes[i]);
+        const uint32_t len = ((n->end - pos));
+        const int32_t w = node_learned(ime, n);
+        if ((n->cost < base[len]))
+            base[len] = n->cost;
+        if (((w != 0) && ((n->cost + w) < best[len])))
+            best[len] = ((n->cost + w));
+        any = ((any || (w != 0)));
+    }
+    if ((!any))
+        return;
+    for (uint32_t i = first; (i < ime->n_nodes); (i++)) {
+        sgime_node_t *n = (&ime->nodes[i]);
+        const uint32_t len = ((n->end - pos));
+        if ((best[len] == INT32_MAX))
+            continue;
+        const int32_t w = node_learned(ime, n);
+        const int32_t limit = ((base[len] - ((int32_t)len * LEARN_GAIN_PER_KANA)));
+        int32_t c = ((n->cost + w));
+        if ((w != 0))
+            sgime_learn_note(ime, (ime->node_readings.p + n->reading_off),
+                             n->reading_len, n->word_hash, n->cost);
+        // 順を保ったまま、まとめて上へずらす。学習前より高くはしない
+        if (((w < 0) && (best[len] < limit))) {
+            c += ((limit - best[len]));
+            if ((c > n->cost))
+                c = n->cost;
+        }
+        n->cost = (int16_t)((c > 32000) ? 32000 : ((c < -32000) ? -32000 : c));
+    }
 }
 
 int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
@@ -363,6 +418,7 @@ int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
 
     const uint8_t *kana = ((ime->kana + start));
     for (uint32_t i = 0; (i < length);) {
+        sgime_poll(ime);
         if ((kana[i] == 0)) {
             // かな以外（ASCII・数字・記号）は、続き全体を 1 語にする。
             uint32_t j = ((i + 1));
@@ -373,6 +429,7 @@ int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
             i = j;
             continue;
         }
+        const uint32_t first = ime->n_nodes;
         uint32_t maxlen = ((length - i));
         if ((maxlen > MAX_DICT_LEN))
             maxlen = MAX_DICT_LEN;
@@ -406,26 +463,23 @@ int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
                 uint64_t sh = sgime_surface_hash(e.surface, e.surface_len);
                 uint64_t wh =
                     sgime_word_hash(tmp, bytes, e.surface, e.surface_len);
-                int cost = ((e.cost + sgime_learn_word_bonus_hash(ime, wh)));
-                if ((cost > 32000))
-                    cost = 32000;
-                if ((cost < -32000))
-                    cost = -32000;
                 if ((!node_add(ime, i, (i + len), (ent_start + k), e.surface,
-                               e.surface_len, roff, bytes, (int16_t)cost,
+                               e.surface_len, roff, bytes, e.cost,
                                e.class_id, e.flags, sh, wh)))
                     return SGIME_ERR_MEMORY;
             }
         }
         // ユーザー辞書（編集画面から足した語）
         {
-            const sgime_user_entry_t *ues[16];
-            int un = sgime_user_match(ime, (kana + i), (length - i), ues, 16);
-            for (int k = 0; (k < un); (k++)) {
-                const sgime_user_entry_t *u = ues[k];
+            uint32_t it = 0;
+            const sgime_user_entry_t *u;
+            while ((u = sgime_user_next(ime, (kana + i), (length - i),
+                                        (&it)))) {
+                // 節の上限に届くと変換そのものが失敗する。ユーザー辞書の語は
+                // 上限の半分までにして、辞書の語の分を残す。
+                if ((ime->n_nodes >= (SGIME_MAX_NODES / 2u)))
+                    break;
                 uint32_t len = u->kana_len;
-                if ((!len))
-                    continue;
                 uint32_t roff = (uint32_t)ime->node_readings.len;
                 if ((!sgime_buf_append(ime, (&ime->node_readings), u->reading,
                                        strlen(u->reading))))
@@ -434,14 +488,9 @@ int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
                     sgime_surface_hash(u->surface, strlen(u->surface));
                 uint64_t wh = sgime_word_hash(u->reading, strlen(u->reading),
                                               u->surface, strlen(u->surface));
-                int cost = ((u->cost + sgime_learn_word_bonus_hash(ime, wh)));
-                if ((cost > 32000))
-                    cost = 32000;
-                if ((cost < -32000))
-                    cost = -32000;
                 if ((!node_add(ime, i, (i + len), SGIME_NO_ENTRY, u->surface,
                                (uint32_t)strlen(u->surface), roff,
-                               (uint32_t)strlen(u->reading), (int16_t)cost,
+                               (uint32_t)strlen(u->reading), u->cost,
                                u->class_id, SGIME_FLAG_CONTENT, sh, wh)))
                     return SGIME_ERR_MEMORY;
             }
@@ -454,6 +503,7 @@ int sgime_build_lattice(sgime_t *ime, uint32_t start, uint32_t length,
                               SGIME_FLAG_CONTENT)))
                 return SGIME_ERR_MEMORY;
         }
+        apply_learning(ime, first, i);
         i++;
     }
     if ((ime->n_nodes == 0)) {
@@ -493,6 +543,7 @@ int sgime_viterbi(sgime_t *ime, uint32_t length, uint8_t bos_class,
     ime->vp_active_n[0] = 1;
 
     for (uint32_t pos = 0; (pos < length); (pos++)) {
+        sgime_poll(ime);
         for (uint32_t ni = ime->pos_head[pos]; (ni != UINT32_MAX);
              (ni = ime->node_next[ni])) {
             const sgime_node_t *n = (&ime->nodes[ni]);

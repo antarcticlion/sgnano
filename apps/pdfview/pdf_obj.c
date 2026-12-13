@@ -426,7 +426,7 @@ static pdf_obj_t *parse_obj_body(pdf_doc_t *d, pdf_lex_t *L, pdf_arena_t *a,
                     if (s) {
                         s->u.stm.dict = o;
                         s->u.stm.off = (uint32_t)(L->p - L->base);
-                        pdf_obj_t *len = pdf_get(d, o, "Length", a);
+                        const pdf_obj_t *len = pdf_get(d, o, "Length", a);
                         s->u.stm.len = (uint32_t)pdf_int(len, 0);
                     }
                     return s;
@@ -580,7 +580,7 @@ static void decrypt_tree(pdf_doc_t *d, pdf_obj_t *o, uint32_t num, uint32_t gen,
             decrypt_tree(d, o->u.dict.v[i], num, gen, depth + 1);
         break;
     case PO_STREAM: {
-        pdf_obj_t *t = pdf_get_raw(o->u.stm.dict, "Type");
+        const pdf_obj_t *t = pdf_get_raw(o->u.stm.dict, "Type");
         if (!pdf_is_name(t, "XRef")) {
             o->u.stm.num = num ? num : 0xFFFFFFFFu;
             o->u.stm.gen = gen;
@@ -615,7 +615,7 @@ static pdf_obj_t *load_at(pdf_doc_t *d, uint32_t off, pdf_arena_t *a) {
         // "n g obj"
         pdf_obj_t *num = pdf_parse_obj(d, &L, a, true);
         pdf_obj_t *gen = pdf_parse_obj(d, &L, a, true);
-        pdf_obj_t *kw = pdf_parse_obj(d, &L, a, true);
+        const pdf_obj_t *kw = pdf_parse_obj(d, &L, a, true);
         (void)num;
         (void)gen;
         if (!kw || kw->kind != PO_OP || strcmp(kw->u.str.s, "obj")) {
@@ -674,8 +674,8 @@ static bool ostm_open(pdf_doc_t *d, uint32_t num, int *slot) {
     pdf_lex_t L = {data, data + (first < len ? first : len), data};
     pdf_arena_t tmp = {0};
     for (uint32_t i = 0; i < n; i++) {
-        pdf_obj_t *a = pdf_parse_obj(d, &L, &tmp, true);
-        pdf_obj_t *b = pdf_parse_obj(d, &L, &tmp, true);
+        const pdf_obj_t *a = pdf_parse_obj(d, &L, &tmp, true);
+        const pdf_obj_t *b = pdf_parse_obj(d, &L, &tmp, true);
         offs[i] = (uint32_t)pdf_int(a, 0);
         offs[n + i] = (uint32_t)pdf_int(b, 0) + first;
     }
@@ -1059,7 +1059,7 @@ static pdf_obj_t *read_xref_stream(pdf_doc_t *d, uint32_t off) {
     if (!st || st->kind != PO_STREAM)
         return NULL;
     pdf_obj_t *dict = st->u.stm.dict;
-    pdf_obj_t *W = pdf_get(d, dict, "W", &d->doc_arena);
+    const pdf_obj_t *W = pdf_get(d, dict, "W", &d->doc_arena);
     if (!W || W->kind != PO_ARR || W->u.arr.n < 3)
         return NULL;
     int w[3];
@@ -1167,7 +1167,7 @@ static pdf_obj_t *read_xref_section(pdf_doc_t *d, uint32_t off) {
     if (!memcmp(hd, "xref", 4)) {
         pdf_obj_t *t = read_xref_table(d, off);
         if (t) { // 混ぜた形（XRefStm）
-            pdf_obj_t *xs = pdf_get_raw(t, "XRefStm");
+            const pdf_obj_t *xs = pdf_get_raw(t, "XRefStm");
             if (xs && xs->kind == PO_INT)
                 read_xref_stream(d, (uint32_t)xs->u.i);
         }
@@ -1262,7 +1262,7 @@ static void inherit(pdf_doc_t *d, pdf_obj_t *node, pdf_obj_t *k) {
 }
 
 static bool is_page_node(pdf_doc_t *d, pdf_obj_t *node) {
-    pdf_obj_t *kids = pdf_get(d, node, "Kids", &d->doc_arena);
+    const pdf_obj_t *kids = pdf_get(d, node, "Kids", &d->doc_arena);
     return !(kids && kids->kind == PO_ARR &&
              !pdf_is_name(pdf_get(d, node, "Type", &d->doc_arena), "Page"));
 }
@@ -1372,7 +1372,7 @@ bool pdf_open(pdf_doc_t *d, const pdf_io_t *io, pdf_inflate_fn inflate) {
             break;
         if (!d->trailer)
             d->trailer = t;
-        pdf_obj_t *prev = pdf_get_raw(t, "Prev");
+        const pdf_obj_t *prev = pdf_get_raw(t, "Prev");
         const uint32_t np = (uint32_t)pdf_int(prev, 0);
         if (!prev || np == off)
             break;

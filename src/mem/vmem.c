@@ -432,6 +432,17 @@ static void lend_rest(void) {
             lend[k].st = LEND_IDLE_ST;
 }
 
+// PSRAM の区画は、位置も大きさも XIP キャッシュの 1 行（8 B）にそろえる。
+// キャッシュの窓（0x11...）で使う区画の端の行を隣の区画と分け合うと、行を
+// 書き戻したとき、窓を通さずに（0x15...）書いた隣の頭か末尾の 4 B が古い
+// 値に戻る。2026-12-11、書庫の展開中に usbfat のパスの頭 4 B が化けて出た
+#define PSRAM_LINE 8u
+static size_t line_up(size_t bytes) {
+    if ((A != (&ar_psram)))
+        return bytes;
+    return (((bytes + (PSRAM_LINE - 1u)) & (~(size_t)(PSRAM_LINE - 1u))));
+}
+
 // 確保の本体（入口は AR_API。いまのアリーナは A）。life で取り方を選ぶ: 面は下から先頭適合、高位は上から、固定は fixed_low を下げる
 static void *ar_alloc(size_t bytes, size_t align, vmem_life_t life,
                       const char *name) {
@@ -453,6 +464,9 @@ static void *ar_alloc(size_t bytes, size_t align, vmem_life_t life,
         last_err = "too large";
         return NULL;
     }
+    if (((A == (&ar_psram)) && (align < PSRAM_LINE)))
+        align = PSRAM_LINE;
+    bytes = line_up(bytes);
     if ((!name))
         name = "?";
     void *p = NULL;
@@ -576,6 +590,7 @@ static void *ar_realloc(void *p, size_t bytes) {
         return NULL;
     }
 
+    bytes = line_up(bytes);
     unsigned i;
     for ((i = 0); (i < nseg); (i++))
         if (((seg[i].start == (uintptr_t)p) && seg[i].name))

@@ -6,6 +6,15 @@ A = Machine::Archive
 
 def say(s) puts s end
 def hex32(c) format("%04x%04x", (c >> 16) & 0xFFFF, c & 0xFFFF) end
+def mkdir_p(path)
+  parts = path.split("/")
+  cur = parts.shift
+  parts.each do |p|
+    next if p.empty?
+    cur = cur + "/" + p
+    Dir.mkdir(cur) unless File.directory?(cur)
+  end
+end
 def zip_name(dir) dir.split("/").join("_") + ".zip" end
 def zip_crcs(zip)
   h = {}
@@ -59,6 +68,7 @@ def main
   drop.each { |p| File.delete("S:/" + p) if File.exist?("S:/" + p) rescue nil }
   keep.each do |dir, files|
     begin
+      mkdir_p("S:/" + dir)
       files.each { |n, s, c| p = "S:/" + dir + "/" + n; File.delete(p) if File.exist?(p) }
       A.extract(File.join(bdir, zip_name(dir)), "S:/" + dir)
       say "    OK  restore " + dir + " (" + files.size.to_s + ")"

@@ -142,6 +142,8 @@ static volatile bool helper_pair_valid; // helper_pair が有効
 // **記述子から `render_start()` で1回だけ写す。** 描画の熱い経路から構造体をたどらないため。
 // マスクで索引するので `ring_lines` は2のべき乗であること（`timing.c` の検査が保証する）。
 static uint16_t rg_v_active = VGA_V_ACTIVE;
+// ビットマップ面（モード 7）の表示ライン数（高さの 2 倍。200 か 240）
+static uint16_t rg_bm8_lines = BM8_LINES;
 static uint16_t rg_bm8_top = ((
     (VGA_V_ACTIVE - BM8_LINES) /
     2u)); // ビットマップ面（モード 7）とその間のテキストの先頭ライン（2026-10-23）
@@ -332,7 +334,7 @@ static inline void __not_in_flash_func(finish_line)(unsigned c, bool lr_on,
         bd2 = (((uint32_t)rr->backdrop | ((uint32_t)rr->backdrop << 16)));
     if (bm) {
         const uint32_t by = ((y - rg_bm8_top));
-        if (((by < BM8_LINES) && (rg_words == BM8_W)))
+        if (((by < rg_bm8_lines) && (rg_words == BM8_W)))
             bm8_line(slot, by);
         else
             fill_backdrop(slot, bd2);
@@ -368,9 +370,9 @@ static inline void __not_in_flash_func(finish_line)(unsigned c, bool lr_on,
             text_overlay_line(slot, y); // テキスト面を重ねる（SRAM のみ参照）
         else {
             const uint32_t ty = ((y - rg_bm8_top));
-            if ((ty < BM8_LINES))
+            if ((ty < rg_bm8_lines))
                 text_overlay_line(slot, ty);
-        } // モード 7 はビットマップに合わせて 25 行
+        } // モード 7 はビットマップに合わせて 25 行（320x240 は 30 行）
         mcursor_overlay(
             slot,
             y); // マウスカーソル（いちばん手前、2026-10-10。640 幅のときだけ）
@@ -1426,15 +1428,26 @@ void render_lr_size(uint16_t *w, uint16_t *h) {
         *h = rg_lr_rows;
 }
 
+// ビットマップ面（モード 7）の高さが変わったとき、
+// 表示を作り直さずに幾何だけ写す（2026-12-07）。
+// 320x200 -> 320x240 は timing も FB も変わらないので、
+// apply() は表示を作り直さない。screen.c が bm8_open_wh のあとに呼ぶ
+// （hot path ではなく冷たい経路）
+void render_set_bm8_geometry(void) {
+    const unsigned lines = bm8_display_lines();
+    rg_bm8_lines = (uint16_t)lines;
+    rg_bm8_top = (uint16_t)((rg_v_active > lines)
+                                ? ((rg_v_active - lines) / 2u)
+                                : 0u);
+}
+
 void render_start(uint32_t line0_abs) {
     // ---- フレームの幾何を記述子から写す（T6）----
     // ここが唯一の反映点。表示経路を作り直すときにしか呼ばれない
     {
         const vga_timing_t *t = vga_timing_current();
         rg_v_active = vga_timing_v_active(t);
-        rg_bm8_top = (uint16_t)((rg_v_active > BM8_LINES)
-                                    ? ((rg_v_active - BM8_LINES) / 2u)
-                                    : 0u);
+        render_set_bm8_geometry();
         rg_v_total = vga_timing_v_total(t);
         rg_pairs = (uint16_t)(rg_v_active / 2u);
         rg_mask = (uint16_t)(t->ring_lines - 1u);

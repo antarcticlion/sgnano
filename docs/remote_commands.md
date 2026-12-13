@@ -113,7 +113,7 @@
 | `COUNTS` | 診断 | 下を参照 | 表示経路のカウンタ（`underrun`・`fifo_stall`・`recover`・`late_lines`・`min_ready`、2026-11-24） |
 | `MEM` | 診断 | `@SG\tOK\tMEM` | SRAM・PSRAM のアリーナの一覧を **ログ** へ |
 | `MUSICINFO` | 診断 | `@SG\tOK\tMUSICINFO` | 音楽の様子をログへ |
-| `DYN` | 診断 | `@SG\tDYN\t...` の後に `@SG\tOK\tDYN\t<件数>` | 常駐コードの区画（2026-11-28）: 名前・`sram`/`flash`・SRAM の番地・コードの大きさ・区画の中を指す番地の置き場の数・跳び台の数・載せた / 下ろした / SRAM が足りず載せなかった回数。`DYN HOLD` で全部下ろして載せない（フラッシュのままの道の試し）、`DYN FREE` で戻す |
+| `DYN` | 診断 | `@SG\tDYN\t...` の後に `@SG\tOK\tDYN\t<件数>` | 常駐コードの区画（`SPEC_dynload.md`、2026-11-28）: 名前・`sram`/`flash`・SRAM の番地・コードの大きさ・区画の中を指す番地の置き場の数・跳び台の数・載せた / 下ろした / SRAM が足りず載せなかった回数。`DYN HOLD` で全部下ろして載せない（フラッシュのままの道の試し）、`DYN FREE` で戻す |
 | `MODS` | 診断 | `@SG\tMOD\t...` の後に `@SG\tOK\tMODS\t<件数>` | 音のドライバーの動的モジュールの目録（名前・種別・状態 `idle`/`sram`/`flash`・参照数・SRAM 番地・イメージ長・BSS 長、2026-11-27） |
 | `USBINFO [ALL]` | 診断 | `@SG\tOK\tUSBINFO` | USB の状態と数をログへ（`U` キー相当）。`ALL` で機器の木と HID の様子も |
 | `MSCINFO` | 診断 | `@SG\tOK\tMSCINFO` | USB ストレージの台と番地をログへ（同じ機器の別の区画かの見分け） |
@@ -176,6 +176,9 @@
 | `ZPUT <フォルダ>` | 基本 | ZMODEM を始める | PC → 実機（下の 3.6） |
 | `ZGET <パス>` | 基本 | ZMODEM を始める | 実機 → PC（下の 3.6） |
 | `SYSFSCK [REPAIR]` | 基本 | `@SG\tSYSFSCK\t<CHECK/REPAIR>\tfiles=... bad=...` | S: の検査（`REPAIR` で直す） |
+| `MOUNT <パス>` | 基本 | `@SG\tOK\tMOUNT\t<文字>:\t<VFD/VCD>\t<形式>` | FDD / CD-ROM イメージを仮想ドライブとしてマウント（4 スロットまで） |
+| `UMOUNT <文字:\|ALL>` | 基本 | `@SG\tOK\tUMOUNT` | 仮想ドライブをアンマウント（変更のある Raw / FDI は書き戻す） |
+| `MOUNTS` | 基本 | `@SG\tMOUNT\t...` … `@SG\tOK\tMOUNTS` | マウント中の仮想ドライブ一覧 |
 
 **`LIST` の返事**:
 

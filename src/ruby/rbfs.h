@@ -103,6 +103,12 @@ rbfs_ra_read(rbfs_ra_t *h, uint32_t off, uint8_t *dst,
 rbfs_err_t rbfs_ra_write(rbfs_ra_t *h, uint32_t off, const uint8_t *src,
                          uint32_t len);
 void rbfs_ra_close(rbfs_ra_t *h);
+// S: のファイルの一部だけを、その場で書き換える（2026-12-12、IME の学習）。
+// off・len は 512 の倍数で、1 クラスタ（4KB）の中。大きさ・置き場・日時は変え
+// ない。1 -> 0 だけの書き換えなら、フラッシュは消さずに書かれる。書き込みは
+// アプリ時間に進むので、終わるまで待つ
+rbfs_err_t rbfs_sys_write_at(const char *abs, uint32_t off, uint8_t *src,
+                             uint32_t len);
 void rbfs_ra_release(
     rbfs_ra_t *
         h); // 受け場を一時返す（次に読むとき取り直す。書く前に SRAM を空けるため）

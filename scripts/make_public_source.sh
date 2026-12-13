@@ -4,7 +4,7 @@
 #   scripts/make_public_source.sh <出力のフォルダ> [コミット（既定 HEAD）]
 #
 # 作業フォルダのファイルは使わない（git に入っていない私的なファイルを拾わないため）。
-# 公開しないもの（CLAUDE.md・AGENTS.md・SPEC・PLAN・HANDOFF・TODO・作業中の KiCad・ハリアー・
+# 公開しないもの（CLAUDE.md・AGENTS.md・SPEC・PLAN・HANDOFF・AGENT_CHAT（エージェントの連絡板）・TODO・作業中の KiCad・ハリアー・
 # ベンチの曲の SMF とコード譜）は入れない。docs/notes は make_public_notes.py を通したものだけ。
 # 出力のフォルダは空であること。できたら、そのフォルダだけで組めるかを scripts/check_public_build.sh で確かめる。
 set -euo pipefail
@@ -29,7 +29,9 @@ git archive --format=tar "$REV" -- "${PATHS[@]}" | tar -x -C "$OUT"
 
 # 入れないもの（パスの頭で）
 DROP=(
+  apps/patchimg   # 【2026-12-13】HDD イメージ書き換えの開発用ツール（公開不要）
   scripts/host_harrier
+  tools/win16drv  # 【2026-12-13】Microsoft Windows 3.0 DDK（プレリリース版、配ってよい許諾が無い）のデータを写した make_res.py を含む
   src/basic/docs/SGNANO-HANDOFF.md
   src/sgnanoime/docs/handoff_sgnano_integration.md
   src/sgnanoime/docs/handoff_to_textsim.md
@@ -38,7 +40,7 @@ for d in "${DROP[@]}"; do rm -rf "${OUT:?}/$d"; done
 
 # 内部の文書が紛れていないか
 bad=$(cd "$OUT" && find . \( -name 'CLAUDE.md' -o -name 'AGENTS.md' -o -name 'SPEC_*' -o -name 'PLAN_*' \
-       -o -name 'HANDOFF_*' -o -name 'TODO.txt' -o -name '*.kicad_*' -o -name '*harrier*' \
+       -o -name 'HANDOFF_*' -o -name 'AGENT_CHAT*' -o -name 'TODO.txt' -o -name '*.kicad_*' -o -name '*harrier*' \
        -o -name 'skyward_pulse.mid' -o -name '*chords*' -o -name '*Zone.Identifier' \) -print)
 if [ -n "$bad" ]; then echo "NG: 公開しないものが入った:" >&2; echo "$bad" >&2; exit 1; fi
 # 私的な文字列（ホームのパス・手元の Windows のパス・内部の呼び名・未公開のアプリ名）

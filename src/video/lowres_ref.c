@@ -102,13 +102,13 @@ static void naive_obj(uint8_t *pix, uint8_t *pal, unsigned pri, unsigned L) {
         if ((rot >= LR_OBJ_ROT_STEPS))
             rot = 0; // 240..255 は 0 と同じ
         const int16_t s16 = lr_obj_scale(o->attr2);
-        const lr_obj_xf_t *const x = lr_obj_xf_of(i, o);
-        const bool xf = ((x != NULL));
+        const lr_obj_xf_t *const xfp = lr_obj_xf_of(i, o);
+        const bool xf = ((xfp != NULL));
         if ((((rot != 0u) || (s16 != 0)) && xf)) {
             // 回転・拡大縮小（2026-12-03）。表の逆写像を 1 画素ずつ進める。
             // 【2026-12-04】範囲と u・v の始まりは描くときに OAM の位置から出す
             int xs0, xs1, ys0, ys1;
-            lr_obj_xf_bounds(x, o, (&xs0), (&xs1), (&ys0), (&ys1));
+            lr_obj_xf_bounds(xfp, o, (&xs0), (&xs1), (&ys0), (&ys1));
             if ((((int)L < ys0) || ((int)L > ys1)))
                 continue;
             if ((xs0 < 0))
@@ -120,12 +120,12 @@ static void naive_obj(uint8_t *pix, uint8_t *pal, unsigned pri, unsigned L) {
             const uint8_t *const pat =
                 (&lr_pattern[((uint32_t)o->pattern * 64u)]);
             float u0, v0;
-            lr_obj_xf_uv0(x, o, L, (&u0), (&v0));
+            lr_obj_xf_uv0(xfp, o, L, (&u0), (&v0));
             const float rx = (float)((xs0 - (int)o->x));
-            int32_t fu = (int32_t)(((u0 + (x->m00 * rx)) * 65536.0f));
-            int32_t fv = (int32_t)(((v0 + (x->m10 * rx)) * 65536.0f));
+            int32_t fu = (int32_t)(((u0 + (xfp->m00 * rx)) * 65536.0f));
+            int32_t fv = (int32_t)(((v0 + (xfp->m10 * rx)) * 65536.0f));
             for (int sx = xs0; (sx <= xs1);
-                 (sx++), (fu += x->fm00), (fv += x->fm10)) {
+                 (sx++), (fu += xfp->fm00), (fv += xfp->fm10)) {
                 const int iu = ((fu >> 16)), iv = ((fv >> 16));
                 if ((((unsigned)iu >= wb) || ((unsigned)iv >= h)))
                     continue;

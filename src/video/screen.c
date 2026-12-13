@@ -38,7 +38,7 @@ static const screen_def_t defs[SCREEN_MODE_COUNT] = {
                         false, false},
     [SCREEN_LR] = {"6: lowres only", VGA_MODE_NONE, false, true, false, false,
                    false},
-    [SCREEN_TEXT_BM8] = {"7: text + 320x200x8 bitmap", VGA_MODE_NONE, true,
+    [SCREEN_TEXT_BM8] = {"7: text + 320x200/240x8 bitmap", VGA_MODE_NONE, true,
                          false, false, true, false},
     [SCREEN_TEXT_LR_M7] = {"8: text + lowres M7", VGA_MODE_NONE, true, true,
                            false, false, true},
@@ -169,6 +169,25 @@ static const char *apply(const vga_timing_t *tt, vga_mode_t fb) {
     restarts++;
     vga_stop();
     const char *e = NULL;
+    // FB のページをモードの大きさに合わせる（2026-12-08）。表示は止めてある。
+    // モード 2 = RGB555 600KB、モード 3 = CLUT8 300KB、モード 4 = CLUT4 150KB。
+    if ((fb != VGA_MODE_NONE)) {
+        const size_t need = (size_t)vga_mode_fb_bytes(fb);
+        // 大きくなるときだけ取り直す（小さくするときはそのまま使う。
+        // PEGC のモード 3（300KB）と 16色のモード 4（150KB）を行き来しても
+        // ページを共有でき、pc98emu の pegc_fb の番地が変わらない）。
+        if (((app_fb_is_allocated()) && (app_fb_page_bytes() < need))) {
+            vga_set_mode(VGA_MODE_NONE); // app_fb_free の前提を満たす
+            if ((!app_fb_free())) {
+                vga_start();
+                return "the framebuffer is in use (cannot resize)";
+            }
+        }
+        if (((!app_fb_is_allocated()) && (!app_fb_alloc(0u, need)))) {
+            vga_start();
+            return "not enough PSRAM for framebuffer";
+        }
+    }
     if (vga_timing_is_native_lowres(tt)) {
         if (fb_change)
             vga_set_mode(VGA_MODE_NONE);
@@ -202,6 +221,9 @@ bool screen_is_lr_256(void) {
     return cur_lr_256;
 }
 bool screen_text_small;
+// 次の screen_set_mode のモード 7 を 320x240x8 にする
+// （2026-12-07、SGX_MODE_BM240）
+bool screen_bm240;
 // 望む大きさのテキスト面を開く。小さい面（25 行・グリフ 19 行）が駄目なら大きい面へ落とす
 static const char *open_text_layout(bool small) {
     const char *e = ((small ? text_open_small() : text_open()));
@@ -214,13 +236,162 @@ static const char *open_text_layout(bool small) {
            (small ? "small" : "30-row"), e, (small ? "30-row" : "small"));
     return NULL;
 }
+// 面を開けなかったとき、元のモードへ戻す
+static void back_to(screen_mode_t before, screen_mode_t m) {
+    if ((before != m))
+        (void)screen_set_mode(before);
+}
+
+// モード 7 の mplay 用に、テキスト面の大きさを切り替える（2026-11-10）。
+// 小さい面（25 行・グリフ 19 行）は 29KB ほどで、64KB のビットマップを SRAM に置ける。
+// 320x240 では 30 行の面にする（2026-12-07）。
+// 入れ替えは表示を止めてから（文字のグリフを表示中に返さない）。
+static const char *swap_text_layout(bool text_small) {
+    const bool running = vga_running();
+    if (running)
+        vga_stop();
+    text_enable(false);
+    const char *e = text_close();
+    if ((!e))
+        e = open_text_layout(text_small);
+    if ((!e))
+        text_enable(true);
+    if (running)
+        vga_start();
+    return e;
+}
+
+// ローレゾ面を既定の大きさで開く（空きが足りなければコンパクション）
+static const char *open_lowres_for(screen_mode_t m, bool want_text,
+                                   bool want_m7) {
+    lr_config_t def = LR_CONFIG_DEFAULT;
+    if (((screen_lowres_planes >= 1u) &&
+         (screen_lowres_planes <= LR_MAX_PLANES)))
+        def.planes = screen_lowres_planes;
+    if (screen_lowres_small) {
+        def.pattern_bytes = ((32u * 1024u));
+        def.palettes = 16u;
+    }
+    const size_t lr_need = (((lr_need_bytes((&def)) + 4096u) +
+                             (want_m7 ? lr_m7_need_bytes() : 0u)));
+    (void)text_trim(); // 字の無い行のグリフを返してから（2026-11-13）
+    const char *e = lr_open_best(screen_lowres_small);
+    if (e) {
+        (void)screen_compact_rebuild(
+            m, (lr_need + (want_text ? (56u * 1024u) : 0u)));
+        e = lr_open_best(screen_lowres_small);
+    }
+    if (e) {
+        printf(
+            "[scr] lowres: %s (default pattern %u palettes %u free %u largest %u)\n",
+            e, (unsigned)def.pattern_bytes, (unsigned)def.palettes,
+            (unsigned)vmem_free_total(), (unsigned)vmem_free_largest());
+        return e;
+    }
+    printf(
+        "[scr] the lowres plane was closed -- opened it with %u KB / %u palettes (contents are blank)\n",
+        (unsigned)(lr_pattern_bytes / 1024u), (unsigned)lr_palettes);
+    return NULL;
+}
+
+// M7 のアフィン面を開く（ローレゾ面に BG が要る）
+static const char *open_m7(void) {
+    if (((!lr_is_open()) || (lr_planes == 0)))
+        return "the lowres plane has no BG planes (reopen with 1..4)";
+    return lr_m7_open();
+}
+
+// モード 7 のビットマップを高さ bm_h・bm_pages 枚で開く
+static const char *open_bitmap_for(screen_mode_t m, unsigned bm_h,
+                                   unsigned bm_pages, bool want_text) {
+    // 高さ（200/240）が違うビットマップが開いていたら、
+    // いったん返して開き直す（2026-12-07）。
+    // 表示中に返さないよう、表示を止めてから。
+    const bool geom_change = ((bm8_is_open() && (bm8_height() != bm_h)));
+    bool stopped = false;
+    const char *e = NULL;
+    if (geom_change) {
+        if (vga_running()) {
+            vga_stop();
+            stopped = true;
+        }
+        bm8_enable(false);
+        e = bm8_close();
+    }
+    if (((!e) && (!bm8_is_open()))) {
+        // 2 枚（153,600 B）を望むのに連続した空きが足りなければ、
+        // 先にコンパクションしてから開く（vmem は分断されていることがある）
+        const size_t bm_need = bm8_total_bytes(bm_h, bm_pages);
+        const size_t room = ((bm_need + (want_text ? (56u * 1024u) : 0u)));
+        if ((((bm_pages > 1u) && (vmem_free_largest() < bm_need)) &&
+             (vmem_free_total() >= bm_need)))
+            (void)screen_compact_rebuild(m, room);
+        e = bm8_open_wh(BM8_W, bm_h, bm_pages);
+        if (e) {
+            (void)screen_compact_rebuild(m, room);
+            e = bm8_open_wh(BM8_W, bm_h, bm_pages);
+        }
+    }
+    if (stopped)
+        vga_start();
+    if (e)
+        return e;
+    // 320x240 でテキストなしは 2 枚を望む。開くときに 2 枚目が
+    // 取れなかったら、ここで足しに行く
+    if (((bm_pages > bm8_page_count()) && (!bm8_back_page())))
+        printf("[scr] the second bitmap page is not available "
+               "(one page)\n");
+    // 高さを表示の幾何へ（timing/FB が同じなので apply は作り直さない）
+    render_set_bm8_geometry();
+    return NULL;
+}
+
+// モード m が使う面を開く（使わない面は閉じない。閉じるのはアプリ。
+// 閉じると中身が消えるため。SPEC_vram_alloc.md §9-2）。
+// 失敗したら元のモード before へ戻して理由を返す
+static const char *open_planes(screen_mode_t m, screen_mode_t before,
+                               const screen_def_t *d, bool want_text,
+                               bool want_lr, bool text_small, unsigned bm_h,
+                               unsigned bm_pages) {
+    const char *e = NULL;
+    if ((want_text && (!text_is_open()))) {
+        e = open_text_layout(text_small);
+        if (e) {
+            (void)screen_compact_rebuild(m, (56u * 1024u));
+            e = open_text_layout(text_small);
+        }
+    }
+    if (((!e) && (want_lr && (!lr_is_open()))))
+        e = open_lowres_for(m, want_text, d->m7);
+    if (((!e) && d->m7))
+        e = open_m7();
+    if (((!e) && d->bm))
+        e = open_bitmap_for(m, bm_h, bm_pages, want_text);
+    // 大きな面のためにコンパクションしたときは、テキスト面もいったん閉じている。
+    // 大きな面を先に開いてから、残りの空きでテキスト面を開き直す（モード 7 など）。
+    if (((!e) && (want_text && (!text_is_open()))))
+        e = open_text_layout(text_small);
+    if (e)
+        back_to(before, m);
+    return e;
+}
+
 const char *screen_set_mode(screen_mode_t m) {
     if ((m >= SCREEN_MODE_COUNT))
         return "no such screen mode";
     const screen_mode_t before =
         cur; // 面を開けずに戻るときは、元のモードへ戻す
     const screen_def_t *d = (&defs[m]);
+    // SGX_MODE_BM240: モード 7 のビットマップを
+    // 320x240x8 にする（2026-12-07）。
+    // テキストを出さないときは 2 枚（153,600 B）を一緒に取り、
+    // 取れなければ 1 枚で開く。テキストを出すときは 30 行の面にして 1 枚
+    const bool bm240 = ((screen_bm240 && d->bm));
+    const unsigned bm_h = ((bm240 ? 240u : 200u));
     const bool want_text = ((d->text && (!screen_no_text)));
+    const unsigned bm_pages =
+        (((bm240 && (!want_text)) ? 2u : 1u));
+    const bool text_small = ((screen_text_small && (!bm240)));
     const bool want_lr = ((d->lr && (!screen_no_lowres)));
     const bool want_m7 = d->m7;
     if ((want_m7 && (!want_lr)))
@@ -229,9 +400,11 @@ const char *screen_set_mode(screen_mode_t m) {
     if ((d->fb != VGA_MODE_NONE))
         return "this build has no framebuffer (rebuild with -DSGNANO_PSRAM_FB=ON)";
 #else
-    // FB を使うモード（2/3/4）で FB が未確保なら動的確保する（2026-11-24）
+    // FB を使うモード（2/3/4）で FB が未確保なら、そのモードの大きさで確保する
+    // （2026-12-08 からモード依存: RGB555 600KB / CLUT8 300KB / CLUT4 150KB）。
+    // 既に別の大きさで確保済みのときは apply() が表示を止めて取り直す。
     if (((d->fb != VGA_MODE_NONE) && (!app_fb_is_allocated()))) {
-        if ((!app_fb_alloc(0u)))
+        if ((!app_fb_alloc(0u, (size_t)vga_mode_fb_bytes(d->fb))))
             return "not enough PSRAM for framebuffer";
     }
 #endif
@@ -243,112 +416,17 @@ const char *screen_set_mode(screen_mode_t m) {
     if (((want_256 && (!vga_timing_is_native_lowres(tt))) &&
          (vga_timing_v_visible(tt) < 448u)))
         return "256x224 mode requires 31kHz or 15kHz timing";
-    // モード 7 の mplay 用に、テキスト面の大きさを切り替える（2026-11-10）。
-    // 小さい面（25 行・グリフ 19 行）は 29KB ほどで、64KB のビットマップを SRAM に置ける。
-    // 入れ替えは表示を止めてから（文字のグリフを表示中に返さない）。
-    if (((want_text && text_is_open()) &&
-         (text_is_small() != screen_text_small))) {
-        const bool running = vga_running();
-        if (running)
-            vga_stop();
-        text_enable(false);
-        const char *e = text_close();
-        if (e) {
-            if (running)
-                vga_start();
+    if (((bm240) && (vga_timing_v_active(tt) < (BM8_H_MAX * 2u))))
+        return "the 320x240 bitmap needs 31kHz (480 active lines)";
+    if (((want_text && text_is_open()) && (text_is_small() != text_small))) {
+        const char *e = swap_text_layout(text_small);
+        if (e)
             return e;
-        }
-        e = open_text_layout(screen_text_small);
-        if (e) {
-            if (running)
-                vga_start();
-            return e;
-        }
-        text_enable(true);
-        if (running)
-            vga_start();
     }
-    // 使う面が開いていなければ、既定の大きさで開く（SPEC_vram_alloc.md §9-2）。
-    // 使わない面は閉じない（閉じるのはアプリ。閉じると中身が消えるため）
-    if ((want_text && (!text_is_open()))) {
-        const char *e = open_text_layout(screen_text_small);
-        if (e) {
-            (void)screen_compact_rebuild(m, (56u * 1024u));
-            e = open_text_layout(screen_text_small);
-            if (e) {
-                if ((before != m))
-                    (void)screen_set_mode(before);
-                return e;
-            }
-        }
-    }
-    if ((want_lr && (!lr_is_open()))) {
-        lr_config_t def = LR_CONFIG_DEFAULT;
-        if (((screen_lowres_planes >= 1u) &&
-             (screen_lowres_planes <= LR_MAX_PLANES)))
-            def.planes = screen_lowres_planes;
-        if (screen_lowres_small) {
-            def.pattern_bytes = ((32u * 1024u));
-            def.palettes = 16u;
-        }
-        const size_t lr_need = (((lr_need_bytes((&def)) + 4096u) +
-                                 (want_m7 ? lr_m7_need_bytes() : 0u)));
-        (void)text_trim(); // 字の無い行のグリフを返してから（2026-11-13）
-        const char *e = lr_open_best(screen_lowres_small);
-        if (e) {
-            (void)screen_compact_rebuild(
-                m, (lr_need + (want_text ? (56u * 1024u) : 0u)));
-            e = lr_open_best(screen_lowres_small);
-        }
-        if (e) {
-            printf(
-                "[scr] lowres: %s (default pattern %u palettes %u free %u largest %u)\n",
-                e, (unsigned)def.pattern_bytes, (unsigned)def.palettes,
-                (unsigned)vmem_free_total(), (unsigned)vmem_free_largest());
-            if ((before != m))
-                (void)screen_set_mode(before);
-            return e;
-        }
-        printf(
-            "[scr] the lowres plane was closed -- opened it with %u KB / %u palettes (contents are blank)\n",
-            (unsigned)(lr_pattern_bytes / 1024u), (unsigned)lr_palettes);
-    }
-    if (want_m7) {
-        if (((!lr_is_open()) || (lr_planes == 0))) {
-            if ((before != m))
-                (void)screen_set_mode(before);
-            return "the lowres plane has no BG planes (reopen with 1..4)";
-        }
-        const char *me = lr_m7_open();
-        if (me) {
-            if ((before != m))
-                (void)screen_set_mode(before);
-            return me;
-        }
-    }
-    if ((d->bm && (!bm8_is_open()))) {
-        const char *e = bm8_open();
-        if (e) {
-            (void)screen_compact_rebuild(
-                m, ((64u * 1024u) + (want_text ? (56u * 1024u) : 0u)));
-            e = bm8_open();
-            if (e) {
-                if ((before != m))
-                    (void)screen_set_mode(before);
-                return e;
-            }
-        }
-    }
-    // 大きな面のためにコンパクションしたときは、テキスト面もいったん閉じている。
-    // 大きな面を先に開いてから、残りの空きでテキスト面を開き直す（モード 7 など）。
-    if ((want_text && (!text_is_open()))) {
-        const char *e = open_text_layout(screen_text_small);
-        if (e) {
-            if ((before != m))
-                (void)screen_set_mode(before);
-            return e;
-        }
-    }
+    const char *pe = open_planes(m, before, d, want_text, want_lr, text_small,
+                                 bm_h, bm_pages);
+    if (pe)
+        return pe;
     // 【要点】タイミングもフレームバッファ形式も変わらないなら表示経路を作り直さない。
     // そのときは **PIO も同期も触らない**ので、モニタは同期を取り直さない
     // （0 <-> 1 <-> 5 は 31kHz ではすべて 640x480 / NONE なので、切り替えが目に見えない）。
@@ -402,6 +480,11 @@ const char *screen_set_timing(const vga_timing_t *t) {
         e = vga_timing_check_render(t);
     if (e)
         return e;
+    // 320x240 のビットマップ（SGX_MODE_BM240）は
+    // 31kHz の 480 ラインが要る（2026-12-07）
+    if ((((cur == SCREEN_TEXT_BM8) && (bm8_height() > BM8_H)) &&
+         (vga_timing_v_active(t) < (BM8_H_MAX * 2u))))
+        return "the 320x240 bitmap needs 31kHz (480 active lines)";
     const bool native = vga_timing_is_native_lowres(t);
     screen_mode_t m = cur;
     if ((native && (m != SCREEN_OFF)))

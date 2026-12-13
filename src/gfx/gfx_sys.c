@@ -987,7 +987,7 @@ int gfx_sys_image_save(int src, const char *abs, int kind, int quality, int32_t 
         return -2;
     }
     const gfx_surface_t *s = gfx_sys_surface(src);
-    gfx_image_t *im = gfx_sys_image(src);
+    const gfx_image_t *im = gfx_sys_image(src);
     if ((!s)) {
         if (why)
             *why = "nothing to save";
@@ -1016,43 +1016,49 @@ int gfx_sys_image_exif(const char *abs, gfx_exif_t *out) {
     if ((((!abs) || rbfs_stat(abs, (&dir), (&size))) || dir) || (!size))
         return -3;
 #ifdef SGNANO_HOST_TEST // ホストには好きな位置から読む口が無いので全部を読む
-    uint32_t n = size;
+    const uint32_t n = size;
+    uint8_t *buf = g_alloc(n);
+    if ((!buf))
+        return -1;
+    uint32_t got = 0;
+    const bool ok =
+        ((rbfs_read(abs, buf, size, (&got)) == RBFS_OK) && (got == size));
 #else
-    uint32_t n = ((size < (256u * 1024u)) ? size : (256u * 1024u));
-#endif
+    const bool partial = ((size > (256u * 1024u)));
+    uint32_t n = ((partial ? (256u * 1024u) : size));
     uint8_t *buf = g_alloc(n);
     if ((!buf))
         return -1;
     bool ok = false;
-    if ((n == size)) {
+    if ((!partial)) {
         uint32_t got = 0;
-        ok = (rbfs_read(abs, buf, size, (&got)) == RBFS_OK) && (got == size);
-    }
-#ifndef SGNANO_HOST_TEST
-    else {
+        ok = ((rbfs_read(abs, buf, size, (&got)) == RBFS_OK) && (got == size));
+    } else {
         rbfs_ra_t *h = g_alloc(sizeof *h);
         if (h) {
             if ((rbfs_ra_open_psram(abs, h) == RBFS_OK)) {
-                ok = (rbfs_ra_read(h, 0, buf, n) == RBFS_OK);
+                ok = ((rbfs_ra_read(h, 0, buf, n) == RBFS_OK));
                 rbfs_ra_close(h);
             }
             g_free(h);
         }
     }
-#endif
-    if ((ok && (n < size))) {
+    if ((ok && partial)) {
         // PNG の eXIf は IDAT の後ろのことがあるので、PNG で頭に無ければ全部を読む
         gfx_exif_t t;
-        if ((!gfx_exif_parse(buf, n, (&t))) && (buf[0] == 0x89) && (size <= (16u << 20))) {
+        if ((((!gfx_exif_parse(buf, n, (&t))) && (buf[0] == 0x89)) &&
+             (size <= (16u << 20)))) {
             g_free(buf);
             buf = g_alloc(size);
             if ((!buf))
                 return -1;
             uint32_t got = 0;
-            ok = (rbfs_read(abs, buf, size, (&got)) == RBFS_OK) && (got == size);
+            ok = ((rbfs_read(abs, buf, size, (&got)) == RBFS_OK) &&
+                  (got == size));
             n = size;
         }
     }
+#endif
     if (ok && (!gfx_exif_parse(buf, n, out)))
         memset(out, 0, sizeof *out);
     g_free(buf);
@@ -1061,7 +1067,7 @@ int gfx_sys_image_exif(const char *abs, gfx_exif_t *out) {
 // 描く先 src を変形して新しい画像を作る。番号か負
 int gfx_sys_image_xform(int src, unsigned op, int32_t a, int32_t b, int32_t c, int32_t d) {
     const gfx_surface_t *s = gfx_sys_surface(src);
-    gfx_image_t *im = gfx_sys_image(src);
+    const gfx_image_t *im = gfx_sys_image(src);
     if ((!s))
         return -2;
     gfx_image_t *r = gfx_image_xform(s, ((im) ? im->alpha : NULL), op, a, b, c, d);

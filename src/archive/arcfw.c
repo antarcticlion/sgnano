@@ -27,8 +27,6 @@
 #define WCHUNK 16384u          // その場へ書く単位（512 の倍数）
 #define SMALL_FILE                                                             \
     (1024u * 1024u) // 展開でこれ以下のファイルは PSRAM に貯めて 1 回で書く
-#define FB_PAGE_BYTES                                                          \
-    (640u * 480u * 2u) // FB の 1 ページ（src/sgx/sgx.c と同じ）
 
 static char why[96];
 const char *arcfw_last_why(void) {
@@ -72,6 +70,7 @@ static bool pool_try(void) {
     const unsigned n = app_fb_pages();
     if ((!n))
         return false;
+    const size_t fb_pb = app_fb_page_bytes();
     uintptr_t lo = UINTPTR_MAX,
               hi =
                   0; // ページは上の端から続けて取ってある: 続いた範囲だけを使う
@@ -81,12 +80,12 @@ static bool pool_try(void) {
             return false;
         if ((a < lo))
             lo = a;
-        if (((a + FB_PAGE_BYTES) > hi))
-            hi = ((a + FB_PAGE_BYTES));
+        if (((a + fb_pb) > hi))
+            hi = ((a + fb_pb));
     }
-    if (((hi - lo) != ((uintptr_t)n * FB_PAGE_BYTES))) {
+    if (((hi - lo) != ((uintptr_t)n * fb_pb))) {
         lo = (uintptr_t)app_fb_page(0);
-        hi = ((lo + FB_PAGE_BYTES));
+        hi = ((lo + fb_pb));
     }
     pool = (uint8_t *)((lo - PSRAM_NOCACHE_BASE) + PSRAM_CACHED_BASE);
     pool_size = (uint32_t)(hi - lo);
@@ -148,7 +147,7 @@ static size_t pool_avail(void) { // 借りられそうな大きさ（借りる�
         return pool_size;
     if ((vga_fb_visible() || sgx_fb_borrowed()))
         return 0;
-    return (((size_t)app_fb_pages() * FB_PAGE_BYTES));
+    return (((size_t)app_fb_pages() * app_fb_page_bytes()));
 }
 static void *a_alloc(void *u, size_t n) {
     (void)u;

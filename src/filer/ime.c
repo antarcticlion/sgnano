@@ -52,6 +52,12 @@ static bool g_storage_dict;
 static sgime_storage_t *g_storage;
 static bool g_jp_prediction = true;
 static bool g_init_wanted, g_init_busy;
+static uint32_t g_saved_commits; // 前に保存したときの確定の回数
+static uint32_t g_seen_commits;
+#if defined(SGNANOIME_SGNANO)
+static volatile bool g_saving;     // アプリのタスクが学習を保存している
+static volatile uint32_t g_key_us; // 最後に IME へキーが来た時刻
+#endif
 // 辞書を引いている（2026-11-15）: 監督のタスクはファイラーのフレームを待つ間ウォッチドッグを 5 秒まで撫でる。長い文の変換で
 // 辞書の読み出しが続くとそれを越えて再起動したので、この間は 30 秒まで撫でる（ftask.c）
 static volatile int g_work;
@@ -64,6 +70,7 @@ static int g_lang_pending = -1;
 static bool g_pending_on;
 #if defined(SGNANOIME_SGNANO)
 extern bool app_is_app_task(void);
+extern void app_yield_any(void);
 #endif
 #define IME_PREEDIT_MAX 512u
 #define IME_MSG_MAX 256u
@@ -586,7 +593,7 @@ bool ime_init(void) {
     cfg.learn_path = ((g_learn_path[0] ? g_learn_path : NULL));
     cfg.user_path = ((g_user_path[0] ? g_user_path : NULL));
     cfg.load_learning = true;
-    cfg.autosave_learning = true;
+    cfg.autosave_learning = false; // 保存は autosave_due / ime_autosave で
     g_ime = sgime_create((&cfg));
     if (g_ime)
         sgime_set_preview(
@@ -657,8 +664,47 @@ bool ime_init(void) {
             "USB辞書のランダム読み出しに失敗しました。通常の読み出しを使います");
     }
     g_mode = IME_OFF;
+    g_saved_commits = 0;
+    g_seen_commits = 0;
     return true;
 }
+
+#if defined(SGNANOIME_SGNANO)
+// 学習とユーザー辞書の保存（2026-12-11）。以前は 16 回目の確定の中で書いて
+// いた。S: の書き込みはアプリのタスクがアプリ時間に進めるが、ファイラーの
+// タスクの中で確定すると、アプリのタスクはその終わりを待っているので、
+// 待ち合ってウォッチドッグで再起動した。ファイラーの分はアプリのタスクが
+// （ime_work）、打つ手が止まったときに書く
+#define SAVE_COMMITS 16u     // これだけ確定したら、手が 1 秒止まったとき
+#define SAVE_PAUSE_MS 1000u
+#define SAVE_IDLE_MS 60000u  // 少なくても、1 分触らなければ
+
+static bool autosave_due(void) {
+    if (((!g_ime) || (g_lang != SGIME_LANG_JA)))
+        return false;
+    const uint32_t n = sgime_commit_count(g_ime);
+    if ((n == g_saved_commits))
+        return false;
+    const uint32_t idle = (((time_us_32() - g_key_us) / 1000u));
+    if ((n != g_seen_commits)) {
+        g_seen_commits = n;
+        return false;
+    }
+    return (((((n - g_saved_commits) >= SAVE_COMMITS) &&
+             (idle >= SAVE_PAUSE_MS)) ||
+            (idle >= SAVE_IDLE_MS)));
+}
+
+// 失敗しても、次の確定までは試し直さない（毎フレームくり返さない）
+static void ime_autosave(void) {
+    g_saved_commits = sgime_commit_count(g_ime);
+    g_saving = true;
+    const int r = sgime_save_changes(g_ime);
+    g_saving = false;
+    if ((r != SGIME_OK))
+        printf("[ime] autosave failed (%d)\n", r);
+}
+#endif
 
 void ime_shutdown(void) {
     if (g_ime) {
@@ -700,6 +746,11 @@ bool ime_initializing(void) {
 // ここで作らず、次の filer_work（アプリタスク）で作る（2026-11-03: USB 待ちで
 // アプリのループが止まり、ウォッチドッグで再起動していた）。
 bool ime_work(void) {
+#if defined(SGNANOIME_SGNANO)
+    // シェル・言語の画面の分は、確定したタスクが ime_key の終わりで書く
+    if ((autosave_due() && (!filer_language_active())))
+        ime_autosave();
+#endif
     if ((!g_init_wanted))
         return false;
     g_init_wanted = false;
@@ -860,8 +911,18 @@ static void copy_commit(char *commit, unsigned n) {
     } else {
         s = ime_preedit();
     }
-    if (s)
-        snprintf(commit, n, "%s", s);
+    if ((!s))
+        return;
+    // 呼び手の受け場に入りきらないときは、字の境目で切る。バイト数だけで
+    // 切ると、UTF-8 の字の途中で終わって文書が化けた（2026-12-11）。
+    size_t len = strlen(s);
+    if ((len >= n)) {
+        len = ((n - 1u));
+        while (((len > 0u) && ((((unsigned char)s[len]) & 0xC0u) == 0x80u)))
+            len--;
+    }
+    memcpy(commit, s, len);
+    commit[len] = '\0';
 }
 
 void ime_flush(char *commit, unsigned n) {
@@ -895,6 +956,12 @@ static bool en_word_char(int key) {
 
 static bool ime_key_inner(int key, char *commit, unsigned n);
 bool ime_key(int key, char *commit, unsigned n) {
+#if defined(SGNANOIME_SGNANO)
+    const bool own = (((!app_is_app_task()) && (!filer_task_is_self())));
+    while ((own && g_saving))
+        app_yield_any(); // 保存の間は辞書の置き場を触らない
+    g_key_us = time_us_32();
+#endif
     g_work++;
     const bool r = ime_key_inner(key, commit, n);
     if (((g_ime && (g_lang == SGIME_LANG_JA)) &&
@@ -902,482 +969,489 @@ bool ime_key(int key, char *commit, unsigned n) {
         (void)sgime_preview_update(
             g_ime); // 入力中の区切り（予測を出している間も）
     g_work--;
+#if defined(SGNANOIME_SGNANO)
+    if (((own && g_ime) && (g_lang == SGIME_LANG_JA))) {
+        if (((sgime_commit_count(g_ime) - g_saved_commits) >= SAVE_COMMITS))
+            ime_autosave();
+    }
+#endif
     return r;
 }
-static bool ime_key_inner(int key, char *commit, unsigned n) {
-    if (((!commit) || (!n)))
+// 英語: 予測補完。語の区切りで確定して、区切りの字はエディタへ渡す
+static bool key_en(int key, char *commit, unsigned n) {
+    const bool comp = ime_composing();
+    const bool conv = ime_converting();
+    switch (key) {
+    case KEY_TAB:
+        if ((!conv))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_NEXT);
+        return true;
+    case ((KEY_MOD_SHIFT | KEY_TAB)):
+        if ((!conv))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_PREV);
+        return true;
+    case KEY_DOWN:
+        if ((!conv))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_NEXT);
+        return true;
+    case KEY_UP:
+        if ((!conv))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_PREV);
+        return true;
+    case KEY_ENTER:
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the newline
+    case KEY_BS:
+        if ((!comp))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        return true;
+    case KEY_ESC:
+        if ((!comp))
+            return false;
+        sgime_reset(g_ime);
+        return true;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+    case KEY_HOME:
+    case KEY_END:
+    case KEY_PGUP:
+    case KEY_PGDN:
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
         return false;
-    commit[0] = '\0';
-    if (((g_mode == IME_OFF) || (!g_ime)))
+    default:
+        break;
+    }
+    if ((key >= 0x80)) {
+        // Non-ASCII input is not a word character.  Commit the word and
+        // let the editor insert the character.
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
         return false;
+    }
+    if (((key == ' ') ||
+         (((key >= 0x20) && (key < 0x7F)) && (!en_word_char(key))))) {
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the delimiter
+    }
+    if ((key >= 0x20)) {
+        sgime_key(g_ime, (uint32_t)key);
+        return true;
+    }
+    return false;
+}
 
-    if ((g_lang == SGIME_LANG_EN)) {
-        const bool comp = ime_composing();
-        const bool conv = ime_converting();
-        switch (key) {
-        case KEY_TAB:
-            if ((!conv))
-                return false;
+// 韓国語（2 ボル式）
+static bool key_ko(int key, char *commit, unsigned n) {
+    const bool comp = ime_composing();
+    const bool conv = ime_converting();
+    switch (key) {
+    case KEY_ENTER:
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the newline
+    case KEY_BS:
+        if ((!comp))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        return true;
+    case KEY_ESC:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_ESC);
+            return true;
+        }
+        if ((!comp))
+            return false;
+        sgime_reset(g_ime);
+        return true;
+    case KEY_TAB:
+        if (conv) {
             sgime_key(g_ime, SGIME_KEY_NEXT);
             return true;
-        case ((KEY_MOD_SHIFT | KEY_TAB)):
-            if ((!conv))
-                return false;
+        }
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case ((KEY_MOD_SHIFT | KEY_TAB)):
+        if (conv) {
             sgime_key(g_ime, SGIME_KEY_PREV);
             return true;
-        case KEY_DOWN:
-            if ((!conv))
-                return false;
+        }
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case KEY_DOWN:
+        if (conv) {
             sgime_key(g_ime, SGIME_KEY_NEXT);
             return true;
-        case KEY_UP:
-            if ((!conv))
-                return false;
+        }
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case KEY_UP:
+        if (conv) {
             sgime_key(g_ime, SGIME_KEY_PREV);
             return true;
-        case KEY_ENTER:
-            if ((!comp))
-                return false;
+        }
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+    case KEY_HOME:
+    case KEY_END:
+    case KEY_PGUP:
+    case KEY_PGDN:
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    default:
+        break;
+    }
+    if ((key >= 0x80)) {
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    }
+    if ((((key >= 'A') && (key <= 'Z')) ||
+         ((key >= 'a') && (key <= 'z')))) {
+        sgime_key(g_ime, (uint32_t)key);
+        return true;
+    }
+    if (((key == ' ') &&
+         comp)) { // ハングルは確定だけ（区切りの空白を入れない）
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return true;
+    }
+    if (((key >= 0x20) && (key < 0x7F))) {
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the delimiter
+    }
+    return false;
+}
+
+// 中国語（台灣）
+static bool key_zh(int key, char *commit, unsigned n) {
+    const bool comp = ime_composing();
+    const bool conv = ime_converting();
+    switch (key) {
+    case KEY_ENTER:
+        if ((!comp))
+            return false;
+        if (conv)
             copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the newline
-        case KEY_BS:
-            if ((!comp))
-                return false;
-            sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the newline
+    case KEY_BS:
+        if ((!comp))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        return true;
+    case KEY_ESC:
+        if ((!comp))
+            return false;
+        sgime_reset(g_ime);
+        return true;
+    case KEY_TAB:
+    case KEY_DOWN:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_NEXT);
             return true;
-        case KEY_ESC:
-            if ((!comp))
-                return false;
+        }
+        if (comp)
             sgime_reset(g_ime);
+        return false;
+    case ((KEY_MOD_SHIFT | KEY_TAB)):
+    case KEY_UP:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_PREV);
             return true;
-        case KEY_LEFT:
-        case KEY_RIGHT:
-        case KEY_HOME:
-        case KEY_END:
-        case KEY_PGUP:
-        case KEY_PGDN:
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
+        }
+        if (comp)
+            sgime_reset(g_ime);
+        return false;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+    case KEY_HOME:
+    case KEY_END:
+    case KEY_PGUP:
+    case KEY_PGDN:
+        if ((!comp))
             return false;
-        default:
-            break;
-        }
-        if ((key >= 0x80)) {
-            // Non-ASCII input is not a word character.  Commit the word and
-            // let the editor insert the character.
-            if ((!comp))
-                return false;
+        if (conv)
+            copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case ' ':
+        if (conv) {
             copy_commit(commit, n);
             sgime_commit(g_ime, -1);
-            return false;
+            return true; // Space selects the candidate; no separator
         }
-        if (((key == ' ') ||
-             (((key >= 0x20) && (key < 0x7F)) && (!en_word_char(key))))) {
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the delimiter
-        }
-        if ((key >= 0x20)) {
-            sgime_key(g_ime, (uint32_t)key);
+        if (comp) {
+            sgime_key(g_ime, SGIME_KEY_SPACE);
             return true;
         }
         return false;
+    default:
+        break;
     }
-
-    if ((g_lang == SGIME_LANG_KO)) {
-        const bool comp = ime_composing();
-        const bool conv = ime_converting();
-        switch (key) {
-        case KEY_ENTER:
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the newline
-        case KEY_BS:
-            if ((!comp))
-                return false;
-            sgime_key(g_ime, SGIME_KEY_BACKSPACE);
-            return true;
-        case KEY_ESC:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_ESC);
-                return true;
-            }
-            if ((!comp))
-                return false;
-            sgime_reset(g_ime);
-            return true;
-        case KEY_TAB:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_NEXT);
-                return true;
-            }
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
+    if ((key >= 0x80)) {
+        if ((!comp))
             return false;
-        case ((KEY_MOD_SHIFT | KEY_TAB)):
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_PREV);
-                return true;
-            }
-            if ((!comp))
-                return false;
+        if (conv)
             copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        case KEY_DOWN:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_NEXT);
-                return true;
-            }
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        case KEY_UP:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_PREV);
-                return true;
-            }
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        case KEY_LEFT:
-        case KEY_RIGHT:
-        case KEY_HOME:
-        case KEY_END:
-        case KEY_PGUP:
-        case KEY_PGDN:
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        default:
-            break;
-        }
-        if ((key >= 0x80)) {
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        }
-        if ((((key >= 'A') && (key <= 'Z')) ||
-             ((key >= 'a') && (key <= 'z')))) {
-            sgime_key(g_ime, (uint32_t)key);
-            return true;
-        }
-        if (((key == ' ') &&
-             comp)) { // ハングルは確定だけ（区切りの空白を入れない）
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return true;
-        }
-        if (((key >= 0x20) && (key < 0x7F))) {
-            if ((!comp))
-                return false;
-            copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the delimiter
-        }
+        sgime_commit(g_ime, -1);
         return false;
     }
+    if (((key >= 0x20) && (key < 0x7F))) {
+        const uint32_t c =
+            ((((key >= 'A') && (key <= 'Z')) ? (uint32_t)((key - 'A') + 'a')
+                                             : (uint32_t)key));
+        sgime_key(g_ime, c);
+        return true;
+    }
+    return false;
+}
 
-    if ((g_lang == SGIME_LANG_ZH)) {
-        const bool comp = ime_composing();
-        const bool conv = ime_converting();
-        switch (key) {
-        case KEY_ENTER:
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the newline
-        case KEY_BS:
-            if ((!comp))
-                return false;
-            sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+// 中国語（中国）
+static bool key_zh_cn(int key, char *commit, unsigned n) {
+    const bool comp = ime_composing();
+    const bool conv = ime_converting();
+    switch (key) {
+    case KEY_ENTER:
+        if ((!comp))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the newline
+    case KEY_BS:
+        if ((!comp))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        return true;
+    case KEY_ESC:
+        if ((!comp))
+            return false;
+        sgime_reset(g_ime);
+        return true;
+    case KEY_TAB:
+    case KEY_DOWN:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_NEXT);
             return true;
-        case KEY_ESC:
-            if ((!comp))
-                return false;
+        }
+        if (comp)
             sgime_reset(g_ime);
+        return false;
+    case ((KEY_MOD_SHIFT | KEY_TAB)):
+    case KEY_UP:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_PREV);
             return true;
-        case KEY_TAB:
-        case KEY_DOWN:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_NEXT);
-                return true;
-            }
-            if (comp)
-                sgime_reset(g_ime);
+        }
+        if (comp)
+            sgime_reset(g_ime);
+        return false;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+    case KEY_HOME:
+    case KEY_END:
+    case KEY_PGUP:
+    case KEY_PGDN:
+        if ((!comp))
             return false;
-        case ((KEY_MOD_SHIFT | KEY_TAB)):
-        case KEY_UP:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_PREV);
-                return true;
-            }
-            if (comp)
-                sgime_reset(g_ime);
+        if (conv)
+            copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case ' ':
+        if ((conv || comp)) {
+            copy_commit(commit, n);
+            sgime_commit(g_ime, -1);
+            return true; // Space selects or commits; no separator
+        }
+        return false;
+    default:
+        break;
+    }
+    if ((key >= 0x80)) {
+        if ((!comp))
             return false;
-        case KEY_LEFT:
-        case KEY_RIGHT:
-        case KEY_HOME:
-        case KEY_END:
-        case KEY_PGUP:
-        case KEY_PGDN:
-            if ((!comp))
-                return false;
+        if (conv)
+            copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    }
+    if (((((key >= 'a') && (key <= 'z')) ||
+          ((key >= 'A') && (key <= 'Z'))) ||
+         ((key >= '1') && (key <= '5')))) {
+        sgime_key(g_ime, (uint32_t)key);
+        return true;
+    }
+    if (((key == '\'') || (key == '`'))) {
+        if ((!comp))
+            return false;
+        return true; // syllable separator; the core ignores it
+    }
+    if (((key >= 0x20) && (key < 0x7F))) {
+        if ((!comp))
+            return false;
+        if (conv)
+            copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert punctuation
+    }
+    return false;
+}
+
+// 中国語（香港）
+static bool key_zh_hk(int key, char *commit, unsigned n) {
+    const bool comp = ime_composing();
+    const bool conv = ime_converting();
+    switch (key) {
+    case KEY_ENTER:
+        if ((!comp))
+            return false;
+        if (conv)
+            copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false; // let the editor insert the newline
+    case KEY_BS:
+        if ((!comp))
+            return false;
+        sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        return true;
+    case KEY_ESC:
+        if ((!comp))
+            return false;
+        sgime_reset(g_ime);
+        return true;
+    case KEY_TAB:
+    case KEY_DOWN:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_NEXT);
+            return true;
+        }
+        if (comp)
+            sgime_reset(g_ime);
+        return false;
+    case ((KEY_MOD_SHIFT | KEY_TAB)):
+    case KEY_UP:
+        if (conv) {
+            sgime_key(g_ime, SGIME_KEY_PREV);
+            return true;
+        }
+        if (comp)
+            sgime_reset(g_ime);
+        return false;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+    case KEY_HOME:
+    case KEY_END:
+    case KEY_PGUP:
+    case KEY_PGDN:
+        if ((!comp))
+            return false;
+        if (conv)
+            copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return false;
+    case ' ':
+        if ((conv || comp)) {
             if (conv)
                 copy_commit(commit, n);
             sgime_commit(g_ime, -1);
-            return false;
-        case ' ':
-            if (conv) {
-                copy_commit(commit, n);
-                sgime_commit(g_ime, -1);
-                return true; // Space selects the candidate; no separator
-            }
-            if (comp) {
-                sgime_key(g_ime, SGIME_KEY_SPACE);
-                return true;
-            }
-            return false;
-        default:
-            break;
-        }
-        if ((key >= 0x80)) {
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        }
-        if (((key >= 0x20) && (key < 0x7F))) {
-            const uint32_t c =
-                ((((key >= 'A') && (key <= 'Z')) ? (uint32_t)((key - 'A') + 'a')
-                                                 : (uint32_t)key));
-            sgime_key(g_ime, c);
             return true;
         }
         return false;
+    default:
+        break;
     }
-
-    if ((g_lang == SGIME_LANG_ZH_CN)) {
-        const bool comp = ime_composing();
-        const bool conv = ime_converting();
-        switch (key) {
-        case KEY_ENTER:
-            if ((!comp))
-                return false;
+    if ((key >= 0x80)) {
+        if ((!comp))
+            return false;
+        if (conv)
             copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the newline
-        case KEY_BS:
-            if ((!comp))
-                return false;
-            sgime_key(g_ime, SGIME_KEY_BACKSPACE);
-            return true;
-        case KEY_ESC:
-            if ((!comp))
-                return false;
-            sgime_reset(g_ime);
-            return true;
-        case KEY_TAB:
-        case KEY_DOWN:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_NEXT);
-                return true;
-            }
-            if (comp)
-                sgime_reset(g_ime);
-            return false;
-        case ((KEY_MOD_SHIFT | KEY_TAB)):
-        case KEY_UP:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_PREV);
-                return true;
-            }
-            if (comp)
-                sgime_reset(g_ime);
-            return false;
-        case KEY_LEFT:
-        case KEY_RIGHT:
-        case KEY_HOME:
-        case KEY_END:
-        case KEY_PGUP:
-        case KEY_PGDN:
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        case ' ':
-            if ((conv || comp)) {
-                copy_commit(commit, n);
-                sgime_commit(g_ime, -1);
-                return true; // Space selects or commits; no separator
-            }
-            return false;
-        default:
-            break;
-        }
-        if ((key >= 0x80)) {
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        }
-        if (((((key >= 'a') && (key <= 'z')) ||
-              ((key >= 'A') && (key <= 'Z'))) ||
-             ((key >= '1') && (key <= '5')))) {
-            sgime_key(g_ime, (uint32_t)key);
-            return true;
-        }
-        if (((key == '\'') || (key == '`'))) {
-            if ((!comp))
-                return false;
-            return true; // syllable separator; the core ignores it
-        }
-        if (((key >= 0x20) && (key < 0x7F))) {
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert punctuation
-        }
+        sgime_commit(g_ime, -1);
         return false;
     }
-
-    if ((g_lang == SGIME_LANG_ZH_HK)) {
-        const bool comp = ime_composing();
-        const bool conv = ime_converting();
-        switch (key) {
-        case KEY_ENTER:
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false; // let the editor insert the newline
-        case KEY_BS:
-            if ((!comp))
-                return false;
-            sgime_key(g_ime, SGIME_KEY_BACKSPACE);
-            return true;
-        case KEY_ESC:
-            if ((!comp))
-                return false;
-            sgime_reset(g_ime);
-            return true;
-        case KEY_TAB:
-        case KEY_DOWN:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_NEXT);
-                return true;
-            }
-            if (comp)
-                sgime_reset(g_ime);
-            return false;
-        case ((KEY_MOD_SHIFT | KEY_TAB)):
-        case KEY_UP:
-            if (conv) {
-                sgime_key(g_ime, SGIME_KEY_PREV);
-                return true;
-            }
-            if (comp)
-                sgime_reset(g_ime);
-            return false;
-        case KEY_LEFT:
-        case KEY_RIGHT:
-        case KEY_HOME:
-        case KEY_END:
-        case KEY_PGUP:
-        case KEY_PGDN:
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        case ' ':
-            if ((conv || comp)) {
-                if (conv)
-                    copy_commit(commit, n);
-                sgime_commit(g_ime, -1);
-                return true;
-            }
-            return false;
-        default:
-            break;
-        }
-        if ((key >= 0x80)) {
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        }
-        if ((((key >= 'A') && (key <= 'Z')) ||
-             ((key >= 'a') && (key <= 'z')))) {
-            sgime_key(g_ime, (uint32_t)key);
-            return true;
-        }
-        if (((key >= 0x20) && (key < 0x7F))) {
-            if ((!comp))
-                return false;
-            if (conv)
-                copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return false;
-        }
-        return false;
+    if ((((key >= 'A') && (key <= 'Z')) ||
+         ((key >= 'a') && (key <= 'z')))) {
+        sgime_key(g_ime, (uint32_t)key);
+        return true;
     }
-
-    if ((g_lang != SGIME_LANG_JA)) {
-        switch (key) {
-        case KEY_ENTER:
-            if ((!ime_composing()))
-                return false;
+    if (((key >= 0x20) && (key < 0x7F))) {
+        if ((!comp))
+            return false;
+        if (conv)
             copy_commit(commit, n);
-            sgime_commit(g_ime, -1);
-            return true;
-        case KEY_BS:
-            sgime_key(g_ime, SGIME_KEY_BACKSPACE);
-            return true;
-        case KEY_ESC:
-            sgime_reset(g_ime);
-            return true;
-        default:
-            break;
-        }
-        if (((key >= 0x20) && (key <= 0x10FFFF))) {
-            sgime_key(g_ime, (uint32_t)key);
-            return true;
-        }
+        sgime_commit(g_ime, -1);
         return false;
     }
+    return false;
+}
 
+// 日本語以外で上に無い言語
+static bool key_other(int key, char *commit, unsigned n) {
+    switch (key) {
+    case KEY_ENTER:
+        if ((!ime_composing()))
+            return false;
+        copy_commit(commit, n);
+        sgime_commit(g_ime, -1);
+        return true;
+    case KEY_BS:
+        sgime_key(g_ime, SGIME_KEY_BACKSPACE);
+        return true;
+    case KEY_ESC:
+        sgime_reset(g_ime);
+        return true;
+    default:
+        break;
+    }
+    if (((key >= 0x20) && (key <= 0x10FFFF))) {
+        sgime_key(g_ime, (uint32_t)key);
+        return true;
+    }
+    return false;
+}
+
+// 日本語: ローマ字 -> かな -> 連文節のカナ漢字変換
+static bool key_ja(int key, char *commit, unsigned n) {
     const bool conv = sgime_is_converting(g_ime);
     const bool comp = ime_composing();
 
@@ -1517,6 +1591,28 @@ static bool ime_key_inner(int key, char *commit, unsigned n) {
         return false;
     }
     return false;
+}
+
+static bool ime_key_inner(int key, char *commit, unsigned n) {
+    if (((!commit) || (!n)))
+        return false;
+    commit[0] = '\0';
+    if (((g_mode == IME_OFF) || (!g_ime)))
+        return false;
+
+    if ((g_lang == SGIME_LANG_EN))
+        return key_en(key, commit, n);
+    if ((g_lang == SGIME_LANG_KO))
+        return key_ko(key, commit, n);
+    if ((g_lang == SGIME_LANG_ZH))
+        return key_zh(key, commit, n);
+    if ((g_lang == SGIME_LANG_ZH_CN))
+        return key_zh_cn(key, commit, n);
+    if ((g_lang == SGIME_LANG_ZH_HK))
+        return key_zh_hk(key, commit, n);
+    if ((g_lang != SGIME_LANG_JA))
+        return key_other(key, commit, n);
+    return key_ja(key, commit, n);
 }
 
 int ime_candidate_count(void) {

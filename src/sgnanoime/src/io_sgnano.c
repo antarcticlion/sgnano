@@ -5,6 +5,10 @@
 
 #include "rbfs.h"
 #include <stdint.h>
+#include "storage/sysdisk.h"
+#include "hardware/watchdog.h"
+#include "pico/time.h"
+#include "input/usbkbd.h"
 
 static int sgnano_read(void *ctx, const char *path, void *buf, size_t cap,
                        size_t *size) {
@@ -44,12 +48,61 @@ static int sgnano_mkdir(void *ctx, const char *path) {
     return ((((e == RBFS_OK) || (e == RBFS_EEXIST)) ? 0 : -2));
 }
 
+// learn.log（learnlog.c）の読み書き。S: の中だけ。読むのはフラッシュから
+// 直に写すので待たない
+static bool on_system_drive(const char *path) {
+    return ((((path[0] == 'S') && (path[1] == ':')) && (path[2] == '/')));
+}
+
+static int sgnano_read_at(void *ctx, const char *path, uint32_t off, void *buf,
+                          uint32_t len) {
+    (void)ctx;
+    const bool ok = ((on_system_drive(path) &&
+                      sysdisk_file_read((path + 3), off, (uint8_t *)buf, len)));
+    return ((ok ? 0 : -2));
+}
+
+static int sgnano_write_at(void *ctx, const char *path, uint32_t off,
+                           const void *buf, uint32_t len) {
+    (void)ctx;
+    const int e = rbfs_sys_write_at(path, off, (uint8_t *)(uintptr_t)buf, len);
+    return (((e == RBFS_OK) ? 0 : -2));
+}
+
+// 長い計算の合間に、ほかのタスクへ順番を譲る（2026-12-11）。IME を動かす
+// ファイラーのタスクは、ウォッチドッグを撫でるアプリのタスクより優先度が
+// 高い。計算だけが 0.5 秒続くと、撫でる番が来ないまま再起動していた。
+// 譲り方は rbfs の待ちと同じ（usb_lock を返して眠り、取り直す）。アプリの
+// タスクから呼ばれたとき（IME の初期化と保存）は、描き直しが入れ子になるので
+// 譲らず、ウォッチドッグを撫でるだけにする
+#define POLL_INTERVAL_US 20000u
+extern void app_yield_any(void);
+extern bool app_is_app_task(void);
+
+static void sgnano_poll(void *ctx) {
+    static uint32_t last;
+    (void)ctx;
+    if (((time_us_32() - last) < POLL_INTERVAL_US))
+        return;
+    if (app_is_app_task()) {
+        watchdog_update();
+    } else {
+        const unsigned n = usb_unlock_all();
+        app_yield_any();
+        usb_relock(n);
+    }
+    last = time_us_32();
+}
+
 sgime_io_t *sgime_io_sgnano(void) {
     static sgime_io_t io = {
         .read = sgnano_read,
         .write = sgnano_write,
         .mkdir = sgnano_mkdir,
         .ctx = NULL,
+        .poll = sgnano_poll,
+        .read_at = sgnano_read_at,
+        .write_at = sgnano_write_at,
     };
     return (&io);
 }

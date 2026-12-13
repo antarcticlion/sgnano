@@ -5,6 +5,9 @@
 // フラッシュに置く（Ruby の VM と同じく、走っている間は FB の取得の間 core1 を待たせる: render_park_on）
 #include "gfx/gfx_sys.h"
 #include "sgx/sgx.h"
+#include "sgx/sgx_file_select.h"
+#include "sgx/sgx_char_select.h"
+#include "ipc/ipc.h"
 #include "hardware/watchdog.h"
 #include "sgx_api.h"
 #include "ruby/rbmach.h"
@@ -18,6 +21,7 @@
 #include "sgx/sgx_macro.h"
 #include "filer/filer.h"
 #include "filer/fstr.h"
+#include "filer/sjis.h"
 #include "filer/ime.h"
 #include "filer/imecand.h"
 #include "input/keycode.h"
@@ -113,7 +117,6 @@ _Static_assert((((int)SGX_MODE_TEXT_LR_M7 == (int)SCREEN_TEXT_LR_M7) &&
                 ((int)SGX_MODE_LR_M7 == (int)SCREEN_LR_M7)),
                "M7 screen modes");
 
-#define FB_PAGE_BYTES (640u * 480u * 2u) // FB の 1 ページ（RGB555 の 640x480）
 #define MAX_PROGS 8u
 #define MAX_TASKS 24u
 #define MAX_BLOCKS 48u
@@ -133,6 +136,8 @@ _Static_assert((((int)SGX_MODE_TEXT_LR_M7 == (int)SCREEN_TEXT_LR_M7) &&
     20u // Ruby と同じ（アプリ 16・音楽 17・音楽先読み 18 より低い。2026-11-24）
 // SGX のタスクの優先度 = BASE_PRIO + 2 x prio（上限 30 = アイドルの 1 つ上）。2026-11-20 に段の間を 1 つずつ空けた（それまでは 9 + prio）。
 // prio 1 = 20（先読みと同じ。以前の 10 と同じ関係）、prio 2 = 22、prio 3 = 24（シェルのパイプ・背景）、prio 6 以上 = 30
+// シェルの子の同じ優先度どうしで回すタイムスライス（µs、2026-12-13）
+#define SGX_CHILD_SLICE_US 10000u
 #define SGX_PRIO(p) (BASE_PRIO + 2u * (p) > 30u ? 30u : BASE_PRIO + 2u * (p))
 #define STOP_SLICE_US 20000u // 待つ関数は、この間隔で止める頼みを見る
 
@@ -634,6 +639,12 @@ static struct sgx_task *task_new(sgx_prog_t *g, void (*fn)(void *), void *arg,
         usb_unlock();
         return NULL;
     }
+    // シェルから起こしたもの（子のプログラムのタスクすべてと、シェルが作る
+    // パイプの段）は、同じ優先度どうしでタイムスライスを回す（2026-12-13）。
+    // 背景で CPU を使い切る子がいると、後から起こした同じ優先度の子が一度も
+    // 走れず、シェルが戻らなかった
+    if ((g->keep || (((!is_main) && g->builtin) && (prio >= 1u))))
+        mb_task_set_slice_us((&t->tcb), SGX_CHILD_SLICE_US);
     return t;
 }
 static struct sgx_task *task_new_core0(sgx_prog_t *g, void (*fn)(void *),
@@ -820,15 +831,16 @@ static unsigned a_fb_borrow(void **pages, unsigned max, uint32_t *page_bytes) {
          vga_fb_visible()))
         return 0;
     unsigned n = 0;
+    const uint32_t pb = (uint32_t)app_fb_page_bytes();
     for (unsigned i = 0; ((i < app_fb_pages()) && (n < max)); (i++)) {
         void *u = app_fb_page(i);
         if ((!u))
             continue;
-        xip_cache_invalidate_range(xoff(cached(u)), FB_PAGE_BYTES);
+        xip_cache_invalidate_range(xoff(cached(u)), pb);
         pages[(n++)] = cached(u);
     }
     if (page_bytes)
-        *page_bytes = FB_PAGE_BYTES;
+        *page_bytes = pb;
     S->fb_lent = ((n > 0));
     if (S->fb_lent)
         S->fb_lent_to = cur_prog();
@@ -837,12 +849,13 @@ static unsigned a_fb_borrow(void **pages, unsigned max, uint32_t *page_bytes) {
 static void a_fb_return(void) {
     if (((!S->fb_lent) && (!S->fb_spare)))
         return;
+    const uint32_t pb = (uint32_t)app_fb_page_bytes();
     for (unsigned i = 0; (i < app_fb_pages()); (i++)) {
         void *u = app_fb_page(i);
         if (((!u) || ((!S->fb_lent) && (!(S->fb_spare & (1u << i))))))
             continue;
-        flush(cached(u), FB_PAGE_BYTES);
-        memset(u, 0, FB_PAGE_BYTES);
+        flush(cached(u), pb);
+        memset(u, 0, pb);
     }
     S->fb_lent = false;
     S->fb_spare = 0;
@@ -865,11 +878,12 @@ static unsigned a_fb_lend_spare(int keep, void **pages, unsigned max,
     rbm_set_disp_page(keep);
     rbm_set_write_page(keep);
     unsigned n = 0;
+    const uint32_t pb = (uint32_t)app_fb_page_bytes();
     for (unsigned i = 0; ((i < app_fb_pages()) && (n < max)); (i++)) {
         void *u = app_fb_page(i);
         if (((!u) || ((int)i == keep)))
             continue;
-        xip_cache_invalidate_range(xoff(cached(u)), FB_PAGE_BYTES);
+        xip_cache_invalidate_range(xoff(cached(u)), pb);
         pages[(n++)] = cached(u);
         S->fb_spare |= (uint8_t)(1u << i);
     }
@@ -886,7 +900,7 @@ static unsigned a_fb_lend_spare(int keep, void **pages, unsigned max,
             pages[(b - 1)] = t;
         }
     if (page_bytes)
-        *page_bytes = FB_PAGE_BYTES;
+        *page_bytes = pb;
     return n;
 }
 static bool page_lent(int p) {
@@ -904,6 +918,14 @@ static int a_fb_release(void) {
 static int a_fb_acquire(unsigned pages) {
     const char *e = rbm_fb_acquire(pages);
     return ((e ? -SGX_ENOMEM : (int)app_fb_pages()));
+}
+static int a_fb_acquire_ex(unsigned pages, uint32_t page_bytes) {
+    const char *e = rbm_fb_acquire_ex(pages, page_bytes);
+    return ((e ? -SGX_ENOMEM : (int)app_fb_pages()));
+}
+// ABI 5.40（2026-12-09）: Shift_JIS（cp932）の 2 バイト文字 -> Unicode
+static uint32_t a_sjis_to_ucs(uint8_t lead, uint8_t trail) {
+    return sjis_to_ucs(lead, trail);
 }
 
 // ---- 実行 ----
@@ -4080,6 +4102,7 @@ static void prog_cleanup(sgx_prog_t *g) {
         g->id); // PIO2 をこのプログラムが持っていたら、SM・命令・FIFO を片づける（ABI 5.0）
     gfx_sys_release_owner(
         g->id); // 描画の画像を返し、FB・ビットマップの描画の状態を既定へ（ABI 5.3）
+    ipc_close_owner(g); // 開いた IPC の口を閉じ、持っていたミューテックスを返す（ABI 5.42）
     if (g->ovl) {
         sgx_ovl_fw_free(g->ovl);
         g->ovl = NULL;
@@ -4109,8 +4132,8 @@ static void prog_cleanup(sgx_prog_t *g) {
         // その行数を残す（背景の子が終わるたびにシェルの行数へ戻していた）
         for (unsigned k = 1; (k < MAX_PROGS); (k++)) {
             const sgx_prog_t *o = (&S->prog[k]);
-            if ((((o != g) && o->used) && (!o->done)) &&
-                (o->flags & SGX_F_FULL_TEXT))
+            if (((((o != g) && o->used) && (!o->done)) &&
+                (o->flags & SGX_F_FULL_TEXT)))
                 mf |= SGX_F_FULL_TEXT;
         }
         full_text = (((mf & SGX_F_FULL_TEXT) != 0));
@@ -4559,38 +4582,38 @@ static int a_gfx_image_load(const char *path, unsigned fmt, const char **why) {
     return (((id >= 0) ? id : g_err(id)));
 }
 // 5.36: 書き出し・EXIF・変形（2026-12-05）
-_Static_assert(sizeof(sgx_exif_t) == sizeof(gfx_exif_t), "sgx_exif_t must match gfx_exif_t");
+_Static_assert((sizeof(sgx_exif_t) == sizeof(gfx_exif_t)), "sgx_exif_t must match gfx_exif_t");
 static int a_gfx_image_save(int src, const char *path, int kind, int quality) {
     char abs[260];
-    if (!path_of(path, abs, sizeof abs))
+    if ((!path_of(path, abs, sizeof abs)))
         return -SGX_EINVAL;
     const char *w = NULL;
     room_begin();
-    const int rc = gfx_sys_image_save(src, abs, kind, quality, 0, 0, 0, 0, &w);
+    const int rc = gfx_sys_image_save(src, abs, kind, quality, 0, 0, 0, 0, (&w));
     room_end();
-    if (rc < 0 && w)
+    if (((rc < 0) && w))
         printf("[gfx] save %s: %s\n", abs, w);
-    return rc >= 0 ? 0 : g_err(rc);
+    return (((rc >= 0) ? 0 : g_err(rc)));
 }
 static int a_gfx_image_exif(const char *path, sgx_exif_t *out) {
     char abs[260];
-    if (!out)
+    if ((!out))
         return -SGX_EINVAL;
     memset(out, 0, sizeof *out);
-    if (!path_of(path, abs, sizeof abs))
+    if ((!path_of(path, abs, sizeof abs)))
         return -SGX_EINVAL;
     gfx_exif_t e;
     room_begin();
-    const int rc = gfx_sys_image_exif(abs, &e);
+    const int rc = gfx_sys_image_exif(abs, (&e));
     room_end();
-    if (rc < 0)
+    if ((rc < 0))
         return g_err(rc);
-    memcpy(out, &e, sizeof *out);
+    memcpy(out, (&e), sizeof *out);
     return 0;
 }
 static int a_gfx_image_xform(int src, unsigned op, int32_t a, int32_t b, int32_t c, int32_t d) {
     const int id = gfx_sys_image_xform(src, op, a, b, c, d);
-    return id >= 0 ? id : g_err(id);
+    return (((id >= 0) ? id : g_err(id)));
 }
 static void a_gfx_image_free(int t) {
     gfx_sys_image_free(t);
@@ -4703,6 +4726,116 @@ static void *a_share_get(const char *name) {
             return S->share[i].p;
     return NULL;
 }
+static void *a_fsel_alloc(uint32_t bytes) {
+    return pmem_alloc(bytes, 8u, VMEM_HEAP_HIGH, "file_select");
+}
+static void a_fsel_free(void *ptr) {
+    pmem_free(ptr);
+}
+static int a_file_select(const char *title, const char *start_dir,
+                         const char *exts, uint32_t flags, char *out_path,
+                         uint32_t out_size) {
+    return sgx_file_select_run((&api), title, start_dir, exts, flags, out_path,
+                               out_size, a_fsel_alloc, a_fsel_free);
+}
+
+// ---- 5.41: 文字の選択と異体字（2026-12-12）----
+typedef struct {
+    uint32_t *vs;
+    unsigned max, n;
+} ivs_take_t;
+static void ivs_take(void *ctx, uint32_t base, uint32_t vs, unsigned glyph) {
+    (void)base;
+    (void)glyph;
+    ivs_take_t *c = (ivs_take_t *)ctx;
+    if ((c->vs && (c->n < c->max)))
+        c->vs[c->n] = vs;
+    c->n++;
+}
+// ---- POSIX IPC（ABI 5.42、2026-12-12、src/ipc/ipc.c）----
+// 持ち主は呼んだプログラム。待つ間に止める頼みが来たら ipc が -SGX_ECANCELED で戻り、
+// ここで sgx_stop_point に渡す（待ちの途中で longjmp すると、待っている数が残る）
+_Static_assert((sizeof(sgx_ipc_info_t) == sizeof(ipc_info_t)),
+               "sgx_ipc_info_t");
+_Static_assert((sizeof(sgx_mq_attr_t) == sizeof(ipc_mq_attr_t)),
+               "sgx_mq_attr_t");
+static bool ipc_stop(void) {
+    struct sgx_task *k = cur_task();
+    return (((k != NULL) && (rb_stop_requested() || k->prog->stop_req)));
+}
+static int ipc_done(int rc) {
+    if ((rc == -SGX_ECANCELED))
+        sgx_stop_point();
+    return rc;
+}
+static const void *ipc_owner(void) {
+    return (const void *)P;
+}
+static int a_ipc_shm_open(const char *name, uint32_t flags, uint32_t size) {
+    return ipc_shm_open(ipc_owner(), name, flags, size);
+}
+static void *a_ipc_shm_addr(int h, uint32_t *size) {
+    return ipc_shm_addr(h, size);
+}
+static int a_ipc_mq_open(const char *name, uint32_t flags, uint32_t maxmsg,
+                         uint32_t msgsize) {
+    return ipc_mq_open(ipc_owner(), name, flags, maxmsg, msgsize);
+}
+static int a_ipc_mq_send(int h, const void *msg, uint32_t len, unsigned prio,
+                         uint32_t timeout_us) {
+    return ipc_done(ipc_mq_send(h, msg, len, prio, timeout_us, ipc_stop));
+}
+static int a_ipc_mq_receive(int h, void *buf, uint32_t size, unsigned *prio,
+                            uint32_t timeout_us) {
+    return ipc_done(ipc_mq_receive(h, buf, size, prio, timeout_us, ipc_stop));
+}
+static int a_ipc_mq_getattr(int h, sgx_mq_attr_t *a) {
+    return ipc_mq_getattr(h, (ipc_mq_attr_t *)(void *)a);
+}
+static int a_ipc_sem_open(const char *name, uint32_t flags, uint32_t value) {
+    return ipc_sem_open(ipc_owner(), name, flags, value);
+}
+static int a_ipc_sem_wait(int h, uint32_t timeout_us) {
+    return ipc_done(ipc_sem_wait(h, timeout_us, ipc_stop));
+}
+static int a_ipc_mutex_open(const char *name, uint32_t flags) {
+    return ipc_mutex_open(ipc_owner(), name, flags);
+}
+static int a_ipc_mutex_lock(int h, uint32_t timeout_us) {
+    return ipc_done(ipc_mutex_lock(h, timeout_us, ipc_stop));
+}
+static int a_ipc_list(sgx_ipc_info_t *out, unsigned max) {
+    return ipc_list((ipc_info_t *)(void *)out, max);
+}
+
+static unsigned a_gfx_font_ivs(int t, uint32_t cp, uint32_t *vs,
+                               unsigned max) {
+    const gfx_ttf_t *ttf = gfx_sys_ttf(t);
+    if ((!ttf))
+        return 0;
+    ivs_take_t c = {vs, max, 0};
+    gfx_ttf_ivs_list(ttf, cp, ivs_take, (&c));
+    return c.n;
+}
+static unsigned cs_ivs(uint32_t cp, uint32_t *vs, unsigned max) {
+    const unsigned n = a_gfx_font_ivs(SGX_GFX_FB, cp, vs, max);
+    return (((vs && (n > max)) ? max : n));
+}
+static uint32_t cs_pup_list(uint32_t *out, uint32_t max) {
+    const gfx_ttf_t *fb = gfx_ttf_fallback(gfx_sys_ttf(SGX_GFX_FB));
+    return gfx_ttf_cmap_list(fb, 0x100000u, 0x10FFFDu, out, max);
+}
+static void *cs_alloc(uint32_t bytes) {
+    return pmem_alloc(bytes, 8u, VMEM_HEAP_HIGH, "char_select");
+}
+static int a_char_select(const char *title, uint32_t cp, uint32_t flags,
+                         char *out, uint32_t out_size) {
+    static const sgx_cs_env_t env = {cs_alloc, a_fsel_free, cs_pup_list,
+                                     cs_ivs};
+    return sgx_char_select_run((&api), (&env), title, cp, flags, out,
+                               out_size);
+}
+
 static const sgx_api_t api = {
     .abi_major = SGX_ABI_MAJOR,
     .abi_minor = SGX_ABI_MINOR,
@@ -5092,6 +5225,26 @@ static const sgx_api_t api = {
     // ABI 5.18（2026-11-24）: モード 2 FB の動的解放・再確保
     .fb_release = a_fb_release,
     .fb_acquire = a_fb_acquire,
+    .fb_acquire_ex = a_fb_acquire_ex,
+    .sjis_to_ucs = a_sjis_to_ucs, // 5.40
+    .char_select = a_char_select, // 5.41
+    .gfx_font_ivs = a_gfx_font_ivs,
+    .ipc_shm_open = a_ipc_shm_open, // 5.42
+    .ipc_shm_addr = a_ipc_shm_addr,
+    .ipc_mq_open = a_ipc_mq_open,
+    .ipc_mq_send = a_ipc_mq_send,
+    .ipc_mq_receive = a_ipc_mq_receive,
+    .ipc_mq_getattr = a_ipc_mq_getattr,
+    .ipc_sem_open = a_ipc_sem_open,
+    .ipc_sem_wait = a_ipc_sem_wait,
+    .ipc_sem_post = ipc_sem_post,
+    .ipc_sem_getvalue = ipc_sem_getvalue,
+    .ipc_mutex_open = a_ipc_mutex_open,
+    .ipc_mutex_lock = a_ipc_mutex_lock,
+    .ipc_mutex_unlock = ipc_mutex_unlock,
+    .ipc_close = ipc_close,
+    .ipc_unlink = ipc_unlink,
+    .ipc_list = a_ipc_list,
     // ABI 5.19（2026-11-24）: Core 0 サブタスク起動・コア識別・サブタスク稼働率
     .task_create_core0 = a_task_create_core0,
     .core_id = a_core_id,
@@ -5139,6 +5292,7 @@ static const sgx_api_t api = {
     .gfx_image_save = a_gfx_image_save,
     .gfx_image_exif = a_gfx_image_exif,
     .gfx_image_xform = a_gfx_image_xform,
+    .file_select = a_file_select, // 5.37
 };
 
 // ---- 走らせる・後片づけ（アプリのタスクから。rbrun.c）----

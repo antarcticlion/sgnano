@@ -1,6 +1,11 @@
 # sgnano の外部実行ファイル（SGX、2026-10-24、docs/sgx_abi.md）。できたものは build/sgx/*.sgx
 include(${CMAKE_SOURCE_DIR}/sdk/sgx/sgx.cmake)
 sgx_add_program(hello NAME "hello" SOURCES ${CMAKE_CURRENT_LIST_DIR}/hello/hello.c)
+# HDD イメージの中のファイルをその場で書き換える小さな道具（2026-12-09、開発用・公開ソースからは除外）
+if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/patchimg/patchimg.c)
+    sgx_add_program(patchimg NAME "patchimg" SOURCES ${CMAKE_CURRENT_LIST_DIR}/patchimg/patchimg.c
+        OPTIONS -DSGX_APP_ABI_MINOR=36)
+endif()
 
 # JUMPS（jumps.rb の SGX 版、2026-10-29）。画面モード 5、ローレゾ + テキスト
 sgx_add_program(jumps NAME "JUMPS" SOURCES ${CMAKE_CURRENT_LIST_DIR}/jumps/jumps.c)
@@ -204,6 +209,38 @@ sgx_add_program(sidplay NAME "SIDPLAY" FLAGS 1 STACK 32768
             ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu6502.c
     INCLUDES ${CMAKE_CURRENT_LIST_DIR}/sidplay ${CMAKE_CURRENT_LIST_DIR}/lib/cpu
     OPTIONS -O2)
+
+# IBM PC/AT（386SX 仮定）+ 最小自前 BIOS + VGA エミュレータ（2026-12-06、α4）
+sgx_add_program(pcemu NAME "PCEMU 386SX" FLAGS 1 STACK 32768
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/pcemu/pcemu.c
+            ${CMAKE_CURRENT_LIST_DIR}/pcemu/cfgpc.c
+            ${CMAKE_CURRENT_LIST_DIR}/pcemu/netdrv.c
+            ${CMAKE_CURRENT_LIST_DIR}/pcemu/pc.c
+            ${CMAKE_CURRENT_LIST_DIR}/pcemu/bios.c
+            ${CMAKE_CURRENT_LIST_DIR}/pcemu/vga.c
+            ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu386.c
+    INCLUDES ${CMAKE_CURRENT_LIST_DIR}/pcemu ${CMAKE_CURRENT_LIST_DIR}/lib/cpu
+    OPTIONS -O2 -DSGX_APP_ABI_MINOR=40)
+
+# NEC PC-9801SX 互換（386SX / EGC / GDC / バスマウス / 軽量 22.05kHz OPNA+86PCM / FDD・多形式HDD R/W / ネットワークドライブ / .e98、2026-12-06）
+sgx_add_program(pc98emu NAME "PC98EMU 386SX" FLAGS 1 STACK 32768
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/pc98emu/pc98emu.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/pc98.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/bios98.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/egc.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/opna.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/opna_synth.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/disk98.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/cfg98.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/netdrv98.c
+            ${CMAKE_CURRENT_LIST_DIR}/pc98emu/jis_tbl.c
+            ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu386.c
+            ${CMAKE_SOURCE_DIR}/src/storage/vimg_fmt.c
+    INCLUDES ${CMAKE_CURRENT_LIST_DIR}/pc98emu
+             ${CMAKE_CURRENT_LIST_DIR}/lib/cpu
+             ${CMAKE_SOURCE_DIR}/src
+             ${CMAKE_SOURCE_DIR}/src/audio/music
+    OPTIONS -O3)
 
 
 # ---- 別のリポジトリの SGX（2026-11-17、ユーザー指示で単体のリポジトリに分けた）----

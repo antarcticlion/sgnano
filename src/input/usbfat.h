@@ -70,6 +70,12 @@ void usbfat_use_msc(
         idx); // 読み書きする先を USB メモリの idx 台目に（usbmsc_get の番号）。区画は表の最初のもの
 #define USBFAT_SYS                                                             \
     0xFEu // usbfat_use_msc(USBFAT_SYS) = システムのドライブ S:（内蔵フラッシュ、src/storage/sysdisk.c。2026-10-24）
+// 仮想 FDD イメージ（src/storage/vimg.c、2026-12-06）: 0xF0..0xF3 の 4 スロット
+#define USBFAT_VIMG_BASE 0xF0u
+#define USBFAT_VIMG_MAX 4u
+#define USBFAT_IS_VIMG(idx)                                                    \
+    ((((idx) >= USBFAT_VIMG_BASE) &&                                           \
+      ((idx) < (USBFAT_VIMG_BASE + USBFAT_VIMG_MAX))))
 extern const char *
     usbfat_refused; // 始めなかった訳（システムのフォルダを消そうとした など。読んだら NULL にする）
 void usbfat_use_part_lba(uint32_t lba);

@@ -68,6 +68,25 @@ static uint32_t rd32le(const uint8_t *p) {
          ((uint32_t)p[3] << 24)));
 }
 
+// 仮想 CD-ROM イメージ（src/storage/vimg.c、2026-12-06）。ホスト試験では weak
+// スタブで素通し
+typedef void (*isofs_vimg_done_fn)(bool ok);
+__attribute__((weak)) bool vimg_cd_io(unsigned slot, uint32_t lba, uint32_t n,
+                                      uint8_t *dst, isofs_vimg_done_fn done) {
+    (void)slot;
+    (void)lba;
+    (void)n;
+    (void)dst;
+    (void)done;
+    return false;
+}
+static int vimg_slot = -1;
+void isofs_use_vimg(int slot) {
+    if ((!I.busy)) {
+        vimg_slot = slot;
+    }
+}
+
 bool isofs_busy(void) {
     return I.busy;
 }
@@ -169,7 +188,11 @@ static void step(void);
 static void io_done(bool ok);
 static bool read_run(uint32_t lba, uint32_t n) {
     I.n_secs = n;
-    if ((!usbufi_cd_io(lba, n, I.buf, io_done))) {
+    const bool ok =
+        ((vimg_slot >= 0) ? vimg_cd_io((unsigned)vimg_slot, lba, n, I.buf,
+                                       io_done)
+                          : usbufi_cd_io(lba, n, I.buf, io_done));
+    if ((!ok)) {
         fail("the drive is busy");
         return false;
     }
@@ -260,9 +283,8 @@ static bool dir_chunk(void) {
             if (((!rec) || ((o + rec) > SEC)))
                 break; // このセクタはここまで
             o += rec;
-            if ((((e[32] == 1) && ((e[33] == 0) || (e[33] == 1))) ||
-                 (e[25] & 0x01u)))
-                continue; // "." ".."・隠しファイル
+            if (((e[32] == 1) && ((e[33] == 0) || (e[33] == 1))))
+                continue; // "." ".."（隠し属性 bit0 も表示・操作対象にする）
             const bool dir = (((e[25] & 0x02u) != 0));
             char nm[256];
             const unsigned nl = rec_name(e, nm, sizeof nm);

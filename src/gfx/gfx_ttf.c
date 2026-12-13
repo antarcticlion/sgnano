@@ -800,8 +800,8 @@ static gfx_ttf_t *new_paged(gfx_ttf_read_fn read, void *ctx, uint32_t size,
             if ((tb[i].tag == 0x6C6F6361u)) // 'loca'
                 loca_len = tb[i].len;
         const uint32_t need =
-            (((uint32_t)t->info.numGlyphs + 1u) *
-             ((t->info.indexToLocFormat == 0) ? 2u : 4u));
+            ((((uint32_t)t->info.numGlyphs + 1u) *
+             ((t->info.indexToLocFormat == 0) ? 2u : 4u)));
         if ((loca_len < need)) {
             gfx_free(t->glyph);
             gfx_free(small);
@@ -883,6 +883,48 @@ static int glyph_owner(const gfx_ttf_t **owner, gfx_ttf_t *t, uint32_t cp,
     if (((!gi) && (cp != 0xFFFDu)))
         gi = stbtt_FindGlyphIndex((&t->info), 0xFFFDu);
     return gi;
+}
+
+// 予備のフォント。まだ読んでいなければ、ここで初めて読む（2026-12-12）。
+gfx_ttf_t *gfx_ttf_fallback(gfx_ttf_t *t) {
+    if ((!t))
+        return NULL;
+    if ((((!t->fb) && (!t->fb_tried)) && (t->fb_ensure))) {
+        t->fb_tried = true;
+        t->fb_ensure(t, t->fb_ctx);
+    }
+    return t->fb;
+}
+
+// cmap にある字のうち lo..hi のものを小さい順に out へ（2026-12-12、
+// 文字の一覧の GJ の字）。形式 12（32 ビットの区間）だけを見る。
+// 戻り値は字の数（out が足りなくても数える）。
+uint32_t gfx_ttf_cmap_list(const gfx_ttf_t *t, uint32_t lo, uint32_t hi,
+                           uint32_t *out, uint32_t max) {
+    if ((((!t) || (!t->info.data)) || (!t->info.index_map)))
+        return 0;
+    const uint8_t *m = ((t->info.data + t->info.index_map));
+    if ((ttf_u16(m) != 12u))
+        return 0;
+    const uint32_t ng = ttf_u32((m + 12));
+    uint32_t n = 0;
+    for (uint32_t g = 0; (g < ng); (g++)) {
+        const uint8_t *r = (((m + 16) + (g * 12u)));
+        uint32_t s = ttf_u32(r);
+        uint32_t e = ttf_u32((r + 4));
+        if (((e < lo) || (s > hi)))
+            continue;
+        if ((s < lo))
+            s = lo;
+        if ((e > hi))
+            e = hi;
+        for (uint32_t c = s; (c <= e); (c++)) {
+            if ((out && (n < max)))
+                out[n] = c;
+            n++;
+        }
+    }
+    return n;
 }
 
 void gfx_ttf_set_fallback(gfx_ttf_t *t, gfx_ttf_t *fb) {
@@ -1039,43 +1081,40 @@ static bool pdf_glyph_range(gfx_ttf_t *t, uint32_t gid, uint32_t *off,
     return true;
 }
 
-uint32_t gfx_ttf_subset(gfx_ttf_t *t, const uint16_t *gids, uint32_t ngids,
-                        uint8_t *dst, uint32_t cap) {
-    if ((((((!t) || (!t->info.data)) || ((!gids) || (!dst))) || (cap < 64u)) ||
-        (!ngids)))
-        return 0;
-    const stbtt_fontinfo *info = (&t->info);
-    // CFF（.otf・Noto CJK の .ttc など）と glyf / loca の無いフォントは作れない（glyf を写す形なので。
-    // 2026-12-04、監査 H8。呼ぶと loca を番地 0 から読んでいた）
-    if (((t->cff || (!info->glyf)) || (!info->loca)))
-        return 0;
-    const uint32_t gmax = (uint32_t)info->numGlyphs;
-    if (((gmax == 0u) || (gmax > 65535u)))
-        return 0;
-    bool over = false; // 使う字の数が used_cap を越えた（監査 M8: 黙って切り捨てない）
-    // 使う字の元のグリフ番号（最初は呼び手の gids、あとで合成の参照先）
-    const uint32_t used_cap = 8192u;
-    uint16_t *used = gfx_alloc((used_cap * 2u));
-    if ((!used))
-        return 0;
-    uint32_t nused = 0;
-    for (uint32_t i = 0; (i < ngids); (i++)) {
-        if ((gids[i] >= gmax))
-            continue;
-        bool hit = false;
-        for (uint32_t k = 0; (k < nused); (k++))
-            if ((used[k] == gids[i])) { hit = true; break; }
-        if ((!hit)) {
-            if ((nused < used_cap))
-                used[(nused++)] = gids[i];
-            else
-                over = true;
-        }
+// 合成グリフの部品 1 つの長さ（flags と字の番号の 4 バイトの後ろ）
+static uint32_t comp_arg_len(uint16_t flags) {
+    uint32_t n = (((flags & 0x0001u) ? 4u : 2u));
+    if ((flags & 0x0008u))
+        n += 2u;
+    else if ((flags & 0x0040u))
+        n += 4u;
+    else if ((flags & 0x0080u))
+        n += 8u;
+    return n;
+}
+
+// 使う字の並びに g を足す（もうあれば何もしない）。足したら true。
+// 入りきらなければ *over を立てる
+static bool subset_add(uint16_t *used, uint32_t *nused, uint32_t used_cap,
+                       uint16_t g, bool *over) {
+    for (uint32_t j = 0; (j < (*nused)); (j++))
+        if ((used[j] == g))
+            return false;
+    if (((*nused) >= used_cap)) {
+        *over = true;
+        return false;
     }
-    // 合成グリフの参照先を足す（参照先も使う字にする）
+    used[((*nused)++)] = g;
+    return true;
+}
+
+// 合成グリフの参照先を使う字に足す（参照先も使う字にする）
+static void subset_add_composites(gfx_ttf_t *t, uint32_t gmax, uint16_t *used,
+                                  uint32_t *nused, uint32_t used_cap,
+                                  bool *over) {
     for (unsigned pass = 0; (pass < 8u); (pass++)) {
         bool changed = false;
-        for (uint32_t k = 0; (k < nused); (k++)) {
+        for (uint32_t k = 0; (k < (*nused)); (k++)) {
             uint32_t go = 0, gl = 0;
             if (((!pdf_glyph_range(t, used[k], (&go), (&gl))) || (!gl)))
                 continue;
@@ -1091,26 +1130,10 @@ uint32_t gfx_ttf_subset(gfx_ttf_t *t, const uint16_t *gids, uint32_t ngids,
                 while (((off + 4u) <= gl)) {
                     const uint16_t flags = ttf_u16((g + off));
                     const uint16_t cg = ttf_u16(((g + off) + 2u));
-                    if ((cg < gmax)) {
-                        bool hit = false;
-                        for (uint32_t j = 0; (j < nused); (j++))
-                            if ((used[j] == cg)) { hit = true; break; }
-                        if ((!hit)) {
-                            if ((nused < used_cap)) {
-                                used[(nused++)] = cg;
-                                changed = true;
-                            } else
-                                over = true;
-                        }
-                    }
-                    off += 4u;
-                    off += (((flags & 0x0001u) ? 4u : 2u));
-                    if ((flags & 0x0008u))
-                        off += 2u;
-                    else if ((flags & 0x0040u))
-                        off += 4u;
-                    else if ((flags & 0x0080u))
-                        off += 8u;
+                    if (((cg < gmax) &&
+                         subset_add(used, nused, used_cap, cg, over)))
+                        changed = true;
+                    off += ((4u + comp_arg_len(flags)));
                     if ((!(flags & 0x0020u)))
                         break;
                 }
@@ -1120,43 +1143,13 @@ uint32_t gfx_ttf_subset(gfx_ttf_t *t, const uint16_t *gids, uint32_t ngids,
         if ((!changed))
             break;
     }
-    if (((nused == 0u) || over)) { // 使える字が無い・多すぎる（監査 M8）
-        gfx_free(used);
-        return 0;
-    }
-    // glyf の大きさ
-    uint32_t glyf_len = 0;
-    for (uint32_t i = 0; (i < nused); (i++)) {
-        uint32_t go = 0, gl = 0;
-        if (((pdf_glyph_range(t, used[i], (&go), (&gl))) && gl))
-            glyf_len += (((gl + 3u) & (~3u)));
-    }
-    const uint32_t loca_len = (((nused + 1u) * 4u));
-    const uint32_t hmtx_len = ((nused * 4u));
-    const uint32_t head_len = 54u, hhea_len = 36u, maxp_len = 32u,
-                   post_len = 32u;
-    // head（54 B）のあとは 4 バイト境界にそろえる（OpenType の決まり。以前は後ろの表がすべて 4n+2 に
-    // 置かれていた。監査 M8）
-    const uint32_t head_pad = 56u;
-    const uint32_t dir_len = ((12u + (7u * 16u)));
-    const uint32_t total = (((((((((dir_len + head_pad) + hhea_len) + maxp_len) +
-                                hmtx_len) +
-                               loca_len) +
-                              glyf_len) +
-                             post_len) +
-                            16u));
-    if ((total > cap)) {
-        gfx_free(used);
-        return 0;
-    }
-    memset(dst, 0, total);
-    uint32_t o = dir_len;
-    static const uint32_t tags[7] = {0x676C7966u, 0x68656164u, 0x68686561u,
-                                     0x686D7478u, 0x6C6F6361u, 0x6D617870u,
-                                     0x706F7374u};
-    uint32_t t_off[7], t_len[7];
-    // glyf（振り直した番号 0..nused-1）。合成は参照先を振り直す。
-    t_off[0] = o;
+}
+
+// glyf を写す（振り直した番号 0..nused-1）。合成は参照先を振り直す。
+// 書いた終わりの位置を返す
+static uint32_t subset_write_glyf(gfx_ttf_t *t, const uint16_t *used,
+                                  uint32_t nused, uint8_t *dst, uint32_t o,
+                                  uint32_t glyf_len) {
     uint32_t goff = o;
     for (uint32_t i = 0; (i < nused); (i++)) {
         uint32_t go = 0, gl = 0;
@@ -1174,24 +1167,73 @@ uint32_t gfx_ttf_subset(gfx_ttf_t *t, const uint16_t *gids, uint32_t ngids,
                 const uint16_t cg = ttf_u16(((g + off) + 2u));
                 uint16_t cc = 0;
                 for (uint32_t j = 0; (j < nused); (j++))
-                    if ((used[j] == cg)) { cc = (uint16_t)j; break; }
+                    if ((used[j] == cg)) {
+                        cc = (uint16_t)j;
+                        break;
+                    }
                 pdf_put16(((g + off) + 2u), cc);
-                off += 4u;
-                off += (((flags & 0x0001u) ? 4u : 2u));
-                if ((flags & 0x0008u))
-                    off += 2u;
-                else if ((flags & 0x0040u))
-                    off += 4u;
-                else if ((flags & 0x0080u))
-                    off += 8u;
+                off += ((4u + comp_arg_len(flags)));
                 if ((!(flags & 0x0020u)))
                     break;
             }
         }
         goff += (((gl + 3u) & (~3u)));
     }
-    t_len[0] = ((goff - o));
-    o = (((goff + 3u) & (~3u)));
+    return goff;
+}
+
+// 作ったサブセットの字の頭を検査する。USB からの読みが化けたときは false を返し、
+// 呼び手がフォントを読み直してやり直せるようにする（2026-12-04）。
+static bool subset_verify(const uint8_t *dst, const uint32_t *t_off,
+                          const uint32_t *t_len, uint32_t nused) {
+    const uint8_t *loca = ((dst + t_off[4]));
+    for (uint32_t i = 0; (i < nused); (i++)) {
+        const uint32_t a = ttf_u32((loca + (i * 4u)));
+        const uint32_t b = ttf_u32(((loca + (i * 4u)) + 4u));
+        if (((b < a) || (b > t_len[0])))
+            return false;
+        if (((b - a) >= 10u)) {
+            const int16_t n = (int16_t)ttf_u16(((dst + t_off[0]) + a));
+            if (((n < -1) || (n > 2000)))
+                return false;
+        }
+    }
+    return true;
+}
+
+// オフセット表とディレクトリ。searchRange・entrySelector・rangeShift と各表の
+// 検査和も入れる（以前は 0。監査 M8）。表は 7 つ: 2 のべきで 7 以下の最大は 4 = 2^2
+static void subset_write_dir(uint8_t *dst, const uint32_t *t_off,
+                             const uint32_t *t_len) {
+    static const uint32_t tags[7] = {0x676C7966u, 0x68656164u, 0x68686561u,
+                                     0x686D7478u, 0x6C6F6361u, 0x6D617870u,
+                                     0x706F7374u};
+    pdf_put32((dst + 0), 0x00010000u);
+    pdf_put16((dst + 4), 7u);
+    pdf_put16((dst + 6), 64u);  // searchRange = 4 * 16
+    pdf_put16((dst + 8), 2u);   // entrySelector = log2(4)
+    pdf_put16((dst + 10), 48u); // rangeShift = 7 * 16 - 64
+    for (unsigned i = 0; (i < 7u); (i++)) {
+        uint8_t *r = (((dst + 12u) + (i * 16u)));
+        pdf_put32(r, tags[i]);
+        pdf_put32((r + 4u), pdf_table_sum((dst + t_off[i]), t_len[i]));
+        pdf_put32((r + 8u), t_off[i]);
+        pdf_put32((r + 12u), t_len[i]);
+    }
+}
+
+// head・hhea・hmtx・loca・maxp・post を o から書く。終わりの位置を返す
+static uint32_t subset_write_tables(gfx_ttf_t *t, const uint16_t *used,
+                                    uint32_t nused, uint8_t *dst, uint32_t o,
+                                    uint32_t *t_off, uint32_t *t_len) {
+    const stbtt_fontinfo *info = (&t->info);
+    const uint32_t loca_len = (((nused + 1u) * 4u));
+    const uint32_t hmtx_len = ((nused * 4u));
+    const uint32_t head_len = 54u, hhea_len = 36u, maxp_len = 32u,
+                   post_len = 32u;
+    // head（54 B）のあとは 4 バイト境界にそろえる（OpenType の決まり。以前は後ろの表がすべて 4n+2 に
+    // 置かれていた。監査 M8）
+    const uint32_t head_pad = 56u;
     // head
     t_off[1] = o;
     memcpy((dst + o), (info->data + info->head), head_len);
@@ -1248,41 +1290,65 @@ uint32_t gfx_ttf_subset(gfx_ttf_t *t, const uint16_t *gids, uint32_t ngids,
     pdf_put32((dst + o), 0x00030000u);
     t_len[6] = post_len;
     o += post_len;
-    // オフセット表とディレクトリ
-    // searchRange・entrySelector・rangeShift と各表の検査和も入れる（以前は 0。監査 M8）。
-    // 表は 7 つ: 2 のべきで 7 以下の最大は 4 = 2^2
-    pdf_put32((dst + 0), 0x00010000u);
-    pdf_put16((dst + 4), 7u);
-    pdf_put16((dst + 6), 64u);  // searchRange = 4 * 16
-    pdf_put16((dst + 8), 2u);   // entrySelector = log2(4)
-    pdf_put16((dst + 10), 48u); // rangeShift = 7 * 16 - 64
-    for (unsigned i = 0; (i < 7u); (i++)) {
-        uint8_t *r = (((dst + 12u) + (i * 16u)));
-        pdf_put32(r, tags[i]);
-        pdf_put32((r + 4u), pdf_table_sum((dst + t_off[i]), t_len[i]));
-        pdf_put32((r + 8u), t_off[i]);
-        pdf_put32((r + 12u), t_len[i]);
-    }
-    // 作ったサブセットの字の頭を検査する。USB からの読みが化けたときは 0 を返し、
-    // 呼び手がフォントを読み直してやり直せるようにする（2026-12-04）。
-    const uint8_t *loca = ((dst + t_off[4]));
-    for (uint32_t i = 0; (i < nused); (i++)) {
-        const uint32_t a = ttf_u32((loca + (i * 4u)));
-        const uint32_t b = ttf_u32(((loca + (i * 4u)) + 4u));
-        if (((b < a) || (b > t_len[0]))) {
-            gfx_free(used);
-            return 0;
-        }
-        if (((b - a) >= 10u)) {
-            const int16_t n = (int16_t)ttf_u16(((dst + t_off[0]) + a));
-            if (((n < -1) || (n > 2000))) {
-                gfx_free(used);
-                return 0;
-            }
-        }
-    }
-    gfx_free(used);
     return o;
+}
+
+uint32_t gfx_ttf_subset(gfx_ttf_t *t, const uint16_t *gids, uint32_t ngids,
+                        uint8_t *dst, uint32_t cap) {
+    if ((((((!t) || (!t->info.data)) || ((!gids) || (!dst))) || (cap < 64u)) ||
+        (!ngids)))
+        return 0;
+    const stbtt_fontinfo *info = (&t->info);
+    // CFF（.otf・Noto CJK の .ttc など）と glyf / loca の無いフォントは作れない（glyf を写す形なので。
+    // 2026-12-04、監査 H8。呼ぶと loca を番地 0 から読んでいた）
+    if (((t->cff || (!info->glyf)) || (!info->loca)))
+        return 0;
+    const uint32_t gmax = (uint32_t)info->numGlyphs;
+    if (((gmax == 0u) || (gmax > 65535u)))
+        return 0;
+    bool over = false; // 使う字の数が used_cap を越えた（監査 M8: 黙って切り捨てない）
+    // 使う字の元のグリフ番号（最初は呼び手の gids、あとで合成の参照先）
+    const uint32_t used_cap = 8192u;
+    uint16_t *used = gfx_alloc((used_cap * 2u));
+    if ((!used))
+        return 0;
+    uint32_t nused = 0;
+    for (uint32_t i = 0; (i < ngids); (i++))
+        if ((gids[i] < gmax))
+            (void)subset_add(used, (&nused), used_cap, gids[i], (&over));
+    subset_add_composites(t, gmax, used, (&nused), used_cap, (&over));
+    if (((nused == 0u) || over)) { // 使える字が無い・多すぎる（監査 M8）
+        gfx_free(used);
+        return 0;
+    }
+    // glyf の大きさ
+    uint32_t glyf_len = 0;
+    for (uint32_t i = 0; (i < nused); (i++)) {
+        uint32_t go = 0, gl = 0;
+        if (((pdf_glyph_range(t, used[i], (&go), (&gl))) && gl))
+            glyf_len += (((gl + 3u) & (~3u)));
+    }
+    const uint32_t dir_len = ((12u + (7u * 16u)));
+    // 決まった大きさの表: head 56（54 + そろえ）・hhea 36・maxp 32・post 32
+    const uint32_t fixed_len = (((((dir_len + 56u) + 36u) + 32u) + 32u));
+    const uint32_t var_len = (((nused * 4u) + ((nused + 1u) * 4u)));
+    const uint32_t total = ((((fixed_len + var_len) + glyf_len) + 16u));
+    if ((total > cap)) {
+        gfx_free(used);
+        return 0;
+    }
+    memset(dst, 0, total);
+    uint32_t t_off[7], t_len[7];
+    t_off[0] = dir_len;
+    const uint32_t goff =
+        subset_write_glyf(t, used, nused, dst, dir_len, glyf_len);
+    t_len[0] = ((goff - dir_len));
+    const uint32_t o = subset_write_tables(
+        t, used, nused, dst, ((goff + 3u) & (~3u)), t_off, t_len);
+    subset_write_dir(dst, t_off, t_len);
+    const bool ok = subset_verify(dst, t_off, t_len, nused);
+    gfx_free(used);
+    return ((ok ? o : 0u));
 }
 
 static unsigned ttf_advance(const gfx_font_t *f, uint32_t cp, uint32_t vs) {
@@ -1447,9 +1513,9 @@ static void ttf_draw(gfx_dc_t *dc, const gfx_font_t *f, uint32_t cp, uint32_t vs
         dc->tex_on = true;
         // em の四角の中心（ベースラインの頭から (h/2, -h/2)）を字と同じに回してから、左上を出す
         // （以前は回さない四角のままで、回した字でテクスチャの中心がずれた。監査・低）
-        const float hh = ((float)f->height * 0.5f);
-        const float rcx = ((hh * dc->text_rot_cos) + (hh * dc->text_rot_sin));
-        const float rcy = ((hh * dc->text_rot_sin) - (hh * dc->text_rot_cos));
+        const float hh = (((float)f->height * 0.5f));
+        const float rcx = (((hh * dc->text_rot_cos) + (hh * dc->text_rot_sin)));
+        const float rcy = (((hh * dc->text_rot_sin) - (hh * dc->text_rot_cos)));
         dc->tex_x0 = (int32_t)lroundf((((float)x + rcx) - hh));
         dc->tex_y0 = (int32_t)lroundf((((float)y + rcy) - hh));
         dc->tex_h = (int32_t)f->height;

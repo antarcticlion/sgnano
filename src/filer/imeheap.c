@@ -12,6 +12,9 @@ typedef struct {
 
 static imeh_backend_t B;
 static uint8_t *chunk[IMEH_CHUNKS];
+// 塊ごとの、いちばん前の空きの位置（それより前は全部使っている）。頭から
+// たどると、小さい区画が数千あるとき（ユーザー辞書）に 1 回の確保が遅い
+static uint32_t first_free[IMEH_CHUNKS];
 static struct {
     void *p;
     size_t n;
@@ -31,8 +34,9 @@ size_t imeh_chunks(void) {
     return n;
 }
 
-static void *take_from(uint8_t *c, uint32_t need) {
-    for (uint32_t off = 0; (off < IMEH_CHUNK);) {
+static void *take_from(unsigned i, uint32_t need) {
+    uint8_t *c = chunk[i];
+    for (uint32_t off = first_free[i]; (off < IMEH_CHUNK);) {
         hdr_t *h = (hdr_t *)(c + off);
         if (((!h->used) && (h->size >= need))) {
             if (((h->size - need) >= 16u)) { // 残りを空きとして分ける
@@ -43,6 +47,8 @@ static void *take_from(uint8_t *c, uint32_t need) {
             }
             h->used = 1;
             used_bytes += h->size;
+            if ((off == first_free[i]))
+                first_free[i] = ((off + h->size));
             return ((h + 1));
         }
         off += h->size;
@@ -71,7 +77,7 @@ void *imeh_alloc(size_t n) {
     for (unsigned i = 0; (i < IMEH_CHUNKS); (i++)) {
         if ((!chunk[i]))
             continue;
-        void *p = take_from(chunk[i], (uint32_t)need);
+        void *p = take_from(i, (uint32_t)need);
         if (p)
             return p;
     }
@@ -85,7 +91,8 @@ void *imeh_alloc(size_t n) {
         h->size = IMEH_CHUNK;
         h->used = 0;
         chunk[i] = c;
-        return take_from(c, (uint32_t)need);
+        first_free[i] = 0;
+        return take_from(i, (uint32_t)need);
     }
     return NULL;
 }
@@ -112,8 +119,11 @@ void imeh_free(void *p) {
             return; // 二重に返した: 何もしない
         h->used = 0;
         used_bytes -= h->size;
-        // 続いた空きをまとめる（塊の頭から 1 回たどる）
-        for (uint32_t off = 0; (off < IMEH_CHUNK);) {
+        const uint32_t at = (uint32_t)((uint8_t *)h - c);
+        if ((at < first_free[i]))
+            first_free[i] = at;
+        // 続いた空きをまとめる（いちばん前の空きから 1 回たどる）
+        for (uint32_t off = first_free[i]; (off < IMEH_CHUNK);) {
             hdr_t *a = (hdr_t *)(c + off);
             if ((!a->used)) {
                 while (((off + a->size) < IMEH_CHUNK)) {

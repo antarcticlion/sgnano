@@ -634,10 +634,13 @@ bool lr_obj_xf_build(lr_obj_xf_t *x, const lr_obj_t *o, bool in_isr) {
 // 走るので、長いと表示の DMA が枯れる（2026-12-04、SWD で読む）
 volatile uint32_t lr_obj_xf_us_max, lr_obj_xf_us_last, lr_obj_xf_us_isr_max;
 static void lr_obj_xf_update_body(void);
+static uint32_t lr_timer_us(void) {
+    return timer_hw->timerawl;
+}
 void lr_obj_xf_update(void) {
-    const uint32_t t0 = timer_hw->timerawl;
+    const uint32_t t0 = lr_timer_us();
     lr_obj_xf_update_body();
-    const uint32_t dt = ((timer_hw->timerawl - t0));
+    const uint32_t dt = ((lr_timer_us() - t0));
     lr_obj_xf_us_last = dt;
     if ((dt > lr_obj_xf_us_max))
         lr_obj_xf_us_max = dt;

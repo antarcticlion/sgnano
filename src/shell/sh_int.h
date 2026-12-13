@@ -142,6 +142,12 @@ int c_zip(int argc, char **argv, io_t *io);
 int c_unzip(int argc, char **argv, io_t *io);
 int c_7z(int argc, char **argv, io_t *io);
 int c_tar(int argc, char **argv, io_t *io);
+// POSIX IPC のコマンド（sh_ipc.c、2026-12-12。src/ipc/ipc.h）
+int c_ipcs(int argc, char **argv, io_t *io);
+int c_ipcrm(int argc, char **argv, io_t *io);
+int c_shm(int argc, char **argv, io_t *io);
+int c_mq(int argc, char **argv, io_t *io);
+int c_sem(int argc, char **argv, io_t *io);
 const char *sh_cwd(void);
 bool sh_chdir(const char *abs);
 void sh_basename(const char *path, char *out, unsigned max);

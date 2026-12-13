@@ -56,7 +56,7 @@ function(sgnano_apply_linker_placement target)
     # filer/filer*.c と ruby/rbrun*.c.o は、ファイルを分割しても新しい .o が同じ扱いになるようにしている。
     set(SGNANO_FLASH_FILES
         usbdiag.c usbiso.c keys.c keys_usb.c app/diag.c testpattern.c filer/filer*.c filer/ftask.c filer/fchrome.c filer/ftext.c
-        filer/flicense.c filer/fja.c filer/fstr.c sgx/sgx.c sgx/sgx_fft.c sgx/sgx_store.c sgx/sgx_ovl_fw.c filer/fata.c filer/fadc.c filer/fclock.c filer/fedit.c filer/fsyntax.c
+        filer/flicense.c filer/fja.c filer/fstr.c sgx/sgx.c sgx/sgx_file_select.c sgx/sgx_char_select.c ipc/ipc.c sgx/sgx_fft.c sgx/sgx_store.c sgx/sgx_ovl_fw.c filer/fata.c filer/fadc.c filer/fclock.c filer/fedit.c filer/fsyntax.c
         filer/ime.c filer/imecand.c filer/imeheap.c filer/fcopy.c filer/ftree.c filer/fjob.c filer/fsmf.c filer/fshot.c filer/fsplit.c filer/fassoc.c filer/fmenu.c filer/fdrvfix.c filer/fstartup.c filer/fzm.c
         filer/zmodem.c filer/sgremote_work.c video/ddc.c video/mcursor.c app/banner.c app/banner_job.c audio/music/vgm_unpack.c app/rtc.c app/rtcsave.c net/ecm.c net/net.c
         net/netstack_lwip.c net/netsock.c net/tlsclient.c net/mbedtls_platform.c python/pyrun.c fs/fscore.c fs/exfat.c fs/ntfs.c hardware_adc/adc.c usbata.c usbpart.c input/usbserial.c
@@ -64,7 +64,7 @@ function(sgnano_apply_linker_placement target)
         app/report.c video/screen.c rtos/mb_prof.c pico_printf/printf.c
         strtod mprec gdtoa-gethex gdtoa-hexnan dtoa mallocr freer
         csqrt casin catan cacos cacosh casinh catanh ccos ccosh csin csinh ctan ctanh cexp clog _muldc3 _divdc3
-        storage/sysdisk.c mem/vmem.c board/board.c
+        storage/sysdisk.c storage/vimg_fmt.c storage/vimg.c mem/vmem.c board/board.c
         # 2026-11-13: FB のプリミティブ描画（言語・SGX のタスクからだけ。表示の取得の間は関所で待たされる）
         gfx/gfx_core.c gfx/gfx_path.c gfx/gfx_raster.c gfx/gfx_stroke.c gfx/gfx_shape.c gfx/gfx_blt.c gfx/gfx_image.c gfx/gfx_tiff.c
         gfx/gfx_text.c gfx/gfx_font.c gfx/gfx_font_rom.c gfx/gfx_sys.c
@@ -95,7 +95,7 @@ function(sgnano_apply_linker_placement target)
         .text*C1E* .text*C2E* .text*D1E* .text*D2E* .text*reset* .text*write* .text*save_restore* .text*4readE* .text*read_data* .text*status*
         .text*timer* .text*log_keyon* .text*prescale* .text*assign_operators*
         .text*invalidate_caches* .text.vgm_open .text.vgm_*_open .text*close* .text.vgm_set_* .text.vgm_info .text.vgm_outputs .text.vgm_mixed_sram_buf
-        .text.parse_gd3 .text.gunzip .text.chips_open .text.ds_start .text.data_block .text.vgm_spcm_rom .text.utf16* .text*make*
+        .text.parse_gd3 .text.gunzip .text.chips_open .text.chips_open_* .text.ds_start .text.data_block .text.vgm_spcm_rom .text.utf16* .text*make*
         .rodata*.str1.* .rodata*ym2608_rhythm_rom*
         # 【2026-11-13】オーバーレイの外（起動時の music_cfg_init・書き出しのあとの music_render_error）から呼ぶ小さい関数
         .text*_pct .text.vgm_wav_error

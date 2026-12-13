@@ -16,14 +16,17 @@ int main(int argc, char **argv) {
     const char *keys = argc >= 4 ? argv[3] : argv[2];
     ime_set_language(lang);
     ime_set_mode(mode[0] == 'k' ? IME_KATA : IME_HIRA);
-    char out[1024] = "", c[256];
+    char out[1024] = "", c[1024];
+    // 受け場の大きさを変えて、切り方を見る（2026-12-11）
+    const char *cn = getenv("IME_COMMIT_N");
+    const unsigned n = cn ? (unsigned)atoi(cn) : 256u;
     for (const char *p = keys; *p; p++) {
         int key = (unsigned char)*p;
         if (*p == '\\' && p[1]) {
             p++;
             key = *p == 'n' ? KEY_ENTER : *p == 'b' ? KEY_BS : *p == 'e' ? KEY_ESC : *p == '6' ? KEY_F(6) : *p == '7' ? KEY_F(7) : *p == 'r' ? KEY_RIGHT : *p;
         }
-        const bool used = ime_key(key, c, sizeof c);
+        const bool used = ime_key(key, c, n);
         strcat(out, c);
         if (!used && key >= 0x20 && key < 0x7F) { const char one[2] = { (char)key, 0 }; strcat(out, one); }
     }

@@ -11,7 +11,7 @@ SG BASIC は Microsoft BASIC（6502 版）を C に移したもので、GW-BASIC
 
 【2026-11-24】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19、`docs/multitask_architecture.md`）を反映した。シェル sgsh から **SG BASIC を最大 7 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `Machine.CoreStat(key$)`・`Machine.CoreId`・`Machine.TaskCount`・`Machine.TaskInfo(i, key$)` を足した（§5）。
 
-【2026-11-17】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送、§5）と**圧縮と書庫**（`Machine.Arc*`、§6）を足した（ABI 5.3・5.12）。
+【2026-11-17】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送、§5）と**圧縮と書庫**（`Machine.Arc*`、§6）を足した（ABI 5.3・5.12、`SPEC_gfx.md`）。
 
 ---
 
@@ -38,7 +38,7 @@ SG BASIC は Microsoft BASIC（6502 版）を C に移したもので、GW-BASIC
 
 ### 2.1 シェルから使う（2026-11-02、2026-11-24 改訂）
 
-ファイラーで **`H`**（または **`Shift+F6`**）を押すとシェル **sgsh** が開く。SG BASIC のコマンドは mruby・MicroPython に寄せてある。
+ファイラーで **`F6`**（または **`H`** / **`Shift+F6`**）を押すとシェル **sgsh** が開く。SG BASIC のコマンドは mruby・MicroPython に寄せてある。
 
 ```
 sgbasic [switches] [programfile] [arguments]
@@ -215,7 +215,7 @@ R = Machine.Pio2SmEnable(0, 0)
 R = Machine.Pio2SmUnclaim(0)
 ```
 
-### FB・ビットマップ・画像の描画（2026-11-13）
+### FB・ビットマップ・画像の描画（2026-11-13、`SPEC_gfx.md`）
 
 Ruby・Python と同じ描画のメソッドを、BASIC の名前にしてある。**FrameBuffer のものは `Machine` に直接**、
 **ビットマップは `Bm`**、**画像は `Img`（先頭に取っ手）**が付く。
@@ -337,7 +337,7 @@ WEND
 - **`\` `MOD` `AND` `OR` は 16 ビット整数**。ミリ秒などの大きな数は `INT(A / B)` で。先頭に `DEFDBL A-Z` を置く。文字列は 255 バイトまで
 - 画面は `Machine.Mode = 2` にしてから `Machine.PSet` `Machine.Line` `Machine.FillRect`（色は `Machine.RGB(r, g, b)`、640x480）。名前は Ruby の Machine から `_` と `?` を取る（`Machine.PadPressed(0, Machine.PAD_A)`）。ローレゾは `Machine.Lr…`、ビットマップは `Machine.Bm…`
 - 値を返すメソッドはかっこ付き（`K = Machine.Key`、無ければ -1）。メソッド名の直後を `(` で始めない
-- 状態は鍵で 1 つずつ（`Machine.VideoInfo("frames")`、`Machine.CoreStat("idle_pct")`、`Machine.CoreId`、`Machine.TaskCount` / `Machine.TaskInfo(i, "name")`）。シェル `sgsh`（ファイラーから `H` / `Shift+F6`）では最大 7 本同時実行やジョブ制御（`&`・`start`・`jobs`・`fg`・`bg`・`suspend`・`ends`・`Ctrl-Z`）が可能
+- 状態は鍵で 1 つずつ（`Machine.VideoInfo("frames")`、`Machine.CoreStat("idle_pct")`、`Machine.CoreId`、`Machine.TaskCount` / `Machine.TaskInfo(i, "name")`）。シェル `sgsh`（ファイラーから `F6` / `H` / `Shift+F6`）では最大 7 本同時実行やジョブ制御（`&`・`start`・`jobs`・`fg`・`bg`・`suspend`・`ends`・`Ctrl-Z`）が可能
 - 音は `Sound.NoteOn ch, note, vel`・`OK = Sound.Play("x.mid", -1)`
 - 経過時間は `Machine.Ms`、待ちは `Machine.VSync`、乱数は `RND(1)`
 

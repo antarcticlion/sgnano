@@ -6,7 +6,7 @@
 
 前提:
     - 実機が /dev/ttyACM0 (921600 bps) に接続され、ファイラー待機状態であること
-    - S:/bin/vgmplay.sgx, S:/bin/mplay.sgx, S:/testapp/test_sgmod.py,
+    - S:/bin/vgmplay.sgx, S:/bin/mplay.sgx, S:/testapp/python/test_sgmod.py,
       S:/testapp/vgmchips/{t_ym3526,t_ym3812,t_ymf262,t_ym2151,t_x68k,
       t_ym2203,t_ym2608_rhythm,t_ym2610_adpcm,t_ym2612,t_ay8910,
       t_c352,t_k054539,t_okim6295,t_opm_c352,t_sn76489,t_mp3}.* が配備済みであること
@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import serial
+import testapp_dev
 
 TTY = os.environ.get("SGNANO_TTY", "/dev/ttyACM0")
 BAUD = int(os.environ.get("SGNANO_BAUD", "921600"))
@@ -192,6 +193,7 @@ class Device:
 
 
 def main():
+    testapp_dev.ensure(('python', 'vgmchips'))
     dev = Device()
     passed = 0
     try:
@@ -406,7 +408,7 @@ def main():
         hog_out = dev.cmd("SRAMHOG ON", until="@SG\tOK\tSRAMHOG", timeout=3.0)
         assert "@SG\tOK\tSRAMHOG\tON" in hog_out, f"SRAMHOG ON failed: {hog_out}"
         try:
-            py_out = dev.cmd("PYRUN S:/testapp/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
+            py_out = dev.cmd("PYRUN S:/testapp/python/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
             assert "@SG\tOK\tPYRUN" in py_out, f"[fallback py] PYRUN failed: {py_out}"
             py_log = dev.wait_for("ON-DEVICE SGMOD TESTS PASSED!", timeout=35.0)
             assert "ymfm.opl loaded in FLASH fallback" in py_log, f"[fallback py] expected OPL FLASH fallback:\n{py_log}"
@@ -444,8 +446,8 @@ def main():
         print("PASS Test 6 (post-fallback SRAM recovery for OPL/OPM/PCM2): returned to SRAM + 0B leak")
         passed += 1
 
-        # Test 7: 実機単体 MicroPython テスト (S:/testapp/test_sgmod.py) の通常 SRAM ロード実行検証（全 5 モジュール + 同時ロード）
-        py_out = dev.cmd("PYRUN S:/testapp/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
+        # Test 7: 実機単体 MicroPython テスト (S:/testapp/python/test_sgmod.py) の通常 SRAM ロード実行検証（全 5 モジュール + 同時ロード）
+        py_out = dev.cmd("PYRUN S:/testapp/python/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
         assert "@SG\tOK\tPYRUN" in py_out, f"PYRUN failed: {py_out}"
         py_log = dev.wait_for("ON-DEVICE SGMOD TESTS PASSED!", timeout=35.0)
         # 【2026-12-05】codec.mp3 は SRAM でもフラッシュの版でもよい（Python の間は常駐モジュールが SRAM に
@@ -462,7 +464,7 @@ def main():
         dev.stop_vgm()
         f_py, _, _ = dev.mem_settled(base_free)
         assert f_py == base_free, f"[on-device py] SRAM leak: {base_free} -> {f_py}"
-        print("PASS Test 7 (on-device MicroPython S:/testapp/test_sgmod.py all 5 mods + dual in SRAM): ALL 19 PASSED + 0B leak")
+        print("PASS Test 7 (on-device MicroPython S:/testapp/python/test_sgmod.py all 5 mods + dual in SRAM): ALL 19 PASSED + 0B leak")
         passed += 1
 
         dev.ensure_filer_ready()

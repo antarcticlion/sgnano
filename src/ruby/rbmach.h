@@ -32,6 +32,9 @@ rbm_fb_release(void); // FB を PSRAM アリーナへ解放（NULL = 成功、�
 const char *rbm_fb_acquire(
     unsigned
         pages); // FB を動的確保（0 = 最大 4 ページ、NULL = 成功、ほかは理由）
+const char *rbm_fb_acquire_ex(
+    unsigned pages,
+    uint32_t page_bytes); // 1 ページの大きさを指定（0 = 既定 600KB。ABI 5.39）
 int rbm_disp_page(void);
 void rbm_set_disp_page(int p);
 int rbm_write_page(void);

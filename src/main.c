@@ -59,6 +59,7 @@
 #include "app/banner_job.h"
 #include "release.h"
 #include "storage/sysdisk.h"
+#include "storage/vimg.h"
 #include "app/rtcsave.h"
 #include "net/ecm.h"
 #include "video/mcursor.h"
@@ -133,10 +134,14 @@ void
 #define FB_PAGE_BYTES ((size_t)VGA_H_ACTIVE * VGA_V_ACTIVE * 2u)
 static void *fb_page[FB_PAGES];
 static unsigned fb_npages, fb_disp_i, fb_write_i;
+static size_t fb_page_bytes; // 1 ページの大きさ（600/300/150KB）
 static bool psram_ready;
 bool app_fb_needs_wallpaper;
 unsigned app_fb_pages(void) {
     return fb_npages;
+}
+size_t app_fb_page_bytes(void) {
+    return fb_page_bytes;
 }
 unsigned app_fb_disp(void) {
     return fb_disp_i;
@@ -194,11 +199,11 @@ static void fb_unlock(bool held) {
     if (held)
         (void)mb_mutex_unlock((&fb_mx));
 }
-static bool app_fb_alloc_locked(unsigned want_pages);
+static bool app_fb_alloc_locked(unsigned want_pages, size_t page_bytes);
 static bool app_fb_free_locked(void);
-bool app_fb_alloc(unsigned want_pages) {
+bool app_fb_alloc(unsigned want_pages, size_t page_bytes) {
     const bool held = fb_lock();
-    const bool ok = app_fb_alloc_locked(want_pages);
+    const bool ok = app_fb_alloc_locked(want_pages, page_bytes);
     fb_unlock(held);
     return ok;
 }
@@ -209,15 +214,20 @@ bool app_fb_free(void) {
     return ok;
 }
 
-static bool app_fb_alloc_locked(unsigned want_pages) {
+static bool app_fb_alloc_locked(unsigned want_pages, size_t page_bytes) {
 #if !SGNANO_PSRAM_FB
     (void)want_pages;
+    (void)page_bytes;
     return false;
 #else
     if ((!psram_ready))
         return false;
+    if ((page_bytes == 0u))
+        page_bytes = FB_PAGE_BYTES; // 既定は RGB555 の 1 ページ
     if (((want_pages == 0u) || (want_pages > FB_PAGES)))
         want_pages = FB_PAGES;
+    if (((fb_npages > 0u) && (fb_page_bytes != page_bytes)))
+        return false; // 大きさが違うときは先に app_fb_free する
     if ((fb_npages >= want_pages))
         return true;
     static const char *const page_name[FB_PAGES] = {
@@ -225,12 +235,12 @@ static bool app_fb_alloc_locked(unsigned want_pages) {
     const unsigned prev = fb_npages;
     while ((fb_npages < want_pages)) {
         void *p =
-            pmem_alloc(FB_PAGE_BYTES, 32, VMEM_PLANE, page_name[fb_npages]);
+            pmem_alloc(page_bytes, 32, VMEM_PLANE, page_name[fb_npages]);
         if ((!p))
             break;
         // 新規確保ページを黒クリア（表示 DMA 停止中または未使用ページのため競合しない）
         uint32_t *w = (uint32_t *)p;
-        const size_t words = ((FB_PAGE_BYTES / 4u));
+        const size_t words = (page_bytes / 4u);
         for (size_t i = 0; (i < words); (i++))
             w[i] = 0u;
 #if SGNANO_WATCHDOG_MS
@@ -240,6 +250,7 @@ static bool app_fb_alloc_locked(unsigned want_pages) {
     }
     if ((fb_npages == 0u))
         return false;
+    fb_page_bytes = page_bytes;
     if ((prev == 0u)) {
         fb_disp_i = 0u;
         fb_write_i = 0u;
@@ -248,7 +259,7 @@ static bool app_fb_alloc_locked(unsigned want_pages) {
         app_fb_needs_wallpaper = true;
     }
     printf("[fb] allocated %u page(s) (%lu KB) at 0x%08lx\n", fb_npages,
-           (unsigned long)(((size_t)fb_npages * FB_PAGE_BYTES) / 1024u),
+           (unsigned long)(((size_t)fb_npages * page_bytes) / 1024u),
            (unsigned long)(uintptr_t)fb_page[0]);
     return true;
 #endif
@@ -275,6 +286,7 @@ static bool app_fb_free_locked(void) {
         }
     }
     fb_npages = 0u;
+    fb_page_bytes = 0u;
     fb_disp_i = 0u;
     fb_write_i = 0u;
     app_fb_needs_wallpaper = false;
@@ -314,7 +326,7 @@ static void boot(void) {
         psram_ready = true;
         printf("[boot] psram ok\n");
 #if SGNANO_PSRAM_FB
-        (void)app_fb_alloc(FB_PAGES);
+        (void)app_fb_alloc(FB_PAGES, 0u);
         printf("[boot] framebuffer: %u pages (at 0x%08lx)\n", fb_npages,
                (unsigned long)(uintptr_t)fb_page[0]);
 #endif
@@ -608,6 +620,7 @@ static void app_time(void) {
     mcursor_follow_mouse(); // マウスカーソル（2026-10-10）
     mb_prof_app_time(); // 数える役の写しを PSRAM の環へ（2026-10-31。表示の外で PSRAM に書くと fifo_stall が出た）
     sysdisk_app_time(); // S: の読み書き（2026-10-24。フラッシュを読むのも消して書くのもアプリ時間に）
+    vimg_app_time(); // 仮想ドライブ（FDD / CD-ROM イメージ）の読み書き（2026-12-06）
     dynload_poll(); // 常駐コードの区画を、使う機器の有無で載せる・下ろす（SPEC_dynload.md、2026-11-28。100ms ごと）
     rtcsave_app_time(); // 時刻を S: に残す（15 分ごと・NTP や手で合わせたとき。2026-11-16）
     filer_global_time(); // S:・USB・CD・一覧の取り込み（2026-11-03 に分離）
@@ -788,6 +801,7 @@ static void loop_once(bool nested) {
 void app_yield_io(void) {
     const unsigned n = usb_unlock_all();
     sysdisk_app_time();
+    vimg_app_time();
     video_wait_render_done();
     fs_poll();
     video_start_frame();
@@ -799,6 +813,7 @@ void app_yield(void) {
     if (ime_initializing()) {
         const unsigned n = usb_unlock_all();
         sysdisk_app_time(); // S: の学習・ユーザー辞書の読み書きを進める（これが無いと 30 秒で時間切れ）
+        vimg_app_time();
         // 【2026-11-15】exFAT・NTFS の辞書: 開く（置き場の一覧）はアプリ時間の fs_poll で進むので、窓を 1 つ取って回す。
         // これが無いと exFAT の G: の辞書が 30 秒で時間切れになり、探す全部のドライブで待って 90 秒止まった。
         // ドライブの調べ直し（filer_global_time）は今までどおり回さない

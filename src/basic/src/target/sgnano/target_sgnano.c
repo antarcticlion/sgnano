@@ -43,6 +43,12 @@ typedef struct {
     /* archives (2026-11-17): the last Machine.ArcList */
     sgx_arc_entry_t *arc;
     unsigned arc_n;
+    /* POSIX IPC (2026-12-12, ABI 5.42): the last Machine.IpcList, the last result of a call
+       that waits (IpcStatus), and the priority / length of the last MqReceive */
+    sgx_ipc_info_t *ipc;
+    unsigned ipc_n;
+    int ipc_status;
+    unsigned mq_prio, mq_len;
     /* tasks (2026-11-24): the last Machine.TaskCount / TaskInfo */
     sgx_task_info_t tasks[32];
     unsigned tasks_n;
@@ -1670,8 +1676,20 @@ static void out_str(SgExtOut *o, const char *s) {
 static bool key_is(const SgExtArgs *a, int i, const char *k) {
     return ((((i < a->argc) && a->str[i]) && (!strcasecmp(a->str[i], k))));
 }
+// 数の引数を int に。範囲の外の double を int へ直すのは C では未定義なので、
+// 端に寄せる
+// （IPC の位置・大きさに 4e9 などを渡す意地悪な試し、2026-12-12）。NaN は 0
 static int ai(const SgExtArgs *a, int i, int def) {
-    return ((((i < a->argc) && (!a->str[i])) ? (int)a->num[i] : def));
+    if (((i >= a->argc) || a->str[i]))
+        return def;
+    const double v = a->num[i];
+    if ((v != v))
+        return 0;
+    if ((v >= 2147483647.0))
+        return 2147483647;
+    if ((v <= -2147483648.0))
+        return ((-2147483647 - 1));
+    return (int)v;
 }
 static double ad(const SgExtArgs *a, int i, double def) {
     return ((((i < a->argc) && (!a->str[i])) ? a->num[i] : def));
@@ -1779,6 +1797,16 @@ static const struct {
     {"ARC_BZIP2", SGX_ARC_BZIP2},
     {"ARC_LZMA", SGX_ARC_LZMA},
     {"ARC_XZ", SGX_ARC_XZ},
+    /* POSIX IPC（2026-12-12、ABI 5.42） */
+    {"IPC_SHM", SGX_IPC_SHM},
+    {"IPC_MQ", SGX_IPC_MQ},
+    {"IPC_SEM", SGX_IPC_SEM},
+    {"IPC_MUTEX", SGX_IPC_MUTEX},
+    {"IPC_CREAT", (int)SGX_IPC_CREAT},
+    {"IPC_EXCL", (int)SGX_IPC_EXCL},
+    {"IPC_TIMEDOUT", -SGX_ETIMEDOUT},
+    {"IPC_NOENT", -SGX_ENOENT},
+    {"IPC_EXIST", -SGX_EEXIST},
     /* GPIO / PIO2（2026-11-11、ABI 5.0） */
     {"GPIO_IN", (int)SGX_GPIO_IN},
     {"GPIO_OUT", (int)SGX_GPIO_OUT},
@@ -2008,8 +2036,8 @@ static bool ext_lowres(const SgnanoCtx *c, const char *lr, const SgExtArgs *a,
             out_num(o, ob->pattern);
         else if (key_is(a, 1, "shown"))
             out_bool(o, ((ob->attr & SGX_LR_OBJ_SHOW) != 0));
-        else if ((key_is(a, 1, "rot") || key_is(a, 1, "scale")) &&
-                 api->lr_obj_get_transform) {
+        else if (((key_is(a, 1, "rot") || key_is(a, 1, "scale")) &&
+                 api->lr_obj_get_transform)) {
             unsigned rot = 0;
             int sc = 0;
             api->lr_obj_get_transform(i, (&rot), (&sc));
@@ -2597,7 +2625,7 @@ static bool ext_image(SgnanoCtx *c, const char *nm, const SgExtArgs *a,
     if ((!strcmp(nm, "EXIF"))) { /* ImgExif(path$, key$): 文字の欄は文字、ほかは数（無ければ 0 か ""） */
         if (((offsetof(sgx_api_t, gfx_image_exif) + sizeof(api->gfx_image_exif)) > api->size))
             return false;
-        if (((a->argc < 2) || (!a->str[0]) || (!a->str[1])))
+        if ((((a->argc < 2) || (!a->str[0])) || (!a->str[1])))
             return false;
         char abs[512];
         img_abs(c, a->str[0], abs, sizeof abs);
@@ -2607,7 +2635,7 @@ static bool ext_image(SgnanoCtx *c, const char *nm, const SgExtArgs *a,
         const char *k = a->str[1];
         char key[24];
         size_t i = 0;
-        for (; ((k[i]) && (i + 1 < sizeof key)); (i++))
+        for (; ((k[i]) && ((i + 1) < sizeof key)); (i++))
             key[i] = (char)(((k[i] >= 'a') && (k[i] <= 'z')) ? (k[i] - 32) : k[i]);
         key[i] = 0;
 #define KS(x, v)                                                                                   \
@@ -2627,17 +2655,20 @@ static bool ext_image(SgnanoCtx *c, const char *nm, const SgExtArgs *a,
         KS("DATETIME_ORIGINAL", e.datetime_original)
         KN("PRESENT", e.present)
         KN("ORIENTATION", e.orientation)
-        KN("EXPOSURE", e.exposure_den ? (double)e.exposure_num / e.exposure_den : 0.0)
-        KN("FNUMBER", e.fnumber_den ? (double)e.fnumber_num / e.fnumber_den : 0.0)
-        KN("FOCAL", e.focal_den ? (double)e.focal_num / e.focal_den : 0.0)
+        KN("EXPOSURE", (e.exposure_den
+                            ? ((double)e.exposure_num / e.exposure_den)
+                            : 0.0))
+        KN("FNUMBER", (e.fnumber_den ? ((double)e.fnumber_num / e.fnumber_den)
+                                     : 0.0))
+        KN("FOCAL", (e.focal_den ? ((double)e.focal_num / e.focal_den) : 0.0))
         KN("ISO", e.iso)
         KN("FLASH", e.flash)
         KN("WIDTH", e.width)
         KN("HEIGHT", e.height)
         KN("GPS", e.has_gps)
-        KN("LATITUDE", e.latitude_e7 / 1e7)
-        KN("LONGITUDE", e.longitude_e7 / 1e7)
-        KN("ALTITUDE", e.altitude_cm / 100.0)
+        KN("LATITUDE", (e.latitude_e7 / 1e7))
+        KN("LONGITUDE", (e.longitude_e7 / 1e7))
+        KN("ALTITUDE", (e.altitude_cm / 100.0))
 #undef KS
 #undef KN
         return false;
@@ -2656,12 +2687,13 @@ static bool ext_image(SgnanoCtx *c, const char *nm, const SgExtArgs *a,
                 return false;
             unsigned op = xf[k].op;
             if ((op == 99u)) { /* ImgRotate(h, 90|180|270) */
-                const int d = (((ai(a, 1, 0) % 360) + 360) % 360);
-                if ((d != 90) && (d != 180) && (d != 270)) {
+                const int d = ((((ai(a, 1, 0) % 360) + 360) % 360));
+                if ((((d != 90) && (d != 180)) && (d != 270))) {
                     out_num(o, -SGX_EINVAL);
                     return true;
                 }
-                op = ((d == 90) ? SGX_XF_ROT90 : ((d == 180) ? SGX_XF_ROT180 : SGX_XF_ROT270));
+                op = (((d == 90) ? SGX_XF_ROT90
+                                 : ((d == 180) ? SGX_XF_ROT180 : SGX_XF_ROT270)));
                 out_num(o, api->gfx_image_xform(h, op, 0, 0, 0, 0));
                 return true;
             }
@@ -2704,6 +2736,226 @@ static bool ext_image(SgnanoCtx *c, const char *nm, const SgExtArgs *a,
     }
     return ext_gfx(c, h, nm, a, 1, o);
 }
+/* POSIX IPC（2026-12-12、ABI 5.42。Ruby の Machine::SharedMemory などと同じ層）。
+ * 口（ハンドル）は正の数、誤りは負の数。待つ呼び方は 0 = 取れた、IPC_TIMEDOUT = 時間切れ。
+ * timeout は秒（省くか負ならいつまでも、0 なら待たない）。文字列は 255 バイトまで。 */
+static uint32_t ipc_tmo(const SgExtArgs *a, int i) {
+    const double s = ad(a, i, -1.0);
+    if ((s != s)) // NaN は待たない（NaN を整数に直すのは未定義）
+        return 0;
+    if ((s < 0.0))
+        return SGX_WAIT_FOREVER;
+    if ((s >= 4000.0))
+        return ((SGX_WAIT_FOREVER - 1u));
+    return (uint32_t)((s * 1000000.0));
+}
+static const char *ipc_name(const SgExtArgs *a, int i) {
+    return (((((i < a->argc) && a->str[i]) && a->str[i][0]) ? a->str[i]
+                                                             : NULL));
+}
+static bool ext_ipc(SgnanoCtx *c, const char *name, const SgExtArgs *a,
+                    SgExtOut *o) {
+    const sgx_api_t *api = c->api;
+    if ((api->abi_minor < 42u)) {
+        out_num(o, -SGX_ENOTSUP);
+        return true;
+    }
+    const int h = ai(a, 0, 0);
+    if ((!strcmp(name, "SHMOPEN"))) {
+        if (((a->argc < 1) || (!a->str[0])))
+            return false;
+        const int size = ai(a, 1, 0);
+        out_num(o, api->ipc_shm_open(
+                       a->str[0],
+                       (uint32_t)ai(a, 2, ((size > 0) ? (int)SGX_IPC_CREAT : 0)),
+                       (uint32_t)((size > 0) ? size : 0)));
+        return true;
+    }
+    if ((!strncmp(name, "SHM", 3))) { // SHMOPEN は上で済んでいる
+        uint32_t n = 0;
+        uint8_t *m = api->ipc_shm_addr(h, (&n));
+        const int off = ai(a, 1, 0);
+        if ((!strcmp(name, "SHMSIZE"))) {
+            out_num(o, (double)n);
+        } else if ((!strcmp(name, "SHMADDRESS"))) {
+            out_num(o, (double)(uintptr_t)m);
+        } else if ((!strcmp(name, "SHMREAD"))) {
+            int len = ai(a, 2, 255);
+            if ((((!m) || (off < 0)) || ((uint32_t)off > n)))
+                len = 0;
+            if ((len > 255))
+                len = 255;
+            if (((uint32_t)len > (n - (uint32_t)off)))
+                len = (int)(n - (uint32_t)off);
+            o->is_str = true;
+            if ((len > 0))
+                memcpy(o->str, (m + off), (size_t)len);
+            o->len = (((len > 0) ? len : 0));
+            o->str[o->len] = 0;
+        } else if ((!strcmp(name, "SHMWRITE"))) {
+            if (((a->argc < 3) || (!a->str[2])))
+                return false;
+            const int len = a->len[2];
+            // off + len を int で足すとあふれうる（off が 2^31 近く）。
+            // 引き算で比べる
+            if (((((!m) || (off < 0)) || ((uint32_t)off > n)) ||
+                 ((uint32_t)len > (n - (uint32_t)off))))
+                out_num(o, -SGX_EINVAL);
+            else {
+                memcpy((m + off), a->str[2], (size_t)len);
+                out_num(o, len);
+            }
+        } else if ((!strcmp(name, "SHMPEEK"))) {
+            out_num(o, (((m && (off >= 0)) && ((uint32_t)off < n)) ? m[off]
+                                                                  : -1));
+        } else if ((!strcmp(name, "SHMPOKE"))) {
+            const bool okp = (((m && (off >= 0)) && ((uint32_t)off < n)));
+            if (okp)
+                m[off] = (uint8_t)ai(a, 2, 0);
+            out_num(o, (okp ? 0 : (-SGX_EINVAL)));
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if ((!strcmp(name, "MQOPEN"))) {
+        if (((a->argc < 1) || (!a->str[0])))
+            return false;
+        out_num(o, api->ipc_mq_open(a->str[0],
+                                    (uint32_t)ai(a, 3, (int)SGX_IPC_CREAT),
+                                    (uint32_t)ai(a, 1, 0),
+                                    (uint32_t)ai(a, 2, 0)));
+        return true;
+    }
+    if ((!strcmp(name, "MQSEND"))) {
+        if (((a->argc < 2) || (!a->str[1])))
+            return false;
+        c->ipc_status = api->ipc_mq_send(h, a->str[1], (uint32_t)a->len[1],
+                                         (unsigned)ai(a, 2, 0), ipc_tmo(a, 3));
+        out_num(o, c->ipc_status);
+        return true;
+    }
+    if ((!strcmp(name, "MQRECEIVE"))) {
+        sgx_mq_attr_t at;
+        int rc = api->ipc_mq_getattr(h, (&at));
+        char *buf = NULL;
+        if ((rc == 0)) {
+            buf = malloc(((at.msgsize > 0u) ? at.msgsize : 1u));
+            rc = ((buf ? 0 : (-SGX_ENOMEM)));
+        }
+        unsigned prio = 0;
+        if ((rc == 0))
+            rc = api->ipc_mq_receive(h, buf, at.msgsize, (&prio),
+                                     ipc_tmo(a, 1));
+        c->ipc_status = (((rc < 0) ? rc : 0));
+        c->mq_len = (((rc < 0) ? 0u : (unsigned)rc));
+        c->mq_prio = prio;
+        const int n = (((rc < 0) ? 0 : ((rc > 255) ? 255 : rc)));
+        o->is_str = true;
+        if ((n > 0))
+            memcpy(o->str, buf, (size_t)n);
+        o->len = n;
+        o->str[n] = 0;
+        free(buf);
+        return true;
+    }
+    if (((((!strcmp(name, "MQCOUNT")) || (!strcmp(name, "MQMAXMSG"))) ||
+          (!strcmp(name, "MQMSGSIZE"))))) {
+        sgx_mq_attr_t at;
+        const int rc = api->ipc_mq_getattr(h, (&at));
+        out_num(o, ((rc < 0) ? rc
+                             : (double)((name[2] == 'C')
+                                            ? at.curmsgs
+                                            : ((name[3] == 'A') ? at.maxmsg
+                                                                : at.msgsize))));
+        return true;
+    }
+    if ((!strcmp(name, "MQPRIO"))) {
+        out_num(o, c->mq_prio);
+        return true;
+    }
+    if ((!strcmp(name, "MQLENGTH"))) {
+        out_num(o, c->mq_len);
+        return true;
+    }
+    if ((!strcmp(name, "SEMOPEN"))) {
+        out_num(o, api->ipc_sem_open(ipc_name(a, 0),
+                                     (uint32_t)ai(a, 2, (int)SGX_IPC_CREAT),
+                                     (uint32_t)ai(a, 1, 0)));
+        return true;
+    }
+    if ((!strcmp(name, "SEMWAIT"))) {
+        c->ipc_status = api->ipc_sem_wait(h, ipc_tmo(a, 1));
+        out_num(o, c->ipc_status);
+        return true;
+    }
+    if ((!strcmp(name, "SEMPOST"))) {
+        out_num(o, api->ipc_sem_post(h));
+        return true;
+    }
+    if ((!strcmp(name, "SEMVALUE"))) {
+        out_num(o, api->ipc_sem_getvalue(h));
+        return true;
+    }
+    if ((!strcmp(name, "MUTEXOPEN"))) {
+        out_num(o, api->ipc_mutex_open(ipc_name(a, 0),
+                                       (uint32_t)ai(a, 1, (int)SGX_IPC_CREAT)));
+        return true;
+    }
+    if ((!strcmp(name, "MUTEXLOCK"))) {
+        c->ipc_status = api->ipc_mutex_lock(h, ipc_tmo(a, 1));
+        out_num(o, c->ipc_status);
+        return true;
+    }
+    if ((!strcmp(name, "MUTEXUNLOCK"))) {
+        out_num(o, api->ipc_mutex_unlock(h));
+        return true;
+    }
+    if ((!strcmp(name, "IPCCLOSE"))) {
+        out_num(o, api->ipc_close(h));
+        return true;
+    }
+    if ((!strcmp(name, "IPCUNLINK"))) {
+        if (((a->argc < 1) || (!a->str[0])))
+            return false;
+        out_num(o, api->ipc_unlink(ai(a, 1, 0), a->str[0]));
+        return true;
+    }
+    if ((!strcmp(name, "IPCSTATUS"))) {
+        out_num(o, c->ipc_status);
+        return true;
+    }
+    if ((!strcmp(name, "IPCLIST"))) {
+        if ((!c->ipc))
+            c->ipc = calloc(32, sizeof(*c->ipc));
+        const int n = ((c->ipc ? api->ipc_list(c->ipc, 32) : (-SGX_ENOMEM)));
+        c->ipc_n = (((n < 0) ? 0u : ((n > 32) ? 32u : (unsigned)n)));
+        out_num(o, n);
+        return true;
+    }
+    const int i = ai(a, 0, -1);
+    const sgx_ipc_info_t *e =
+        ((((c->ipc && (i >= 0)) && ((unsigned)i < c->ipc_n)) ? (&c->ipc[i])
+                                                              : NULL));
+    if ((!strcmp(name, "IPCNAME")))
+        out_str(o, (e ? e->name : ""));
+    else if ((!strcmp(name, "IPCKIND")))
+        out_num(o, (e ? e->kind : 0));
+    else if ((!strcmp(name, "IPCREFS")))
+        out_num(o, (e ? e->refs : 0));
+    else if ((!strcmp(name, "IPCSIZE")))
+        out_num(o, (e ? (double)e->size : 0));
+    else if ((!strcmp(name, "IPCCOUNT")))
+        out_num(o, (e ? (double)e->curmsgs : 0));
+    else if ((!strcmp(name, "IPCVALUE")))
+        out_num(o, (e ? e->value : 0));
+    else if ((!strcmp(name, "IPCUNLINKED")))
+        out_bool(o, (e && e->unlinked));
+    else
+        return false;
+    return true;
+}
+
 static bool sgn_machine_ext(void *ctx, const char *name, const SgExtArgs *a,
                             SgExtOut *o) {
     SgnanoCtx *c = ctx;
@@ -2721,6 +2973,10 @@ static bool sgn_machine_ext(void *ctx, const char *name, const SgExtArgs *a,
                  ext_gfx(c, SGX_GFX_BITMAP, (name + 2), a, 0, o)));
     if ((!strncmp(name, "IMG", 3)))
         return ext_image(c, (name + 3), a, o);
+    if (((((!strncmp(name, "SHM", 3)) || (!strncmp(name, "MQ", 2))) ||
+          ((!strncmp(name, "SEM", 3)) || (!strncmp(name, "MUTEX", 5)))) ||
+         (!strncmp(name, "IPC", 3))))
+        return ext_ipc(c, name, a, o);
 
     if ((!strcmp(name, "CLOCKSET"))) {
         out_bool(o, api->clock_set());

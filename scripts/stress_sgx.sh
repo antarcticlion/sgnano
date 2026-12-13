@@ -1,10 +1,10 @@
 #!/bin/bash
-# 実機の負荷試験（2026-10-31、標準の試し）: S:/testapp/stress.sgx（apps/stress/stress.c）を遠隔コマンドで走らせ、
+# 実機の負荷試験（2026-10-31、標準の試し）: S:/testapp/sgx/stress.sgx（apps/stress/stress.c）を遠隔コマンドで走らせ、
 # UART のログの "STRESS RESULT:" の行で合否を返す（PASS = 0、FAIL・結果なし = 1）。
 #   画面モード 3 で FB・ローレゾの BG 2 面・オブジェクト（乱れが出るまで 1 秒に 1 つ増やし、出たら 1 つ減らす）を描きながら、
 #   別のタスクで 128KB の書き込み・読み返し・照らし合わせを 60 秒（準備のできた FAT のドライブ、S: を除く。書いたファイルは終わりに消す）
 #   LAN は試しの間止めて（NET OFF）、終わったら戻す: テキスト面 + ローレゾ面 + LAN の受け場で SRAM が埋まり、FAT の受け場が残らないため（2026-10-31）
-#   使い方: scripts/stress_sgx.sh [-o ログ] [-d ドライブ（"G:"。無ければ試しに書けた最初の FAT のドライブ）] [-t 秒]   前提: 実機がファイラーで、S:/testapp/stress.sgx がある（無ければ build/sgx/stress.sgx を zm.sh で入れる）
+#   使い方: scripts/stress_sgx.sh [-o ログ] [-d ドライブ（"G:"。無ければ試しに書けた最初の FAT のドライブ）] [-t 秒]   前提: 実機がファイラーで、S:/testapp/sgx/stress.sgx がある（無ければ build/sgx/stress.sgx を zm.sh で入れる）
 set -u
 cd "$(dirname "$0")/.."
 LOG=${CLAUDE_JOB_DIR:-/tmp}/stress_sgx.log
@@ -13,13 +13,14 @@ while [ $# -gt 0 ]; do
   case "$1" in -o) LOG=$2; shift 2 ;; -d|-t|-n) ARGS="$ARGS\t$1\t$2"; shift 2 ;; *) echo "unknown option $1"; exit 2 ;; esac
 done
 export STRESS_ARGS="$ARGS"
+python3 scripts/testapp_dev.py extract sgx || exit 1
 python3 - <<'P'
 import serial, time
 s = serial.Serial('/dev/ttyACM0', 921600, timeout=0.1)
 s.write(b"\x1eNET OFF\n"); s.flush(); time.sleep(2)
 import os
 a = os.environ.get("STRESS_ARGS", "").replace("\\t", "\t")
-s.write(("\x1eRBRUN S:/testapp/stress.sgx%s\n" % a).encode()); s.flush()
+s.write(("\x1eRBRUN S:/testapp/sgx/stress.sgx%s\n" % a).encode()); s.flush()
 P
 timeout 90 scripts/console.sh -t 75 -o "$LOG" >/dev/null 2>&1
 timeout 6 scripts/console.sh -k ' ' -t 1 >/dev/null 2>&1      # 終わりの「何かキー」でファイラーへ

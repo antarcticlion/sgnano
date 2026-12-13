@@ -590,7 +590,7 @@ void sgime_destroy(sgime_t *ime) {
         return;
     if (((((sgime_lang_is_ja(ime) && (!ime->kana_only)) && ime->io) &&
           ime->learn.words) &&
-         (ime->autosave_learning || ime->learn.dirty)))
+         ime->learn.dirty))
         sgime_learn_save_io(ime);
     if ((((sgime_lang_is_ja(ime) && (!ime->kana_only)) && ime->io) &&
          ime->user_dirty))
@@ -874,7 +874,9 @@ static int jinenjyo_predict(sgime_t *ime) {
                 continue;
             uint64_t wh =
                 sgime_word_hash(reading, rlen, e.surface, e.surface_len);
-            int cost = ((e.cost + sgime_learn_word_bonus_hash(ime, wh)));
+            int cost = ((e.cost + sgime_learn_bonus(ime, e.flags, reading, rlen,
+                                                   e.surface, e.surface_len,
+                                                   wh)));
             if ((cost > 32000))
                 cost = 32000;
             if ((cost < -32000))
@@ -1500,16 +1502,37 @@ static void cand_isolate_bunsetsu(sgime_cand_t *c, uint32_t start,
 // 候補は「いちばんの道を探す -> 使った語を少し不利にしてまた探す」を繰り返して作るので、「き」+「しゃ」のような細切れの
 // 組み合わせが候補を埋め、1 語の「貴社」が出てこなかった。足すのはまだ無い表記だけ、点数（学習込み）の安い順に、全部で 64 個まで
 #define EXACT_MAX 48
+typedef struct {
+    const char *s;
+    uint32_t slen;
+    int cost;
+    uint8_t cls, flags;
+} exact_t;
+
+// 集める表に入れる。いっぱいなら点数のいちばん悪い語と入れ替える（新しい語の
+// ほうが良いとき。tie_new なら同じ点数でも入れ替える: ユーザー語は登録の順に
+// 来るので、同じ点数なら新しく登録した語を残す）。【2026-12-13】以前は
+// いっぱいになったら後ろを捨てていたので、同じ読みのユーザー語がおよそ 30 を
+// 超えると、登録の新しい語が候補の窓に出なかった（文全体の候補には出る）
+static void exact_put(exact_t *add, unsigned *na, const exact_t *e,
+                      bool tie_new) {
+    if (((*na) < EXACT_MAX)) {
+        add[((*na)++)] = (*e);
+        return;
+    }
+    unsigned w = 0;
+    for (unsigned i = 1; (i < EXACT_MAX); (i++))
+        if ((add[i].cost > add[w].cost))
+            w = i;
+    if (((e->cost < add[w].cost) || (tie_new && (e->cost == add[w].cost))))
+        add[w] = (*e);
+}
+
 static uint16_t add_exact_words(sgime_t *ime, sgime_cand_t ***arrp, uint16_t n,
                                 uint32_t start, uint32_t length) {
     if (((!ime->dict) || (!length)))
         return n;
-    struct {
-        const char *s;
-        uint32_t slen;
-        int cost;
-        uint8_t cls, flags;
-    } add[EXACT_MAX];
+    exact_t add[EXACT_MAX], x;
     unsigned na = 0;
     const char *reading = ((ime->reading + ime->read_off[start]));
     const uint32_t rlen =
@@ -1517,41 +1540,40 @@ static uint16_t add_exact_words(sgime_t *ime, sgime_cand_t ***arrp, uint16_t n,
     uint32_t st = 0, cnt = 0;
     if (sgime_dict_find(ime->dict, (ime->kana + start), length, (&st),
                         (&cnt))) {
-        for (uint32_t i = 0; ((i < cnt) && (na < EXACT_MAX)); (i++)) {
+        for (uint32_t i = 0; (i < cnt); (i++)) {
             sgime_entry_t e;
             if ((!sgime_dict_entry_at(ime->dict, (st + i), (&e))))
                 continue;
-            add[na].s = e.surface;
-            add[na].slen = e.surface_len;
-            add[na].cls = e.class_id;
-            add[na].flags = e.flags;
-            add[na].cost =
-                ((e.cost + sgime_learn_word_bonus_hash(
-                               ime, sgime_word_hash(reading, rlen, e.surface,
+            x.s = e.surface;
+            x.slen = e.surface_len;
+            x.cls = e.class_id;
+            x.flags = e.flags;
+            x.cost = ((e.cost + sgime_learn_bonus(
+                                    ime, e.flags, reading, rlen, e.surface,
+                                    e.surface_len,
+                                    sgime_word_hash(reading, rlen, e.surface,
                                                     e.surface_len))));
-            na++;
+            exact_put(add, (&na), (&x), false);
         }
     }
-    const sgime_user_entry_t *ues[16];
-    const int un = sgime_user_match(ime, (ime->kana + start), length, ues, 16);
-    for (int k = 0; ((k < un) && (na < EXACT_MAX)); (k++)) {
-        // cppcheck-suppress uninitvar   // ues[0..un) は sgime_user_match が入れる（道具は中を見ない）
-        if ((ues[k]->kana_len != length))
+    uint32_t it = 0;
+    const sgime_user_entry_t *u;
+    while ((u = sgime_user_next(ime, (ime->kana + start), length, (&it)))) {
+        if ((u->kana_len != length)) // 前方一致の短い語は要らない
             continue;
-        add[na].s = ues[k]->surface;
-        add[na].slen = (uint32_t)strlen(ues[k]->surface);
-        add[na].cls = ues[k]->class_id;
-        add[na].flags = SGIME_FLAG_CONTENT;
-        add[na].cost =
-            ((ues[k]->cost + sgime_learn_word_bonus_hash(
-                                 ime, sgime_word_hash(reading, rlen, add[na].s,
-                                                      add[na].slen))));
-        na++;
+        x.s = u->surface;
+        x.slen = (uint32_t)strlen(u->surface);
+        x.cls = u->class_id;
+        x.flags = SGIME_FLAG_CONTENT;
+        x.cost = ((u->cost +
+                   sgime_learn_word_bonus_hash(
+                       ime, sgime_word_hash(reading, rlen, x.s, x.slen))));
+        exact_put(add, (&na), (&x), true);
     }
     for (unsigned i = 1; (i < na); (i++)) // 点数の安い順（挿入ソート、数十個）
         for (unsigned j = i; ((j > 0) && (add[j].cost < add[(j - 1)].cost));
              (j--)) {
-            __typeof__(add[0]) t = add[j];
+            exact_t t = add[j];
             add[j] = add[(j - 1)];
             add[(j - 1)] = t;
         }
@@ -2086,12 +2108,17 @@ static bool word_same(const sgime_cand_t *a, const sgime_word_t *wa,
 static void learn_candidate_positive(sgime_t *ime, const sgime_cand_t *c) {
     for (uint16_t i = 0; (i < c->n_words); (i++)) {
         const sgime_word_t *w = (&c->words[i]);
-        sgime_learn_add_word(ime, (c->reading + w->reading_off), w->reading_len,
-                             (c->surface + w->surface_off), w->surface_len);
+        const char *r = ((c->reading + w->reading_off));
+        const char *s = ((c->surface + w->surface_off));
+        sgime_poll(ime);
+        sgime_learn_add_word(ime, r, w->reading_len, s, w->surface_len);
+        sgime_learn_settle_rivals(ime, r, w->reading_len, s, w->surface_len,
+                                  w->cost);
     }
     for (uint16_t i = 1; (i < c->n_words); (i++)) {
         const sgime_word_t *p = (&c->words[(i - 1)]);
         const sgime_word_t *w = (&c->words[i]);
+        sgime_poll(ime);
         sgime_learn_add_bigram(ime, (c->surface + p->surface_off),
                                p->surface_len, (c->surface + w->surface_off),
                                w->surface_len);
@@ -2104,6 +2131,7 @@ static void learn_candidate_negative(sgime_t *ime, const sgime_cand_t *bad,
         const sgime_word_t *w = (&bad->words[i]);
         if (word_same(bad, w, chosen))
             continue;
+        sgime_poll(ime);
         sgime_learn_penalize_word(
             ime, (bad->reading + w->reading_off), w->reading_len,
             (bad->surface + w->surface_off), w->surface_len);
@@ -2112,6 +2140,7 @@ static void learn_candidate_negative(sgime_t *ime, const sgime_cand_t *bad,
         const sgime_word_t *p = (&bad->words[(i - 1)]);
         const sgime_word_t *w = (&bad->words[i]);
         bool found = false;
+        sgime_poll(ime);
         for (uint16_t j = 1; ((j < chosen->n_words) && (!found)); (j++)) {
             const sgime_word_t *cp = (&chosen->words[(j - 1)]);
             const sgime_word_t *cw = (&chosen->words[j]);
@@ -2143,7 +2172,7 @@ static void learn_compound(sgime_t *ime, const char *r1, size_t r1l,
                            const char *r2, size_t r2l, const char *s2,
                            size_t s2l) {
     if ((((((!r1l) || (!r2l)) || (!s1l)) || (!s2l)) ||
-         (ime->n_users >= COMPOUND_USERS)))
+         ((ime->n_users >= COMPOUND_USERS) && (!sgime_log_usable(ime)))))
         return;
     char r[80], sf[72];
     if ((((r1l + r2l) >= sizeof r) || ((s1l + s2l) >= sizeof sf)))
@@ -2156,7 +2185,7 @@ static void learn_compound(sgime_t *ime, const char *r1, size_t r1l,
     sf[(s1l + s2l)] = 0;
     if ((!strcmp(r, sf)))
         return;
-    (void)sgime_user_add_internal(
+    (void)sgime_user_learn(
         ime, r, sf, sgime_dict_class_name_of(ime->dict, cls), COMPOUND_COST);
 }
 static void learn_compounds(sgime_t *ime, const sgime_cand_t *c) {
@@ -2166,6 +2195,7 @@ static void learn_compounds(sgime_t *ime, const sgime_cand_t *c) {
         const sgime_bunsetsu_t *b = (&c->bunsetsu[i]);
         if ((!b->n_words))
             continue;
+        sgime_poll(ime);
         const sgime_word_t *w0 = (&c->words[b->first_word]),
                            *w1 =
                                (&c->words[((b->first_word + b->n_words) - 1)]);
@@ -2217,6 +2247,7 @@ int jinenjyo_commit(sgime_t *ime, int index) {
     if (((index < 0) || (index >= ime->n_cands)))
         return SGIME_ERR_ARGUMENT;
     const sgime_cand_t *chosen = ime->cands[index];
+    sgime_learn_tick(ime);
     learn_candidate_positive(ime, chosen);
     if (((index != 0) && (ime->n_cands > 0)))
         learn_candidate_negative(ime, ime->cands[0], chosen);
@@ -2291,6 +2322,26 @@ int sgime_learn_save(sgime_t *ime) {
     int r = sgime_learn_save_io(ime);
     ime->last_error = r;
     return r;
+}
+
+int sgime_save_changes(sgime_t *ime) {
+    if ((!ime))
+        return SGIME_ERR_ARGUMENT;
+    if (((!sgime_lang_is_ja(ime)) || (!ime->io)))
+        return SGIME_ERR_UNSUPPORTED;
+    int r = SGIME_OK;
+    if (ime->learn.dirty)
+        r = sgime_learn_save_io(ime);
+    if (ime->user_dirty) {
+        const int u = sgime_user_save_io(ime);
+        r = (((r == SGIME_OK) ? u : r));
+    }
+    ime->last_error = r;
+    return r;
+}
+
+uint32_t sgime_commit_count(const sgime_t *ime) {
+    return ((sgime_lang_is_ja(ime) ? ime->learn.commits : 0));
 }
 
 void sgime_learn_clear(sgime_t *ime) {

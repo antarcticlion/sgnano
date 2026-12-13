@@ -58,6 +58,29 @@ CASES = [
     ('en', 'h', 'th\\n', 'th', ''),
 ]
 
+# 53 かなの文。変換すると 135 バイトになり、Fumit の 128 バイトの受け場で字の途中から切れた（2026-12-11）
+LONG = ('kyouhatotemotenkigayoinodeminnnadeisshonikouenmadearuitesokodeobentouwotaberukotonisimasita')
+
+def check_long(exe):
+    """長い文の確定: 受け場が大きければ全部、小さければ字の境目まで。"""
+    def commit(n, keys):
+        env = dict(os.environ, IME_COMMIT_N=str(n))
+        out = subprocess.run([exe, 'ja', 'h', keys], capture_output=True, env=env).stdout
+        return out.partition(b'|')[0]
+    bad = 0
+    for keys in (LONG + '\\n', LONG + ' \\n'):   # かなのまま / 変換して
+        full = commit(1024, keys)
+        ok = len(full) > 128 and full.decode().endswith('した')
+        for n in range(1, len(full) + 3):
+            got = commit(n, keys) if n < 8 or n > 100 else None
+            if got is None:
+                continue
+            want = full[:n - 1].decode(errors='ignore').encode()
+            ok = ok and got == want
+        bad += not ok
+        print(f"  {'OK' if ok else 'NG'}  long commit {len(full)} bytes {full.decode()!r}")
+    return bad
+
 def main():
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, 'ime')
@@ -80,6 +103,7 @@ def main():
             ok = got_c == commit and got_p == pre
             bad += not ok
             print(f"  {'OK' if ok else 'NG'}  {lang}/{mode} {keys!r:24} -> {got_c!r} / {got_p!r}" + ('' if ok else f"   (want {commit!r} / {pre!r})"))
+        bad += check_long(exe)
         print('ime:', 'OK' if not bad else f'{bad} failed')
         return 1 if bad else 0
 

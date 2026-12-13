@@ -12,7 +12,7 @@
 
 【2026-11-24】**マルチタスク・ジョブ制御・CPU 状態 API**（ABI 5.17〜5.19、`docs/multitask_architecture.md`）を反映した。シェル sgsh から **MicroPython を最大 4 インスタンス同時に実行**でき、統合ジョブ制御（`&`・`start`・`detach`・`jobs`・`fg`・`bg`/`resume`・`suspend`/`stop`・`ends`・`wait`・`Ctrl-Z`）に対応した（§2.1）。また `M.core_stat()`・`M.core_id()`・`M.tasks()` を足した（§5）。
 
-【2026-11-17】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送、§5）と**圧縮と書庫**（`machine.Archive`、§6）を足した（ABI 5.3・5.12）。
+【2026-11-17】**FB・ビットマップ・画像の描画**（線・図形・パス・文字・転送、§5）と**圧縮と書庫**（`machine.Archive`、§6）を足した（ABI 5.3・5.12、`SPEC_gfx.md`）。
 
 ---
 
@@ -41,7 +41,7 @@
 
 ### 2.1 シェルから使う（2026-11-02、2026-11-24 改訂）
 
-ファイラーで **`H`**（または **`Shift+F6`**）を押すとシェル **sgsh** が開く。MicroPython のコマンドは UNIX 版に寄せてある。
+ファイラーで **`F6`**（または **`H`** / **`Shift+F6`**）を押すとシェル **sgsh** が開く。MicroPython のコマンドは UNIX 版に寄せてある。
 
 ```
 micropython [opts] [-c command | file] [args...]
@@ -207,7 +207,7 @@ pio.sm_enable(0, False)
 pio.sm_unclaim(0)
 ```
 
-### FB・ビットマップ・画像の描画（2026-11-13）
+### FB・ビットマップ・画像の描画（2026-11-13、`SPEC_gfx.md`）
 
 `M.fb`（FrameBuffer）、`M.bitmap`（モード 7）、`M.Image` は**同じ描画のメソッド**を持つ（Ruby と同じ名前）。
 状態と描画のメソッドは自分を返すので続けて書ける（`M.fb.pen(c).brush(c2).ellipse(0, 0, 639, 479)`）。
@@ -361,7 +361,7 @@ while M.ms() - t0 < 10000:
 - キー: `M.key()`（無ければ None）・`M.wait_key()`。ESC は使えない（実行を止める）
 - ファイル: `with open(p, "w") as f: f.write(s)`・`json.dump(obj, f)`（閉じるとき書かれる）、`os.listdir()`、`File.exist(p)`。パスは相対か `S:/...`。`json` `hashlib`（sha256）`binascii` `heapq` `cmath` `errno` `io` がある
 - 音: `Sound.note_on(ch, note, vel)`・`Sound.play("x.mid", True)`・`Sound.playing()`（メソッド）・`Sound.stop()`
-- 経過時間は `M.ms()`、待ちは `M.vsync()`、乱数は `random`。ヒープは 64KB〜4MB の自動拡張（`machine.heap_reserve` / `heap_info`）、CPU・タスク監視は `M.core_id()`（常に 1）・`M.core_stat()`・`M.tasks()`。シェル `sgsh`（ファイラーから `H` / `Shift+F6`）では最大 4 本同時実行やジョブ制御（`&`・`start`・`jobs`・`fg`・`bg`・`suspend`・`ends`・`Ctrl-Z`）が可能
+- 経過時間は `M.ms()`、待ちは `M.vsync()`、乱数は `random`。ヒープは 64KB〜4MB の自動拡張（`machine.heap_reserve` / `heap_info`）、CPU・タスク監視は `M.core_id()`（常に 1）・`M.core_stat()`・`M.tasks()`。シェル `sgsh`（ファイラーから `F6` / `H` / `Shift+F6`）では最大 4 本同時実行やジョブ制御（`&`・`start`・`jobs`・`fg`・`bg`・`suspend`・`ends`・`Ctrl-Z`）が可能
 - FB 表示中は遅い（空ループ 10 万回 0.5 秒、`pset` 1 回約 33µs、全面の `clear` 37ms）
 
 ## 付録: 確かめに使ったもの
@@ -369,3 +369,4 @@ while M.ms() - t0 < 10000:
 - 実機の `samples/python/bench.py`（速さ）、モジュールと書き方の確かめ（2026-11-01、import と `exec` を 1 つずつ）
 - `samples/machine_api/api.py`（`api.rb`・`api.bas` と同じ出力を出す。Machine の口の突き合わせ）
 - 見本: `samples/python/testapp/`（mode0〜7・`jumps.py`・`shogi.py`・`pad.py`・`raster.py`・`sound.py`・`tablet.py`・`hat.py`・`mandel.py`・`m640.py`）
+- 組み込みの仕組みは `docs/notes/micropython.md`

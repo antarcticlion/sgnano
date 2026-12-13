@@ -23,6 +23,12 @@ static uint32_t ready_map;
 static mb_link_t timeouts; // 期限の順
 static mb_task_t *all_tasks;
 static uint64_t slice_end = MB_NEVER;
+// スライスを使っているタスクと、その期限（実時間）。上位のタスクに割り込まれて
+// 同じタスクへ戻ったときは期限を付け直さず、残りを使わせる（2026-12-13。
+// 付け直していたので、2 ms ごとに起きるシェルなどがいると期限が来ず、
+// 同じ優先度のほかのタスクが一度も走れなかった）
+static mb_task_t *slice_task;
+static uint64_t slice_until = MB_NEVER;
 static uint32_t slice_default;
 static uint64_t last_switch_us;
 static bool started;
@@ -305,12 +311,26 @@ mb_task_t *mb_kernel_pick(void) {
         mb_kernel_switches++;
     }
     mb_cur = next;
+    // スライスの持ち主が自分から止まった（待ち・眠り・終わり）:
+    // 次は新しいスライス
+    if ((((prev && (slice_task == prev)) && (prev != next)) &&
+        ((prev->state != MB_T_READY) || prev->suspended)))
+        slice_task = NULL;
     // タイムスライス: 同じ優先度にほかのタスクがいるときだけ（プリエンプションを許可する優先度上限を置いている間は回さない）
     const uint32_t sl = (((next->slice_us ? next->slice_us : slice_default) *
                           (!limited(next))));
     const bool others =
         ((ready[next->prio].next->next != (&ready[next->prio])));
-    const uint64_t want = (((sl && others) ? (now + sl) : MB_NEVER));
+    uint64_t want = (((sl && others) ? (now + sl) : MB_NEVER));
+    // 割り込まれて戻った: 残りのスライスを使う（期限が過ぎていればすぐ回る）
+    if ((((want != MB_NEVER) && (next == slice_task)) &&
+         (slice_until != MB_NEVER)))
+        want = slice_until;
+    if ((want != MB_NEVER)) {
+        slice_task = next;
+        slice_until = want;
+    } else if ((slice_task == next))
+        slice_task = NULL;
     if ((((next != prev) || (want == MB_NEVER)) || (slice_end == MB_NEVER))) {
         slice_end = want;
         rearm();
@@ -348,6 +368,8 @@ void mb_kernel_alarm(void) {
             link_insert_before((&ready[c->prio]), (&c->link));
             need_switch();
         }
+        if ((slice_task == c))
+            slice_task = NULL; // 使い切った: 次に選ばれたら新しいスライス
     }
     rearm();
     mb_port_irq_restore(s);
@@ -437,6 +459,8 @@ void mb_init(void) {
     mb_cur = NULL;
     pre_top = NULL;
     started = false;
+    slice_task = NULL;
+    slice_until = MB_NEVER;
     yielding = false;
     slice_end = MB_NEVER;
     slice_default = 0;
@@ -522,6 +546,8 @@ static void detach(mb_task_t *t) { // どの列からも外す
             break;
         }
     t->state = MB_T_DEAD;
+    if ((slice_task == t))
+        slice_task = NULL; // TCB が使い回されても古いスライスを引き継がない
 }
 
 void mb_task_exit(void) {
@@ -663,6 +689,14 @@ uint64_t mb_now_us(void) {
 void mb_set_slice_us(uint32_t us) {
     slice_default = us;
 }
+void mb_task_set_slice_us(mb_task_t *t, uint32_t us) {
+    const uint32_t s = mb_port_irq_save();
+    t->slice_us = us;
+    // いま同じ優先度に並んでいて、スライスが回っていなければ始める
+    if ((((t == mb_cur) || (t->state == MB_T_READY)) && started))
+        need_switch();
+    mb_port_irq_restore(s);
+}
 uint32_t mb_lock(void) {
     return mb_port_irq_save();
 }
@@ -677,6 +711,8 @@ void mb_yield(void) {
          (&ready[t->prio]))) { // 同じ優先度にほかがいれば、末尾へ回る
         link_remove((&t->link));
         link_insert_before((&ready[t->prio]), (&t->link));
+        if ((slice_task == t))
+            slice_task = NULL; // 譲った: 次に選ばれたら新しいスライス
         yielding = true;
         need_switch();
     } else if (
@@ -744,6 +780,20 @@ static void own_del(mb_task_t *t, mb_mutex_t *m) {
     m->next_owned = NULL;
 }
 
+// 待つ相手（ミューテックスの持ち主）が同じ優先度で実行待ちなら、列の先頭へ出し、
+// 待つタスクの残りのスライスを渡す（2026-12-13）。手渡しで持ち主になったタスクが
+// 同じ優先度のほかのタスクのスライスを一回り待つ間、相手もまた待たされ、
+// メモリを取るたびに数十 ms かかった（Ruby のヒープのロックの行列）
+static void owner_run_next(mb_task_t *o, const mb_task_t *t) {
+    if (((((o->state != MB_T_READY) || o->suspended) || (o->prio != t->prio)) ||
+         (!link_linked((&o->link)))))
+        return;
+    link_remove((&o->link));
+    link_insert_before(ready[o->prio].next, (&o->link));
+    if ((slice_task == t))
+        slice_task = o;
+}
+
 int mb_mutex_lock(mb_mutex_t *m, int64_t timeout_us) {
     if (cant_block())
         return MB_ERR_ISR;
@@ -768,6 +818,7 @@ int mb_mutex_lock(mb_mutex_t *m, int64_t timeout_us) {
     t->want = m;
     block_cur((&m->q), timeout_us, MB_T_BLOCKED);
     recompute(m->owner, 0); // 持ち主へ貸す（その先へも）
+    owner_run_next(m->owner, t);
     mb_port_irq_restore(s); // ここで切り替わり、手渡されるか時間切れで戻る
     return t
         ->wait_rc; // MB_OK なら持ち主はもう自分（mb_mutex_unlock が手渡した）

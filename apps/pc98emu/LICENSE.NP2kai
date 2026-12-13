@@ -1,0 +1,27 @@
+apps/pc98emu/egc.c の EGC のシフト・ブロック転送（egcshift・egcsftb_*・egcsftw_*・
+bytemask_* の表）と 16 ビットの読み書き（egc_write_word・pc98_egc_word_rd）は、
+NP2kai（https://github.com/AZO234/NP2kai）の mem/memegc.c から移植したもの。
+NP2kai は Neko Project II（作者 yui 氏）を元にしたもので、リポジトリのライセンスは
+次の MIT License。
+
+MIT License
+
+Copyright (c) 2017 AZO
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

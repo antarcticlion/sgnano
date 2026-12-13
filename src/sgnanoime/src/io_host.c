@@ -120,6 +120,29 @@ static int host_mkdir(void *ctx, const char *path) {
     return host_mkdir_p(full);
 }
 
+static int host_at(const host_ctx_t *h, const char *path, const char *mode,
+                   uint32_t off, void *rd, const void *wr, uint32_t len) {
+    char full[1024];
+    host_map(h, path, full, sizeof full);
+    FILE *f = fopen(full, mode);
+    if ((!f))
+        return -2;
+    bool ok = ((fseek(f, (long)off, SEEK_SET) == 0));
+    if (ok)
+        ok = ((((rd) ? fread(rd, 1, len, f) : fwrite(wr, 1, len, f)) == len));
+    return ((((fclose(f) == 0) && ok) ? 0 : -2));
+}
+
+static int host_read_at(void *ctx, const char *path, uint32_t off, void *buf,
+                        uint32_t len) {
+    return host_at((const host_ctx_t *)ctx, path, "rb", off, buf, NULL, len);
+}
+
+static int host_write_at(void *ctx, const char *path, uint32_t off,
+                         const void *buf, uint32_t len) {
+    return host_at((const host_ctx_t *)ctx, path, "r+b", off, NULL, buf, len);
+}
+
 sgime_io_t *sgime_io_host_open(const char *root) {
     if ((!root))
         root = "host_sd";
@@ -134,6 +157,8 @@ sgime_io_t *sgime_io_host_open(const char *root) {
     io->read = host_read;
     io->write = host_write;
     io->mkdir = host_mkdir;
+    io->read_at = host_read_at;
+    io->write_at = host_write_at;
     io->ctx = h;
     return io;
 }

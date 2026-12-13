@@ -64,6 +64,7 @@ SRC_C = \
 	modsocket.c \
 	modmachine.c \
 	modmachine_gfx.c \
+	modipc.c \
 	modos.c \
 	sys_stdio.c \
 	sgopen.c
@@ -84,6 +85,7 @@ SRC_QSTR += \
 	modsocket.c \
 	modmachine.c \
 	modmachine_gfx.c \
+	modipc.c \
 	modos.c \
 	sys_stdio.c \
 	sgopen.c

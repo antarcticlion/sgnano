@@ -426,6 +426,10 @@ bool gfx_ttf_ivs_stats(const gfx_ttf_t *t, uint32_t *bases, uint32_t *vars);
 // 索引の基底字 base の異体字を並べる。戻り値は件数。
 unsigned gfx_ttf_ivs_list(const gfx_ttf_t *t, uint32_t base,
                           gfx_ttf_ivs_fn fn, void *ctx);
+// 予備のフォント（無ければ読む）と、cmap にある字の一覧（形式 12、lo..hi）
+gfx_ttf_t *gfx_ttf_fallback(gfx_ttf_t *t);
+uint32_t gfx_ttf_cmap_list(const gfx_ttf_t *t, uint32_t lo, uint32_t hi,
+                           uint32_t *out, uint32_t max);
 // cmap 形式 14 にある異体字の数（索引を作る前の見当）。
 uint32_t gfx_ttf_ivs_count(const gfx_ttf_t *t);
 void gfx_set_font(gfx_dc_t *dc, const gfx_font_t *f);

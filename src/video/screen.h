@@ -12,7 +12,7 @@
 // | 4 | テキスト + ローレゾ + CLUT4 | 31kHz |
 // | 5 | テキスト + ローレゾ | 31kHz |
 // | 6 | ローレゾのみ | 31kHz/24kHz/15kHz の 320幅・256幅ネイティブ（T6、`D` で解像度を選ぶ） |
-// | 7 | テキスト（25 行）+ 320x200x8 のビットマップ（2026-10-23、video/bitmap8.h。VGA のモード 13h、VRAM は SRAM） | 31kHz（上下 40 ライン空ける）/ 24kHz |
+// | 7 | テキスト（25 行。320x240 は 30 行）+ 320x200x8 のビットマップ（2026-10-23、video/bitmap8.h。VGA のモード 13h、VRAM は SRAM）。SGX_MODE_BM240 で 320x240x8（2026-12-07） | 31kHz（320x200 は上下 40 ライン空ける。320x240 は全画面）/ 24kHz（320x200 のみ） |
 // | 8 | テキスト + ローレゾ + M7（BG0 をアフィン面。2026-11-29、SPEC_lowres_m7.md） | 31kHz / 24kHz |
 // | 9 | ローレゾ + M7（テキストなし。15kHz の 320x240 ネイティブも） | 31kHz / 24kHz / 15kHz ネイティブ |
 #ifndef SGNANO_VIDEO_SCREEN_H
@@ -32,7 +32,7 @@ typedef enum {
     SCREEN_TEXT_LR_C4, // 4: テキスト + ローレゾ + CLUT4
     SCREEN_TEXT_LR,    // 5: テキスト + ローレゾ
     SCREEN_LR,         // 6: ローレゾのみ
-    SCREEN_TEXT_BM8, // 7: テキスト（25 行）+ 320x200x8 のビットマップ（2026-10-23）
+    SCREEN_TEXT_BM8, // 7: テキスト（25 行）+ 320x200x8 のビットマップ（2026-10-23）。SGX_MODE_BM240 で 320x240x8（2026-12-07）
     SCREEN_TEXT_LR_M7, // 8: テキスト + ローレゾ + M7（BG0 をアフィン面。2026-11-29）
     SCREEN_LR_M7,      // 9: ローレゾ + M7（テキストなし。15kHz ネイティブも）
     SCREEN_MODE_COUNT
@@ -53,7 +53,10 @@ extern bool
 extern bool
     screen_no_lowres; // 立っている間、ローレゾのあるモード（3〜5）でもローレゾ面を開かず出さない（SGCALC。2026-11-15）
 extern bool
-    screen_text_small; // 立っている間、テキスト面を 25 行・グリフ 20 行の小さい面にする（mplay のモード 7。2026-11-10）
+    screen_text_small; // 立っている間、テキスト面を 25 行・グリフ 20 行の小さい面にする（mplay のモード 7。2026-11-10。320x240 では使わない）
+extern bool
+    screen_bm240; // 次の screen_set_mode のモード 7 を 320x240x8 にする
+                  // （2026-12-07、SGX_MODE_BM240）
 extern bool
     screen_lowres_allow_small; // 立っている間、ローレゾ面を借りずに 16KB でも開く（2026-11-13、lowres_small / SGX_MODE_LR_SMALL）
 extern uint8_t

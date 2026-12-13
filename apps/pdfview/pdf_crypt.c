@@ -192,11 +192,11 @@ static const uint8_t pad[32] = {0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 
 
 static int cf_method(pdf_doc_t *d, pdf_obj_t *enc, const char *which, pdf_arena_t *a) {
     // 0 = Identity、1 = RC4、2 = AES
-    pdf_obj_t *nm = pdf_get(d, enc, which, a);
+    const pdf_obj_t *nm = pdf_get(d, enc, which, a);
     if (!nm || pdf_is_name(nm, "Identity"))
         return nm ? 0 : 1;
     pdf_obj_t *cf = pdf_get(d, pdf_get(d, enc, "CF", a), nm->u.str.s, a);
-    pdf_obj_t *m = pdf_get(d, cf, "CFM", a);
+    const pdf_obj_t *m = pdf_get(d, cf, "CFM", a);
     if (pdf_is_name(m, "AESV2"))
         return 2;
     if (pdf_is_name(m, "None"))
@@ -217,7 +217,7 @@ bool pdf_crypt_init(pdf_doc_t *d, pdf_obj_t *enc) {
         d->why = "encrypted PDF (AES-256 is not supported)";
         return false;
     }
-    pdf_obj_t *O = pdf_get(d, enc, "O", a), *U = pdf_get(d, enc, "U", a);
+    const pdf_obj_t *O = pdf_get(d, enc, "O", a), *U = pdf_get(d, enc, "U", a);
     if (!O || O->kind != PO_STR || O->u.str.len < 32 || !U || U->kind != PO_STR) {
         d->why = "encrypted PDF (bad Encrypt)";
         return false;
@@ -243,7 +243,7 @@ bool pdf_crypt_init(pdf_doc_t *d, pdf_obj_t *enc) {
     md5_add(&m, pb, 4);
     pdf_obj_t *id = pdf_get(d, d->trailer, "ID", a);
     if (id && id->kind == PO_ARR && id->u.arr.n) {
-        pdf_obj_t *i0 = pdf_resolve(d, id->u.arr.v[0], a);
+        const pdf_obj_t *i0 = pdf_resolve(d, id->u.arr.v[0], a);
         if (i0 && i0->kind == PO_STR)
             md5_add(&m, i0->u.str.s, i0->u.str.len);
     }
@@ -274,13 +274,13 @@ bool pdf_crypt_init(pdf_doc_t *d, pdf_obj_t *enc) {
         md5_init(&m);
         md5_add(&m, pad, 32);
         if (id && id->kind == PO_ARR && id->u.arr.n) {
-            pdf_obj_t *i0 = pdf_resolve(d, id->u.arr.v[0], a);
+            const pdf_obj_t *i0 = pdf_resolve(d, id->u.arr.v[0], a);
             if (i0 && i0->kind == PO_STR)
                 md5_add(&m, i0->u.str.s, i0->u.str.len);
         }
         md5_end(&m, u);
         for (int i = 0; i < 20; i++) {
-            uint8_t k[16];
+            uint8_t k[16] = {0};
             for (int j = 0; j < n; j++)
                 k[j] = h[j] ^ (uint8_t)i;
             rc4(k, n, u, 16);

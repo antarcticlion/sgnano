@@ -665,316 +665,300 @@ static void cancel_dst(void) {
         usbfat_write_cancel();
 }
 
-void fcopy_app_time(void) {
-    if ((!cp))
+// 書き込み先の exFAT を開き終えるのを待ち、読み始める
+static void st_open(void) {
+    if (C.cancel) {
+        finish(false, "cancelled");
         return;
-    switch (C.st) {
-    case C_OPEN: // 書き込み先の exFAT を開き終えるのを待ち、読み始める
-        if (C.cancel) {
-            finish(false, "cancelled");
+    }
+    if ((C.dvol && (!fs_ready(C.dvol)))) {
+        if (fs_error(C.dvol)) {
+            finish(false, fs_error(C.dvol));
             return;
         }
-        if ((C.dvol && (!fs_ready(C.dvol)))) {
-            if (fs_error(C.dvol)) {
-                finish(false, fs_error(C.dvol));
+        return;
+    }
+    if ((C.dvol && (!fs_writable(C.dvol)))) {
+        finish(false, "the destination is read only");
+        return;
+    }
+    if (C.side) { // 置き場の一覧を先に取る（大きいファイル。2026-11-04）
+        if ((!C.reclaimed)) {
+            C.reclaimed = true;
+            (void)app_sram_reclaim();
+        } // ファイラーの一覧（36KB）を返して、usbfat の受け場を空ける
+        C.map_done = false;
+        C.map_ok = false;
+        C.map_why = NULL;
+        if (C.side_fat) {
+            if (usbfat_busy())
                 return;
-            }
-            return;
-        }
-        if ((C.dvol && (!fs_writable(C.dvol)))) {
-            finish(false, "the destination is read only");
-            return;
-        }
-        if (C.side) { // 置き場の一覧を先に取る（大きいファイル。2026-11-04）
-            if ((!C.reclaimed)) {
-                C.reclaimed = true;
-                (void)app_sram_reclaim();
-            } // ファイラーの一覧（36KB）を返して、usbfat の受け場を空ける
-            C.map_done = false;
-            C.map_ok = false;
-            C.map_why = NULL;
-            if (C.side_fat) {
+            side_select_src();
+            usbfat_quiet = true;
+            const bool started = usbfat_extents(C.src, (&C.er), C.ext,
+                                                C.ext_max, side_map_done);
+            usbfat_quiet = false;
+            if ((!started)) {
                 if (usbfat_busy())
                     return;
-                side_select_src();
-                usbfat_quiet = true;
-                const bool started = usbfat_extents(C.src, (&C.er), C.ext,
-                                                    C.ext_max, side_map_done);
-                usbfat_quiet = false;
-                if ((!started)) {
-                    if (usbfat_busy())
-                        return;
-                    finish(
-                        false,
-                        "could not read the file (no room for the FAT buffer)");
-                    return;
-                }
-            } else {
-                if ((((!C.svol) || fs_busy(C.svol)) || usbfat_busy()))
-                    return;
-                if ((!fs_extents(C.svol, C.src, (&C.er), C.ext, C.ext_max,
-                                 side_map_done))) {
-                    if ((fs_busy(C.svol) || usbfat_busy()))
-                        return;
-                    finish(false, "could not read the file");
-                    return;
-                }
+                finish(
+                    false,
+                    "could not read the file (no room for the FAT buffer)");
+                return;
             }
-            C.st = C_MAP;
-            return;
+        } else {
+            if ((((!C.svol) || fs_busy(C.svol)) || usbfat_busy()))
+                return;
+            if ((!fs_extents(C.svol, C.src, (&C.er), C.ext, C.ext_max,
+                             side_map_done))) {
+                if ((fs_busy(C.svol) || usbfat_busy()))
+                    return;
+                finish(false, "could not read the file");
+                return;
+            }
         }
-        if (fsrc_busy())
-            return;
-        if ((!fsrc_stream(C.src, (&SRC), CHUNK))) {
-            finish(false, "could not read the file");
-            return;
-        }
-        C.st = ((C.staged ? C_STAGED : C_START));
+        C.st = C_MAP;
         return;
-    case C_START: // 大きさが分かったら書き始める（同時に）
-        if ((C.src_done && (!C.src_started))) {
-            finish(false, "could not read the file");
-            return;
-        }
-        if ((!C.src_started))
-            return;
-        if (C.cancel) {
-            fsrc_cancel();
-            C.st = C_RUN;
-            return;
-        }
-        // same-device の大きいファイルは、最初のチャンクが貯まる（読み手が環で止まる）まで書き始めない
-        if (((C.chunked && (!C.src_done)) && (!C.src_paused)))
-            return;
-        if ((!start_dst())) {
-            log_start_dst_failure();
-            fsrc_cancel();
-            C.why = "could not start writing (bad name or busy)";
-            C.dst_done = true;
-            C.st = C_RUN;
-            return;
-        }
-        C.dst_started = true;
+    }
+    if (fsrc_busy())
+        return;
+    if ((!fsrc_stream(C.src, (&SRC), CHUNK))) {
+        finish(false, "could not read the file");
+        return;
+    }
+    C.st = ((C.staged ? C_STAGED : C_START));
+    return;
+}
+
+// 大きさが分かったら書き始める（同時に）
+static void st_start(void) {
+    if ((C.src_done && (!C.src_started))) {
+        finish(false, "could not read the file");
+        return;
+    }
+    if ((!C.src_started))
+        return;
+    if (C.cancel) {
+        fsrc_cancel();
         C.st = C_RUN;
         return;
-    case C_MAP: // 置き場の一覧ができたら書き始める
-        if (C.cancel) {
-            if ((!C.map_done))
-                return;
-            finish(false, "cancelled");
-            return;
-        } // 一覧を読んでいる間は ext を返さない
+    }
+    // same-device の大きいファイルは、最初のチャンクが貯まる（読み手が環で止ま
+    // る）まで書き始めない
+    if (((C.chunked && (!C.src_done)) && (!C.src_paused)))
+        return;
+    if ((!start_dst())) {
+        log_start_dst_failure();
+        fsrc_cancel();
+        C.why = "could not start writing (bad name or busy)";
+        C.dst_done = true;
+        C.st = C_RUN;
+        return;
+    }
+    C.dst_started = true;
+    C.st = C_RUN;
+    return;
+}
+
+// 置き場の一覧ができたら書き始める
+static void st_map(void) {
+    if (C.cancel) {
         if ((!C.map_done))
             return;
-        C.map_done = false;
-        if ((!C.map_ok)) {
-            finish(false, (C.map_why ? C.map_why : "could not read the file"));
-            return;
-        }
-        C.size =
-            C.er.size; // 一覧の大きさを使う（途中で変わっていたらこちらに合わせる）
-        C.sleft = C.size;
-        if (((C.dst.kind != FCOPY_DST_FS) && usbfat_busy()))
-            return;
-        if ((C.dvol && fs_busy(C.dvol)))
-            return;
-        if ((!C.chunk)) { // 置き場の一覧を取ってから受け場（SRAM）を取る
-            C.chunk_bytes =
-                (((C.dst.kind == FCOPY_DST_FS) ? SIDE_CHUNK_FS : SIDE_CHUNK));
-            C.chunk = vmem_alloc(C.chunk_bytes, 4, VMEM_PLANE, "copy chunk");
-            if (((!C.chunk) && app_sram_reclaim()))
-                C.chunk =
-                    vmem_alloc(C.chunk_bytes, 4, VMEM_PLANE, "copy chunk");
-            // SRAM が無ければ PSRAM（2026-11-13、#78）。機器との読み書きは下の層（msc512 / usbufi）が SRAM の受け場で区切る
-            if ((!C.chunk)) {
-                C.chunk =
-                    app_alloc_psram(C.chunk_bytes, 4, "copy chunk (PSRAM)");
-                C.chunk_psram = ((C.chunk != NULL));
-            }
-            if ((!C.chunk)) {
-                finish(false, "no memory");
-                return;
-            }
-        }
-        if ((!start_dst())) {
-            log_start_dst_failure();
-            finish(false, "could not start writing (bad name or busy)");
-            return;
-        }
-        C.dst_started = true;
-        C.st = C_RUN;
+        finish(false, "cancelled");
         return;
-    case C_STAGED: // 全部読んでから書く
-        if ((C.cancel && (!C.src_done))) {
-            fsrc_cancel();
+    } // 一覧を読んでいる間は ext を返さない
+    if ((!C.map_done))
+        return;
+    C.map_done = false;
+    if ((!C.map_ok)) {
+        finish(false, (C.map_why ? C.map_why : "could not read the file"));
+        return;
+    }
+    C.size =
+        C.er.size; // 一覧の大きさを使う（途中で変わっていたらこちらに合わせる）
+    C.sleft = C.size;
+    if (((C.dst.kind != FCOPY_DST_FS) && usbfat_busy()))
+        return;
+    if ((C.dvol && fs_busy(C.dvol)))
+        return;
+    if ((!C.chunk)) { // 置き場の一覧を取ってから受け場（SRAM）を取る
+        C.chunk_bytes =
+            (((C.dst.kind == FCOPY_DST_FS) ? SIDE_CHUNK_FS : SIDE_CHUNK));
+        C.chunk = vmem_alloc(C.chunk_bytes, 4, VMEM_PLANE, "copy chunk");
+        if (((!C.chunk) && app_sram_reclaim()))
+            C.chunk =
+                vmem_alloc(C.chunk_bytes, 4, VMEM_PLANE, "copy chunk");
+        // SRAM が無ければ PSRAM（2026-11-13、#78）。
+        // 機器との読み書きは下の層（msc512 / usbufi）が SRAM の受け場で区切る
+        if ((!C.chunk)) {
+            C.chunk =
+                app_alloc_psram(C.chunk_bytes, 4, "copy chunk (PSRAM)");
+            C.chunk_psram = ((C.chunk != NULL));
         }
-        if (C.src_paused) {
-            C.src_paused = false;
-            fsrc_resume();
-        } // 起きないはず（貯めるときは止めない）
+        if ((!C.chunk)) {
+            finish(false, "no memory");
+            return;
+        }
+    }
+    if ((!start_dst())) {
+        log_start_dst_failure();
+        finish(false, "could not start writing (bad name or busy)");
+        return;
+    }
+    C.dst_started = true;
+    C.st = C_RUN;
+    return;
+}
+
+// 全部読んでから書く
+static void st_staged(void) {
+    if ((C.cancel && (!C.src_done))) {
+        fsrc_cancel();
+    }
+    if (C.src_paused) {
+        C.src_paused = false;
+        fsrc_resume();
+    } // 起きないはず（貯めるときは止めない）
+    if ((!C.src_done))
+        return;
+    if (((!C.src_ok) || C.cancel)) {
+        finish(false, (C.cancel ? "cancelled" : "read error"));
+        return;
+    }
+    if (((C.dst.kind != FCOPY_DST_FS) && usbfat_busy()))
+        return;
+    if ((C.dvol && fs_busy(C.dvol)))
+        return;
+    if ((!start_dst())) {
+        log_start_dst_failure();
+        finish(false, "could not start writing (bad name or busy)");
+        return;
+    }
+    C.dst_started = true;
+    C.st = C_RUN;
+    return;
+}
+
+static void st_run(void) {
+    if (C.cancel) { // 打ち切り: 両方を止めて、終わるのを待つ
         if ((!C.src_done))
-            return;
-        if (((!C.src_ok) || C.cancel)) {
-            finish(false, (C.cancel ? "cancelled" : "read error"));
-            return;
-        }
-        if (((C.dst.kind != FCOPY_DST_FS) && usbfat_busy()))
-            return;
-        if ((C.dvol && fs_busy(C.dvol)))
-            return;
-        if ((!start_dst())) {
-            log_start_dst_failure();
-            finish(false, "could not start writing (bad name or busy)");
-            return;
-        }
-        C.dst_started = true;
-        C.st = C_RUN;
+            fsrc_cancel();
+        if ((C.dst_started && (!C.dst_done)))
+            cancel_dst();
+    }
+    if ((((C.side && C.rerr) && C.dst_started) && (!C.dst_done)))
+        cancel_dst(); // 直読みに失敗した: 書くのもやめる
+    if ((((C.src_done && (!C.src_ok)) && C.dst_started) && (!C.dst_done)))
+        cancel_dst(); // 読めなかった: 書くのもやめる
+    if (((C.dst_done && (!C.dst_ok)) && (!C.src_done)))
+        fsrc_cancel(); // 書けなかった: 読むのもやめる
+    if (((C.side && C.reading) &&
+         (C.cancel || (C.dst_done && (!C.dst_ok)))))
+        return; // 直読みの受け場を返すまで待つ
+    // 書き始める前に止めた（START の途中）: 書き手は居ないので、
+    // 読み手が終わったらここで終える（2026-11-05）
+    if (((C.cancel && (!C.dst_started)) &&
+         ((!C.src_started) || C.src_done))) {
+        finish(false, "cancelled");
         return;
-    case C_RUN:
-        if (C.cancel) { // 打ち切り: 両方を止めて、終わるのを待つ
-            if ((!C.src_done))
-                fsrc_cancel();
-            if ((C.dst_started && (!C.dst_done)))
-                cancel_dst();
-        }
-        if ((((C.side && C.rerr) && C.dst_started) && (!C.dst_done)))
-            cancel_dst(); // 直読みに失敗した: 書くのもやめる
-        if ((((C.src_done && (!C.src_ok)) && C.dst_started) && (!C.dst_done)))
-            cancel_dst(); // 読めなかった: 書くのもやめる
-        if (((C.dst_done && (!C.dst_ok)) && (!C.src_done)))
-            fsrc_cancel(); // 書けなかった: 読むのもやめる
-        if (((C.side && C.reading) &&
-             (C.cancel || (C.dst_done && (!C.dst_ok)))))
-            return; // 直読みの受け場を返すまで待つ
-        // 書き始める前に止めた（START の途中）: 書き手は居ないので、読み手が終わったらここで終える（2026-11-05）
-        if (((C.cancel && (!C.dst_started)) &&
-             ((!C.src_started) || C.src_done))) {
-            finish(false, "cancelled");
-            return;
-        }
-        const bool can_resume = ((
-            C.chunked ? (C.head == C.tail)
-                      : ((C.ring_size - (C.head - C.tail)) >= (2u * MARGIN))));
-        if (((C.src_paused && (!C.src_done)) && can_resume)) {
-            C.src_paused = false;
-            fsrc_resume();
-        }
-        if (((!C.src_done) && (!C.side)))
-            return;
-        if ((!C.dst_done))
-            return;
-        if (C.cancel)
-            finish(false, "cancelled");
-        else if ((!C.dst_started))
-            finish(
-                false,
-                (C.why ? C.why : "could not start writing (bad name or busy)"));
-        else if ((C.side ? C.rerr : (!C.src_ok)))
-            finish(false, "read error");
-        else if ((!C.dst_ok))
-            finish(false, C.why);
-        else if (C.temp_active) {
-            C.st = C_COMMIT;
-            C.commit_started = false;
-            C.commit_done = false;
+    }
+    const bool can_resume = ((
+        C.chunked ? (C.head == C.tail)
+                  : ((C.ring_size - (C.head - C.tail)) >= (2u * MARGIN))));
+    if (((C.src_paused && (!C.src_done)) && can_resume)) {
+        C.src_paused = false;
+        fsrc_resume();
+    }
+    if (((!C.src_done) && (!C.side)))
+        return;
+    if ((!C.dst_done))
+        return;
+    if (C.cancel)
+        finish(false, "cancelled");
+    else if ((!C.dst_started))
+        finish(
+            false,
+            (C.why ? C.why : "could not start writing (bad name or busy)"));
+    else if ((C.side ? C.rerr : (!C.src_ok)))
+        finish(false, "read error");
+    else if ((!C.dst_ok))
+        finish(false, C.why);
+    else if (C.temp_active) {
+        C.st = C_COMMIT;
+        C.commit_started = false;
+        C.commit_done = false;
+        C.commit_ok = false;
+        C.commit_why = NULL;
+        C.commit_step = 0;
+    } else {
+        C.st = C_META;
+        C.meta_started = false;
+        C.meta_done = false;
+        C.meta_ok = false;
+        C.meta_why = NULL;
+    }
+    return;
+}
+
+// 一時ファイルを確定する（2026-11-06 に作り直し）: 元の最終ファイルを退避名へ
+// -> 一時ファイルを本来の名前へ -> 退避を消す。
+static void st_commit(void) {
+    // 本来の名前へ変えられなかったら退避を戻す。
+    // どこで失敗しても元のファイルは残る（以前は先に元を消していたので、
+    // 名前の変更だけが失敗すると元が消えていた）
+    if (((C.dst.kind == FCOPY_DST_FS) ? (C.dvol && fs_busy(C.dvol))
+                                      : usbfat_busy()))
+        return;
+    const char *slash = strrchr(C.dpath, '/');
+    const char *colon = strchr(C.dpath, ':');
+    const char *fbase =
+        ((slash ? (slash + 1) : (colon ? (colon + 1) : C.dpath)));
+    // 段 0: 元を退避（無ければ失敗で返るので、元は無かったとみなす）
+    if ((!C.commit_started)) {
+        C.commit_started = true;
+        C.commit_done = false;
+        C.commit_ok = false;
+        C.commit_why = NULL;
+        C.commit_step = 0;
+        C.had_old = false;
+        if ((!dst_rename(C.dpath, C.bbase))) {
+            C.commit_done = true;
             C.commit_ok = false;
-            C.commit_why = NULL;
-            C.commit_step = 0;
-        } else {
-            C.st = C_META;
-            C.meta_started = false;
-            C.meta_done = false;
-            C.meta_ok = false;
-            C.meta_why = NULL;
+            C.commit_why = "busy";
         }
         return;
-    case C_COMMIT: {
-        // 一時ファイルを確定する（2026-11-06 に作り直し）: 元の最終ファイルを退避名へ -> 一時ファイルを本来の名前へ -> 退避を消す。
-        // 本来の名前へ変えられなかったら退避を戻す。どこで失敗しても元のファイルは残る（以前は先に元を消していたので、
-        // 名前の変更だけが失敗すると元が消えていた）
-        if (((C.dst.kind == FCOPY_DST_FS) ? (C.dvol && fs_busy(C.dvol))
-                                          : usbfat_busy()))
-            return;
-        const char *slash = strrchr(C.dpath, '/');
-        const char *colon = strchr(C.dpath, ':');
-        const char *fbase =
-            ((slash ? (slash + 1) : (colon ? (colon + 1) : C.dpath)));
-        if ((!C.commit_started)) { // 段 0: 元を退避（無ければ失敗で返るので、元は無かったとみなす）
-            C.commit_started = true;
-            C.commit_done = false;
+    }
+    if ((!C.commit_done))
+        return;
+    if ((C.commit_step == 0)) { // 段 1: 一時ファイルを本来の名前へ
+        C.had_old = C.commit_ok;
+        C.commit_step = 1;
+        C.commit_done = false;
+        C.commit_ok = false;
+        C.commit_why = NULL;
+        if ((!dst_rename(C.tpath, fbase))) {
+            C.commit_done = true;
             C.commit_ok = false;
-            C.commit_why = NULL;
-            C.commit_step = 0;
-            C.had_old = false;
-            if ((!dst_rename(C.dpath, C.bbase))) {
-                C.commit_done = true;
-                C.commit_ok = false;
-                C.commit_why = "busy";
-            }
-            return;
+            C.commit_why = "busy";
         }
-        if ((!C.commit_done))
-            return;
-        if ((C.commit_step == 0)) { // 段 1: 一時ファイルを本来の名前へ
-            C.had_old = C.commit_ok;
-            C.commit_step = 1;
-            C.commit_done = false;
-            C.commit_ok = false;
-            C.commit_why = NULL;
-            if ((!dst_rename(C.tpath, fbase))) {
-                C.commit_done = true;
-                C.commit_ok = false;
-                C.commit_why = "busy";
-            }
-            return;
-        }
-        if ((C.commit_step == 1)) {
-            if (C.commit_ok) {
-                C.temp_active = false;
-                if (C.had_old) { // 段 2: 退避を消す
-                    C.commit_step = 2;
-                    C.commit_done = false;
-                    C.commit_ok = false;
-                    C.commit_why = NULL;
-                    if ((!dst_delete(C.bpath, commit_done))) {
-                        C.commit_done = true;
-                        C.commit_ok = false;
-                        C.commit_why = "busy";
-                    }
-                    return;
-                }
-                C.st = C_META;
-                C.meta_started = false;
-                C.meta_done = false;
-                C.meta_ok = false;
-                C.meta_why = NULL;
-                return;
-            }
-            // 本来の名前へ変えられなかった: 退避があれば戻す（段 3）。中身は全部一時ファイルにある
-            C.ok = false;
-            snprintf_clip(C.result, sizeof C.result,
-                          "could not commit %.24s: %.24s (the full copy is %s)",
-                          C.name, (C.commit_why ? C.commit_why : "?"), C.tbase);
-            if (C.had_old) {
-                C.commit_step = 3;
+        return;
+    }
+    if ((C.commit_step == 1)) {
+        if (C.commit_ok) {
+            C.temp_active = false;
+            if (C.had_old) { // 段 2: 退避を消す
+                C.commit_step = 2;
                 C.commit_done = false;
                 C.commit_ok = false;
                 C.commit_why = NULL;
-                if ((!dst_rename(C.bpath, fbase))) {
+                if ((!dst_delete(C.bpath, commit_done))) {
                     C.commit_done = true;
                     C.commit_ok = false;
                     C.commit_why = "busy";
                 }
                 return;
             }
-            cleanup();
-            return;
-        }
-        if ((C.commit_step ==
-             2)) { // 退避を消せなくても、本来の名前のファイルは新しい中身で揃っている
-            if ((!C.commit_ok))
-                printf("[fcopy] could not delete the backup %s: %s\n", C.bpath,
-                       (C.commit_why ? C.commit_why : "?"));
             C.st = C_META;
             C.meta_started = false;
             C.meta_done = false;
@@ -982,117 +966,189 @@ void fcopy_app_time(void) {
             C.meta_why = NULL;
             return;
         }
-        // 段 3: 退避を戻した（戻せなければ、元は退避名のまま残っている）
-        if ((!C.commit_ok)) {
-            const size_t n = strlen(C.result);
-            if (((n + 30u) < sizeof C.result))
-                snprintf((C.result + n), (sizeof C.result - n), "; old: %s",
-                         C.bbase);
+        // 本来の名前へ変えられなかった: 退避があれば戻す（段 3）。
+        // 中身は全部一時ファイルにある
+        C.ok = false;
+        snprintf_clip(C.result, sizeof C.result,
+                      "could not commit %.24s: %.24s (the full copy is %s)",
+                      C.name, (C.commit_why ? C.commit_why : "?"), C.tbase);
+        if (C.had_old) {
+            C.commit_step = 3;
+            C.commit_done = false;
+            C.commit_ok = false;
+            C.commit_why = NULL;
+            if ((!dst_rename(C.bpath, fbase))) {
+                C.commit_done = true;
+                C.commit_ok = false;
+                C.commit_why = "busy";
+            }
+            return;
         }
         cleanup();
         return;
     }
-    case C_ABORT: { // 失敗・中断: 一時ファイルを消す
-        if (((C.dst.kind == FCOPY_DST_FS) ? (C.dvol && fs_busy(C.dvol))
+    // 退避を消せなくても、本来の名前のファイルは新しい中身で揃っている
+    if ((C.commit_step == 2)) {
+        if ((!C.commit_ok))
+            printf("[fcopy] could not delete the backup %s: %s\n", C.bpath,
+                   (C.commit_why ? C.commit_why : "?"));
+        C.st = C_META;
+        C.meta_started = false;
+        C.meta_done = false;
+        C.meta_ok = false;
+        C.meta_why = NULL;
+        return;
+    }
+    // 段 3: 退避を戻した（戻せなければ、元は退避名のまま残っている）
+    if ((!C.commit_ok)) {
+        const size_t n = strlen(C.result);
+        if (((n + 30u) < sizeof C.result))
+            snprintf((C.result + n), (sizeof C.result - n), "; old: %s",
+                     C.bbase);
+    }
+    cleanup();
+    return;
+}
+
+// 失敗・中断: 一時ファイルを消す
+static void st_abort(void) {
+    if (((C.dst.kind == FCOPY_DST_FS) ? (C.dvol && fs_busy(C.dvol))
+                                      : usbfat_busy()))
+        return;
+    if ((!C.abort_started)) {
+        C.abort_started = true;
+        C.abort_done = false;
+        C.abort_ok = false;
+        C.abort_why = NULL;
+        const bool started = dst_delete(C.tpath, abort_done);
+        if ((!started)) {
+            C.abort_done = true;
+            C.abort_ok = false;
+            C.abort_why = "busy";
+        }
+        return;
+    }
+    if ((!C.abort_done))
+        return;
+    // 消せなくても一時ファイルとして残る（FS は壊れない。
+    // 元のファイルはそのまま）
+    if ((!C.abort_ok)) {
+        const size_t n = strlen(C.result);
+        if (((n + 30u) < sizeof C.result))
+            snprintf((C.result + n), (sizeof C.result - n),
+                     " (partial: %s)", C.tbase);
+    }
+    C.temp_active = false;
+    cleanup();
+    return;
+}
+
+static void st_meta(void) {
+    if ((!C.meta_started)) {
+        if (((C.dst.kind == FCOPY_DST_FS) ? fs_busy(C.dvol)
                                           : usbfat_busy()))
             return;
-        if ((!C.abort_started)) {
-            C.abort_started = true;
-            C.abort_done = false;
-            C.abort_ok = false;
-            C.abort_why = NULL;
-            const bool started = dst_delete(C.tpath, abort_done);
-            if ((!started)) {
-                C.abort_done = true;
-                C.abort_ok = false;
-                C.abort_why = "busy";
-            }
-            return;
+        const uint8_t ro =
+            (((C.dst.src_kind == FCOPY_SRC_ISO)
+                  ? 0u
+                  : USBFAT_ATTR_RO)); // CD の読み出し専用は付けない
+        const uint8_t a =
+            (uint8_t)((C.dst.attr &
+                       ((ro | USBFAT_ATTR_HIDDEN) | USBFAT_ATTR_SYSTEM)) |
+                      USBFAT_ATTR_ARCHIVE);
+        // 段のあいだに向き先が替わっていても、書いたドライブへ（2026-11-06）
+        select_dst_fat();
+        bool started;
+        if ((C.dst.kind == FCOPY_DST_FS))
+            started = fs_set_meta(C.dvol, C.dpath, a, C.dst.mtime,
+                                  C.dst.ctime, 0, m_done);
+        else {
+            fat_small_begin();
+            started = usbfat_set_meta(C.dpath, a, C.dst.mtime, C.dst.ctime,
+                                      0, m_done);
+            fat_small_end();
         }
-        if ((!C.abort_done))
-            return;
-        if ((!C.abort_ok)) { // 消せなくても一時ファイルとして残る（FS は壊れない。元のファイルはそのまま）
-            const size_t n = strlen(C.result);
-            if (((n + 30u) < sizeof C.result))
-                snprintf((C.result + n), (sizeof C.result - n),
-                         " (partial: %s)", C.tbase);
+        if ((!started)) {
+            C.meta_ok = false;
+            C.meta_why = "busy";
+            C.meta_done = true;
         }
-        C.temp_active = false;
-        cleanup();
+        C.meta_started = true;
+    }
+    if ((!C.meta_done))
+        return;
+    if (((C.dst.kind == FCOPY_DST_FAT) &&
+         (C.dst.idx !=
+          USBFAT_SYS))) { // 書き込みを確定してから次のファイルへ（2026-11-08）
+        C.st = C_SYNC;
+        C.sync_started = false;
+        C.sync_waiting = false;
+        C.sync_done = false;
+        C.sync_ok = false;
         return;
     }
-    case C_META: {
-        if ((!C.meta_started)) {
-            if (((C.dst.kind == FCOPY_DST_FS) ? fs_busy(C.dvol)
-                                              : usbfat_busy()))
-                return;
-            const uint8_t ro =
-                (((C.dst.src_kind == FCOPY_SRC_ISO)
-                      ? 0u
-                      : USBFAT_ATTR_RO)); // CD の読み出し専用は付けない
-            const uint8_t a =
-                (uint8_t)((C.dst.attr &
-                           ((ro | USBFAT_ATTR_HIDDEN) | USBFAT_ATTR_SYSTEM)) |
-                          USBFAT_ATTR_ARCHIVE);
-            select_dst_fat(); // 段のあいだに向き先が替わっていても、書いたドライブへ（2026-11-06）
-            bool started;
-            if ((C.dst.kind == FCOPY_DST_FS))
-                started = fs_set_meta(C.dvol, C.dpath, a, C.dst.mtime,
-                                      C.dst.ctime, 0, m_done);
-            else {
-                fat_small_begin();
-                started = usbfat_set_meta(C.dpath, a, C.dst.mtime, C.dst.ctime,
-                                          0, m_done);
-                fat_small_end();
-            }
-            if ((!started)) {
-                C.meta_ok = false;
-                C.meta_why = "busy";
-                C.meta_done = true;
-            }
-            C.meta_started = true;
-        }
-        if ((!C.meta_done))
-            return;
-        if (((C.dst.kind == FCOPY_DST_FAT) &&
-             (C.dst.idx !=
-              USBFAT_SYS))) { // 書き込みを確定してから次のファイルへ（2026-11-08）
-            C.st = C_SYNC;
-            C.sync_started = false;
-            C.sync_waiting = false;
-            C.sync_done = false;
+    finish(true, NULL);
+    return;
+}
+
+static void st_sync(void) {
+    if ((!C.sync_started)) {
+        if (usbfat_busy())
+            return; // ほかの FAT の操作が終わるのを待つ
+        C.sync_started = true;
+        select_dst_fat();
+        if ((!usbfat_sync(s_done))) {
+            C.sync_done = true;
             C.sync_ok = false;
-            return;
         }
-        finish(true, NULL);
-        return;
     }
-    case C_SYNC: {
-        if ((!C.sync_started)) {
-            if (usbfat_busy())
-                return; // ほかの FAT の操作が終わるのを待つ
-            C.sync_started = true;
-            select_dst_fat();
-            if ((!usbfat_sync(s_done))) {
-                C.sync_done = true;
-                C.sync_ok = false;
-            }
-        }
-        if ((!C.sync_done))
-            return;
-        if ((!C.sync_ok))
-            printf("[fcopy] could not flush the destination: %s\n", C.name);
-        if ((!C.sync_waiting)) {
-            C.sync_waiting = true;
-            C.sync_wait_until =
-                ((to_ms_since_boot(get_absolute_time()) + fcopy_sync_gap_ms));
-        }
-        if (((int32_t)(to_ms_since_boot(get_absolute_time()) -
-                       C.sync_wait_until) < 0))
-            return;
-        finish(true, NULL);
+    if ((!C.sync_done))
         return;
+    if ((!C.sync_ok))
+        printf("[fcopy] could not flush the destination: %s\n", C.name);
+    if ((!C.sync_waiting)) {
+        C.sync_waiting = true;
+        C.sync_wait_until =
+            ((to_ms_since_boot(get_absolute_time()) + fcopy_sync_gap_ms));
     }
+    if (((int32_t)(to_ms_since_boot(get_absolute_time()) -
+                   C.sync_wait_until) < 0))
+        return;
+    finish(true, NULL);
+    return;
+}
+
+void fcopy_app_time(void) {
+    if ((!cp))
+        return;
+    switch (C.st) {
+    case C_OPEN:
+        st_open();
+        return;
+    case C_START:
+        st_start();
+        return;
+    case C_MAP:
+        st_map();
+        return;
+    case C_STAGED:
+        st_staged();
+        return;
+    case C_RUN:
+        st_run();
+        return;
+    case C_COMMIT:
+        st_commit();
+        return;
+    case C_ABORT:
+        st_abort();
+        return;
+    case C_META:
+        st_meta();
+        return;
+    case C_SYNC:
+        st_sync();
+        return;
     default:
         return;
     }

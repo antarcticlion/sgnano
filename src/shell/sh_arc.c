@@ -97,133 +97,168 @@ static const one_t ONE[] = {
     {"lzma", SGX_ARC_LZMA, ".lzma", false},
     {"unlzma", SGX_ARC_LZMA, ".lzma", true},
 };
-int c_compress1(int argc, char **argv, io_t *io) {
-    const one_t *k = NULL;
-    for (unsigned i = 0; (i < (sizeof ONE / sizeof ONE[0])); (i++))
-        if ((!strcmp(argv[0], ONE[i].name)))
-            k = (&ONE[i]);
-    if (((!k) || (!need_abi(io, argv[0]))))
-        return 1;
-    bool dec = k->dec, keep = false, force = false, verbose = false;
-    int level = 6, i = 1;
+typedef struct {
+    const one_t *k;
+    bool dec, keep, force, verbose;
+    int level;
+} c1_opt_t;
+
+// -d -k -f -v -1..-9 を読む。誤りなら知らせて -1、ほかは名前の頭の位置
+static int c1_opts(int argc, char **argv, c1_opt_t *o, io_t *io) {
+    int i = 1;
     for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++)) {
-        if ((!strcmp(argv[i], "--"))) {
-            i++;
-            break;
-        }
-        for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            if (((*o) == 'd'))
-                dec = true;
-            else if (((*o) == 'k'))
-                keep = true;
-            else if (((*o) == 'f'))
-                force = true;
-            else if (((*o) == 'v'))
-                verbose = true;
-            else if ((((*o) >= '0') && ((*o) <= '9')))
-                level = (((*o) - '0'));
+        if ((!strcmp(argv[i], "--")))
+            return ((i + 1));
+        for (const char *c = (argv[i] + 1); (*c); (c++)) {
+            if (((*c) == 'd'))
+                o->dec = true;
+            else if (((*c) == 'k'))
+                o->keep = true;
+            else if (((*c) == 'f'))
+                o->force = true;
+            else if (((*c) == 'v'))
+                o->verbose = true;
+            else if ((((*c) >= '0') && ((*c) <= '9')))
+                o->level = (((*c) - '0'));
             else {
-                io_eprintf(
-                    io,
-                    "usage: %s [-d] [-k] [-f] [-v] [-1..-9] file...  (-c is not supported)\n",
-                    argv[0]);
-                return 1;
+                io_eprintf(io,
+                           "usage: %s [-d] [-k] [-f] [-v] [-1..-9] file...  "
+                           "(-c is not supported)\n",
+                           argv[0]);
+                return -1;
             }
         }
     }
+    return i;
+}
+
+// 伸ばすときの出力の名前（.gz を取る、.tgz なら .tar に、など）。
+// 分からなければ false
+static bool c1_dec_name(const one_t *k, const char *in, char *out) {
+    const size_t n = strlen(in);
+    if (ends_with(in, k->ext))
+        snprintf(out, SH_PATH, "%.*s", (int)(n - strlen(k->ext)), in);
+    else if (((k->fmt == SGX_ARC_GZIP) && ends_with(in, ".tgz")))
+        snprintf(out, SH_PATH, "%.*s.tar", (int)(n - 4u), in);
+    else if (((k->fmt == SGX_ARC_BZIP2) && ends_with(in, ".tbz2")))
+        snprintf(out, SH_PATH, "%.*s.tar", (int)(n - 5u), in);
+    else if (((k->fmt == SGX_ARC_XZ) && ends_with(in, ".txz")))
+        snprintf(out, SH_PATH, "%.*s.tar", (int)(n - 4u), in);
+    else
+        return false;
+    return true;
+}
+
+// 出力の名前を決める。だめなら知らせて false
+static bool c1_out_name(const c1_opt_t *o, const char *cmd, const char *word,
+                        const char *in, char *out, io_t *io) {
+    if (o->dec) {
+        if (c1_dec_name(o->k, in, out))
+            return true;
+        io_eprintf(io, "%s: %s: unknown suffix -- ignored\n", cmd, word);
+        return false;
+    }
+    if (ends_with(in, o->k->ext)) {
+        io_eprintf(io, "%s: %s already has %s suffix -- unchanged\n", cmd,
+                   word, o->k->ext);
+        return false;
+    }
+    if (((strlen(in) + strlen(o->k->ext)) >= SH_PATH)) {
+        io_eprintf(io, "%s: %s: name too long\n", cmd, word);
+        return false;
+    }
+    snprintf(out, SH_PATH, "%s%s", in, o->k->ext);
+    return true;
+}
+
+// 元のファイルを確かめる。だめなら知らせて false
+static bool c1_source(const char *cmd, const char *word, char *in,
+                      sgx_stat_t *s, io_t *io) {
+    if ((!sh_resolve(word, in, SH_PATH))) {
+        io_eprintf(io, "%s: %s: bad path\n", cmd, word);
+        return false;
+    }
+    if ((!sh_stat(in, s))) {
+        io_eprintf(io, "%s: %s: No such file or directory\n", cmd, word);
+        return false;
+    }
+    if (s->is_dir) {
+        io_eprintf(io, "%s: %s: is a directory (use tar)\n", cmd, word);
+        return false;
+    }
+    return true;
+}
+
+// -v の 1 行: 大きさ・縮んだ割合・かかった時間
+static void c1_report(const c1_opt_t *o, const char *word, const char *out,
+                      uint32_t in_size, uint32_t t0, io_t *io) {
+    sgx_stat_t a;
+    sh_stat(out, (&a));
+    const uint32_t big = ((o->dec ? a.size : in_size)),
+                   small = ((o->dec ? in_size : a.size));
+    // 縮まなかったとき（小さいファイルなど）は負の割合（GNU gzip と同じ）。
+    // 【2026-12-13】以前は符号なしで引いて 4294967120% と出ていた
+    io_printf(
+        io, "%s: %lu -> %lu bytes (%d%%), %u.%03u s\n", word,
+        (unsigned long)in_size, (unsigned long)a.size,
+        (big ? (int)(100 - (int64_t)(((uint64_t)small * 100u) / big)) : 0),
+        (unsigned)((SA->ms() - t0) / 1000u),
+        (unsigned)((SA->ms() - t0) % 1000u));
+}
+
+// ファイル 1 つを縮める・伸ばす。誤りがあれば 1
+static int c1_one(const c1_opt_t *o, const char *cmd, const char *word,
+                  io_t *io) {
+    char in[SH_PATH], out[SH_PATH];
+    sgx_stat_t s;
+    if (((!c1_source(cmd, word, in, (&s), io)) ||
+         (!c1_out_name(o, cmd, word, in, out, io))))
+        return 1;
+    sgx_stat_t x;
+    if (((!o->force) && sh_stat(out, (&x)))) {
+        io_eprintf(io, "%s: %s already exists (use -f)\n", cmd, out);
+        return 1;
+    }
+    const uint32_t t0 = SA->ms();
+    const int e =
+        SA->arc_file((o->dec ? SGX_ARC_DECOMPRESS : SGX_ARC_COMPRESS),
+                     (o->dec ? SGX_ARC_AUTO : o->k->fmt), o->level, in, out,
+                     (&CB));
+    if (e) {
+        io_eprintf(io, "%s: %s: %s\n", cmd, word, arc_msg(e));
+        return 1;
+    }
+    if (o->verbose)
+        c1_report(o, word, out, s.size, t0, io);
+    if ((!o->keep)) {
+        const int r = SA->remove(in);
+        if (r)
+            io_eprintf(io, "%s: cannot remove %s: %s\n", cmd, word,
+                       sh_strerror(r));
+    }
+    return 0;
+}
+
+int c_compress1(int argc, char **argv, io_t *io) {
+    c1_opt_t o = {NULL, false, false, false, false, 6};
+    for (unsigned i = 0; (i < (sizeof ONE / sizeof ONE[0])); (i++))
+        if ((!strcmp(argv[0], ONE[i].name)))
+            o.k = (&ONE[i]);
+    if (((!o.k) || (!need_abi(io, argv[0]))))
+        return 1;
+    o.dec = o.k->dec;
+    int i = c1_opts(argc, argv, (&o), io);
+    if ((i < 0))
+        return 1;
     if ((i >= argc)) {
         io_eprintf(io, "%s: no file (reading stdin is not supported)\n",
                    argv[0]);
         return 1;
     }
     int st = 0;
-    for (; ((i < argc) && (!sh_intr())); (i++)) {
-        char in[SH_PATH], out[SH_PATH];
-        if ((!sh_resolve(argv[i], in, SH_PATH))) {
-            io_eprintf(io, "%s: %s: bad path\n", argv[0], argv[i]);
+    for (; ((i < argc) && (!sh_intr())); (i++))
+        if (c1_one((&o), argv[0], argv[i], io))
             st = 1;
-            continue;
-        }
-        sgx_stat_t s;
-        if ((!sh_stat(in, (&s)))) {
-            io_eprintf(io, "%s: %s: No such file or directory\n", argv[0],
-                       argv[i]);
-            st = 1;
-            continue;
-        }
-        if (s.is_dir) {
-            io_eprintf(io, "%s: %s: is a directory (use tar)\n", argv[0],
-                       argv[i]);
-            st = 1;
-            continue;
-        }
-        if (dec) {
-            const size_t n = strlen(in);
-            if (ends_with(in, k->ext)) {
-                snprintf(out, sizeof out, "%.*s", (int)(n - strlen(k->ext)),
-                         in);
-            } else if (((k->fmt == SGX_ARC_GZIP) && ends_with(in, ".tgz")))
-                snprintf(out, sizeof out, "%.*s.tar", (int)(n - 4u), in);
-            else if (((k->fmt == SGX_ARC_BZIP2) && ends_with(in, ".tbz2")))
-                snprintf(out, sizeof out, "%.*s.tar", (int)(n - 5u), in);
-            else if (((k->fmt == SGX_ARC_XZ) && ends_with(in, ".txz")))
-                snprintf(out, sizeof out, "%.*s.tar", (int)(n - 4u), in);
-            else {
-                io_eprintf(io, "%s: %s: unknown suffix -- ignored\n", argv[0],
-                           argv[i]);
-                st = 1;
-                continue;
-            }
-        } else {
-            if (ends_with(in, k->ext)) {
-                io_eprintf(io, "%s: %s already has %s suffix -- unchanged\n",
-                           argv[0], argv[i], k->ext);
-                st = 1;
-                continue;
-            }
-            if (((strlen(in) + strlen(k->ext)) >= sizeof out)) {
-                io_eprintf(io, "%s: %s: name too long\n", argv[0], argv[i]);
-                st = 1;
-                continue;
-            }
-            snprintf(out, sizeof out, "%s%s", in, k->ext);
-        }
-        sgx_stat_t o;
-        if (((!force) && sh_stat(out, (&o)))) {
-            io_eprintf(io, "%s: %s already exists (use -f)\n", argv[0], out);
-            st = 1;
-            continue;
-        }
-        const uint32_t t0 = SA->ms();
-        const int e =
-            SA->arc_file((dec ? SGX_ARC_DECOMPRESS : SGX_ARC_COMPRESS),
-                         (dec ? SGX_ARC_AUTO : k->fmt), level, in, out, (&CB));
-        if (e) {
-            io_eprintf(io, "%s: %s: %s\n", argv[0], argv[i], arc_msg(e));
-            st = 1;
-            continue;
-        }
-        if (verbose) {
-            sgx_stat_t a;
-            sh_stat(out, (&a));
-            const uint32_t big = ((dec ? a.size : s.size)),
-                           small = ((dec ? s.size : a.size));
-            io_printf(
-                io, "%s: %lu -> %lu bytes (%u%%), %u.%03u s\n", argv[i],
-                (unsigned long)s.size, (unsigned long)a.size,
-                (big ? (unsigned)(100u -
-                                  (uint32_t)(((uint64_t)small * 100u) / big))
-                     : 0u),
-                (unsigned)((SA->ms() - t0) / 1000u),
-                (unsigned)((SA->ms() - t0) % 1000u));
-        }
-        if ((!keep)) {
-            const int r = SA->remove(in);
-            if (r)
-                io_eprintf(io, "%s: cannot remove %s: %s\n", argv[0], argv[i],
-                           sh_strerror(r));
-        }
-    }
     return st;
 }
 
@@ -348,59 +383,84 @@ static int create(io_t *io, const char *cmd, const char *abs, unsigned kind,
 }
 
 // ---- zip / unzip（Info-ZIP の形） ----
-int c_zip(int argc, char **argv, io_t *io) {
-    if ((!need_abi(io, "zip")))
-        return 1;
-    int i = 1, level = 6;
-    unsigned method = SGX_ARC_DEFLATE;
-    bool quiet = false;
+static const char ZIP_USAGE[] = "usage: zip [-r] [-q] [-0..-9] "
+                                "[-Z store|deflate|bzip2|lzma] archive[.zip] "
+                                "path...\n";
+
+// -Z の名前を方式に。知らない名前なら 99
+static unsigned zip_method(const char *m) {
+    static const struct {
+        const char *name;
+        unsigned method;
+    } M[] = {{"store", SGX_ARC_STORE},
+             {"deflate", SGX_ARC_DEFLATE},
+             {"bzip2", SGX_ARC_BZIP2},
+             {"lzma", SGX_ARC_LZMA}};
+    for (unsigned k = 0; (k < (sizeof M / sizeof M[0])); (k++))
+        if ((!strcmp(m, M[k].name)))
+            return M[k].method;
+    return 99u;
+}
+
+// 字の印（-r -y -q -0..-9）を 1 語読む。知らない字なら知らせて false
+static bool zip_letters(const char *s, int *level, unsigned *method,
+                        bool *quiet, io_t *io) {
+    for (const char *o = s; (*o); (o++)) {
+        if ((((*o) == 'r') || ((*o) == 'y')))
+            continue; // フォルダはいつも中身ごと
+        if (((*o) == 'q'))
+            *quiet = true;
+        else if ((((*o) >= '0') && ((*o) <= '9'))) {
+            *level = (((*o) - '0'));
+            if (((*level) == 0))
+                *method = SGX_ARC_STORE;
+        } else {
+            io_eprintf(io, "%s", ZIP_USAGE);
+            return false;
+        }
+    }
+    return true;
+}
+
+// 印を読む。誤りなら知らせて -1、ほかは書庫の名前の位置
+static int zip_opts(int argc, char **argv, int *level, unsigned *method,
+                    bool *quiet, io_t *io) {
+    int i = 1;
     for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++)) {
         if (((!strcmp(argv[i], "-Z")) && ((i + 1) < argc))) {
             const char *m = argv[(++i)];
-            method = (((!strcmp(m, "store"))
-                           ? SGX_ARC_STORE
-                           : ((!strcmp(m, "deflate"))
-                                  ? SGX_ARC_DEFLATE
-                                  : ((!strcmp(m, "bzip2"))
-                                         ? SGX_ARC_BZIP2
-                                         : ((!strcmp(m, "lzma")) ? SGX_ARC_LZMA
-                                                                 : 99u)))));
-            if ((method == 99u)) {
-                io_eprintf(
-                    io, "zip: -Z %s: use store, deflate, bzip2 or lzma\n", m);
-                return 1;
+            *method = zip_method(m);
+            if (((*method) == 99u)) {
+                io_eprintf(io,
+                           "zip: -Z %s: use store, deflate, bzip2 or lzma\n",
+                           m);
+                return -1;
             }
             continue;
         }
-        for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            if ((((*o) == 'r') || ((*o) == 'y')))
-                continue; // フォルダはいつも中身ごと
-            if (((*o) == 'q'))
-                quiet = true;
-            else if ((((*o) >= '0') && ((*o) <= '9'))) {
-                level = (((*o) - '0'));
-                if ((level == 0))
-                    method = SGX_ARC_STORE;
-            } else {
-                io_eprintf(
-                    io,
-                    "usage: zip [-r] [-q] [-0..-9] [-Z store|deflate|bzip2|lzma] archive[.zip] path...\n");
-                return 1;
-            }
-        }
+        if ((!zip_letters((argv[i] + 1), level, method, quiet, io)))
+            return -1;
     }
+    return i;
+}
+
+int c_zip(int argc, char **argv, io_t *io) {
+    if ((!need_abi(io, "zip")))
+        return 1;
+    int level = 6;
+    unsigned method = SGX_ARC_DEFLATE;
+    bool quiet = false;
+    const int i = zip_opts(argc, argv, (&level), (&method), (&quiet), io);
+    if ((i < 0))
+        return 1;
     if (((argc - i) < 2)) {
-        io_eprintf(
-            io,
-            "usage: zip [-r] [-q] [-0..-9] [-Z store|deflate|bzip2|lzma] archive[.zip] path...\n");
+        io_eprintf(io, "%s", ZIP_USAGE);
         return 1;
     }
     char a[SH_PATH], name[SH_PATH];
-    snprintf(
-        name, sizeof name, "%s%s", argv[i],
-        (strchr((strrchr(argv[i], '/') ? strrchr(argv[i], '/') : argv[i]), '.')
-             ? ""
-             : ".zip"));
+    const char *slash = strrchr(argv[i], '/');
+    snprintf(name, sizeof name, "%s%s", argv[i],
+             (strchr((slash ? slash : argv[i]), '.') ? "" : ".zip"));
     if ((!sh_resolve(name, a, SH_PATH))) {
         io_eprintf(io, "zip: %s: bad path\n", argv[i]);
         return 1;
@@ -408,38 +468,48 @@ int c_zip(int argc, char **argv, io_t *io) {
     return create(io, "zip", a, SGX_ARC_ZIP, method, level, ((argv + i) + 1),
                   ((argc - i) - 1), quiet);
 }
-int c_unzip(int argc, char **argv, io_t *io) {
-    if ((!need_abi(io, "unzip")))
-        return 1;
+
+static const char UNZIP_USAGE[] =
+    "usage: unzip [-l] [-q] [-j] [-o] [-d dir] archive [name...]\n";
+
+typedef struct {
+    bool list, quiet, flat;
+    const char *dest;
+} unzip_opt_t;
+
+// 印を読む。誤りなら知らせて -1、ほかは書庫の名前の位置
+static int unzip_opts(int argc, char **argv, unzip_opt_t *u, io_t *io) {
     int i = 1;
-    bool list = false, quiet = false, flat = false;
-    const char *dest = NULL;
     for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++)) {
         if (((!strcmp(argv[i], "-d")) && ((i + 1) < argc))) {
-            dest = argv[(++i)];
+            u->dest = argv[(++i)];
             continue;
         }
         for (const char *o = (argv[i] + 1); (*o); (o++)) {
             if ((((*o) == 'l') || ((*o) == 'v')))
-                list = true;
+                u->list = true;
             else if (((*o) == 'q'))
-                quiet = true;
+                u->quiet = true;
             else if (((*o) == 'j'))
-                flat = true;
-            else if ((((*o) == 'o') || ((*o) == 'n')))
-                continue;
-            else {
-                io_eprintf(
-                    io,
-                    "usage: unzip [-l] [-q] [-j] [-o] [-d dir] archive [name...]\n");
-                return 1;
+                u->flat = true;
+            else if ((((*o) != 'o') && ((*o) != 'n'))) {
+                io_eprintf(io, "%s", UNZIP_USAGE);
+                return -1;
             }
         }
     }
+    return i;
+}
+
+int c_unzip(int argc, char **argv, io_t *io) {
+    if ((!need_abi(io, "unzip")))
+        return 1;
+    unzip_opt_t u = {false, false, false, NULL};
+    const int i = unzip_opts(argc, argv, (&u), io);
+    if ((i < 0))
+        return 1;
     if ((i >= argc)) {
-        io_eprintf(
-            io,
-            "usage: unzip [-l] [-q] [-j] [-o] [-d dir] archive [name...]\n");
+        io_eprintf(io, "%s", UNZIP_USAGE);
         return 1;
     }
     char a[SH_PATH], d[SH_PATH];
@@ -447,41 +517,65 @@ int c_unzip(int argc, char **argv, io_t *io) {
         io_eprintf(io, "unzip: %s: bad path\n", argv[i]);
         return 1;
     }
-    if (list)
+    if (u.list)
         return list_archive(io, "unzip", a, true);
-    if ((!sh_resolve((dest ? dest : "."), d, SH_PATH))) {
-        io_eprintf(io, "unzip: %s: bad path\n", dest);
+    if ((!sh_resolve((u.dest ? u.dest : "."), d, SH_PATH))) {
+        io_eprintf(io, "unzip: %s: bad path\n", u.dest);
         return 1;
     }
-    return extract(io, "unzip", a, d, ((argv + i) + 1), ((argc - i) - 1), flat,
-                   quiet);
+    return extract(io, "unzip", a, d, ((argv + i) + 1), ((argc - i) - 1),
+                   u.flat, u.quiet);
 }
 
 // ---- 7z（7-Zip の形: 7z a / x / e / l） ----
-int c_7z(int argc, char **argv, io_t *io) {
-    if ((!need_abi(io, "7z")))
-        return 1;
-    if ((argc < 3)) {
-        io_eprintf(
-            io,
-            "usage: 7z a archive.7z path... | 7z x archive [-oDIR] [name...] | 7z e archive [-oDIR] | 7z l archive  (-mx=N: level)\n");
+// 7z a: 書庫の名前の拡張子で形を決めて作る
+static int sz_add(const char *a, char **rest, int nr, int level, io_t *io) {
+    if ((nr < 2)) {
+        io_eprintf(io, "7z: nothing to add\n");
         return 1;
     }
-    const char *cmd = argv[1], *dest = NULL;
-    int level = 6;
-    char *rest[256];
+    unsigned kind = SGX_ARC_7Z, method = SGX_ARC_LZMA;
+    if (ends_with(a, ".zip")) {
+        kind = SGX_ARC_ZIP;
+        method = SGX_ARC_DEFLATE;
+    } else if ((!ends_with(a, ".7z"))) {
+        kind = SGX_ARC_AUTO;
+        method = SGX_ARC_AUTO;
+    }
+    return create(io, "7z", a, kind, method, level, (rest + 1), (nr - 1),
+                  false);
+}
+
+// -oDIR -mx=N -y -r と名前を読む。名前は rest へ
+static int sz_args(int argc, char **argv, const char **dest, int *level,
+                   char **rest) {
     int nr = 0;
     for (int i = 2; (i < argc); (i++)) {
         if ((!strncmp(argv[i], "-o", 2)))
-            dest = ((argv[i] + 2));
-        else if (((!strncmp(argv[i], "-mx=", 4)) ||
-                  (!strncmp(argv[i], "-mx", 3))))
-            level = atoi((argv[i] + ((argv[i][3] == '=') ? 4 : 3)));
+            *dest = ((argv[i] + 2));
+        else if ((!strncmp(argv[i], "-mx", 3))) // -mx=N も -mxN も
+            *level = atoi((argv[i] + ((argv[i][3] == '=') ? 4 : 3)));
         else if (((!strcmp(argv[i], "-y")) || (!strcmp(argv[i], "-r"))))
             continue;
         else if ((nr < 256))
             rest[(nr++)] = argv[i];
     }
+    return nr;
+}
+
+int c_7z(int argc, char **argv, io_t *io) {
+    if ((!need_abi(io, "7z")))
+        return 1;
+    if ((argc < 3)) {
+        io_eprintf(io, "usage: 7z a archive.7z path... | 7z x archive [-oDIR] "
+                       "[name...] | 7z e archive [-oDIR] | 7z l archive  "
+                       "(-mx=N: level)\n");
+        return 1;
+    }
+    const char *cmd = argv[1], *dest = NULL;
+    int level = 6;
+    char *rest[256];
+    const int nr = sz_args(argc, argv, (&dest), (&level), rest);
     if ((!nr)) {
         io_eprintf(io, "7z: no archive\n");
         return 1;
@@ -501,169 +595,175 @@ int c_7z(int argc, char **argv, io_t *io) {
         return extract(io, "7z", a, d, (rest + 1), (nr - 1), (cmd[0] == 'e'),
                        false);
     }
-    if ((!strcmp(cmd, "a"))) {
-        if ((nr < 2)) {
-            io_eprintf(io, "7z: nothing to add\n");
-            return 1;
-        }
-        unsigned kind = SGX_ARC_7Z, method = SGX_ARC_LZMA;
-        if (ends_with(a, ".zip")) {
-            kind = SGX_ARC_ZIP;
-            method = SGX_ARC_DEFLATE;
-        } else if ((!ends_with(a, ".7z"))) {
-            kind = SGX_ARC_AUTO;
-            method = SGX_ARC_AUTO;
-        }
-        return create(io, "7z", a, kind, method, level, (rest + 1), (nr - 1),
-                      false);
-    }
+    if ((!strcmp(cmd, "a")))
+        return sz_add(a, rest, nr, level, io);
     io_eprintf(io, "7z: %s: unknown command (a, x, e, l)\n", cmd);
     return 1;
 }
 
 // ---- tar（GNU tar の形） ----
-int c_tar(int argc, char **argv, io_t *io) {
-    if ((!need_abi(io, "tar")))
-        return 1;
-    char mode = 0;
-    bool verbose = false;
-    unsigned comp = 0xFFu;
-    const char *file = NULL, *dir = NULL;
-    int level = 6;
+typedef struct {
+    char mode;
+    bool verbose;
+    unsigned comp;
+    const char *file, *dir;
+    int level;
     char *rest[256];
-    int nr = 0;
-    for (int i = 1; (i < argc); (i++)) {
-        const char *s = argv[i];
-        if ((!strcmp(s, "--lzma"))) {
-            comp = SGX_ARC_LZMA;
-            continue;
+    int nr;
+} tar_opt_t;
+
+// --lzma --gzip --bzip2 --xz --file= --directory=。当たれば true
+static bool tar_long(tar_opt_t *o, const char *s) {
+    static const struct {
+        const char *name;
+        unsigned comp;
+    } C[] = {{"--lzma", SGX_ARC_LZMA},
+             {"--gzip", SGX_ARC_GZIP},
+             {"--bzip2", SGX_ARC_BZIP2},
+             {"--xz", SGX_ARC_XZ}};
+    for (unsigned k = 0; (k < (sizeof C / sizeof C[0])); (k++))
+        if ((!strcmp(s, C[k].name))) {
+            o->comp = C[k].comp;
+            return true;
         }
-        if ((!strcmp(s, "--gzip"))) {
-            comp = SGX_ARC_GZIP;
-            continue;
-        }
-        if ((!strcmp(s, "--bzip2"))) {
-            comp = SGX_ARC_BZIP2;
-            continue;
-        }
-        if ((!strcmp(s, "--xz"))) {
-            comp = SGX_ARC_XZ;
-            continue;
-        }
-        if ((!strncmp(s, "--file=", 7))) {
-            file = ((s + 7));
-            continue;
-        }
-        if ((!strncmp(s, "--directory=", 12))) {
-            dir = ((s + 12));
-            continue;
-        }
-        const bool opt = (((s[0] == '-') ||
-                           (((i == 1) && s[0]) && strchr("cxtzjJvf", s[0]))));
-        if (((!opt) || (!strcmp(s, "-")))) {
-            if ((nr < 256))
-                rest[(nr++)] = argv[i];
-            continue;
-        }
-        if (((s[0] == '-') && (s[1] == 'C'))) {
-            if (s[2])
-                dir = ((s + 2));
-            else if (((i + 1) < argc))
-                dir = argv[(++i)];
-            continue;
-        }
-        for (const char *o = (s + (s[0] == '-')); (*o); (o++)) {
-            switch ((*o)) {
-            case 'c':
-            case 'x':
-            case 't':
-                mode = (*o);
-                break;
-            case 'z':
-                comp = SGX_ARC_GZIP;
-                break;
-            case 'j':
-                comp = SGX_ARC_BZIP2;
-                break;
-            case 'J':
-                comp = SGX_ARC_XZ;
-                break;
-            case 'v':
-                verbose = true;
-                break;
-            case 'f':
-                if (((i + 1) < argc))
-                    file = argv[(++i)];
-                break;
-            case 'p':
-            case 'o':
-            case 'h':
-                break;
-            default:
-                if ((((*o) >= '0') && ((*o) <= '9'))) {
-                    level = (((*o) - '0'));
-                    break;
-                }
-                io_eprintf(io, "tar: -%c: not supported\n", (*o));
-                return 1;
-            }
-        }
+    if ((!strncmp(s, "--file=", 7))) {
+        o->file = ((s + 7));
+        return true;
     }
-    if (((!mode) || (!file))) {
-        io_eprintf(
-            io,
-            "usage: tar -c|-x|-t [-z|-j|-J|--lzma] [-v] -f archive [-C dir] [path...]\n");
+    if ((!strncmp(s, "--directory=", 12))) {
+        o->dir = ((s + 12));
+        return true;
+    }
+    return false;
+}
+
+// 印の字 1 つ（c x t z j J v f p o h 0..9）。*i は f の値へ進める。
+// 知らない字なら知らせて false
+static bool tar_letter(tar_opt_t *o, char c, int argc, char **argv, int *i,
+                       io_t *io) {
+    if (strchr("cxt", c))
+        o->mode = c;
+    else if ((c == 'z'))
+        o->comp = SGX_ARC_GZIP;
+    else if ((c == 'j'))
+        o->comp = SGX_ARC_BZIP2;
+    else if ((c == 'J'))
+        o->comp = SGX_ARC_XZ;
+    else if ((c == 'v'))
+        o->verbose = true;
+    else if ((c == 'f')) {
+        if ((((*i) + 1) < argc))
+            o->file = argv[(++(*i))];
+    } else if (((c >= '0') && (c <= '9')))
+        o->level = ((c - '0'));
+    else if ((!strchr("poh", c))) {
+        io_eprintf(io, "tar: -%c: not supported\n", c);
+        return false;
+    }
+    return true;
+}
+
+// 引数を 1 つ読む。*i は値へ進める。知らない印なら false
+static bool tar_arg(tar_opt_t *o, int argc, char **argv, int *i, io_t *io) {
+    const char *s = argv[(*i)];
+    if (tar_long(o, s))
+        return true;
+    const bool opt = (((s[0] == '-') ||
+                       ((((*i) == 1) && s[0]) && strchr("cxtzjJvf", s[0]))));
+    if (((!opt) || (!strcmp(s, "-")))) {
+        if ((o->nr < 256))
+            o->rest[(o->nr++)] = argv[(*i)];
+        return true;
+    }
+    if (((s[0] == '-') && (s[1] == 'C'))) {
+        if (s[2])
+            o->dir = ((s + 2));
+        else if ((((*i) + 1) < argc))
+            o->dir = argv[(++(*i))];
+        return true;
+    }
+    // f は *i を進めるので、字の並びは呼ぶ前の s から読む
+    for (const char *c = (s + (s[0] == '-')); (*c); (c++))
+        if ((!tar_letter(o, (*c), argc, argv, i, io)))
+            return false;
+    return true;
+}
+
+// -C dir: パスはそのフォルダから
+static int tar_create_in(tar_opt_t *o, const char *a, io_t *io) {
+    char *base = (char *)sh_alloc(SH_PATH);
+    if (((!base) || (!sh_resolve(o->dir, base, SH_PATH)))) {
+        sh_free(base);
+        io_eprintf(io, "tar: %s: bad path\n", o->dir);
         return 1;
     }
-    char a[SH_PATH], d[SH_PATH];
-    if ((!sh_resolve(file, a, SH_PATH))) {
-        io_eprintf(io, "tar: %s: bad path\n", file);
-        return 1;
-    }
-    if ((mode == 't'))
-        return list_archive(io, "tar", a, verbose);
-    if ((mode == 'x')) {
-        if ((!sh_resolve((dir ? dir : "."), d, SH_PATH))) {
-            io_eprintf(io, "tar: %s: bad path\n", dir);
-            return 1;
-        }
-        return extract(io, "tar", a, d, rest, nr, false, (!verbose));
-    }
-    if ((!nr)) {
-        io_eprintf(io, "tar: refusing to create an empty archive\n");
-        return 1;
-    }
-    if (dir) { // -C dir: パスはそのフォルダから
-        char *base = (char *)sh_alloc(SH_PATH);
-        if (((!base) || (!sh_resolve(dir, base, SH_PATH)))) {
-            sh_free(base);
-            io_eprintf(io, "tar: %s: bad path\n", dir);
-            return 1;
-        }
-        char **p2 = (char **)sh_alloc(((size_t)nr * sizeof(char *)));
-        char (*b2)[SH_PATH] =
-            (char (*)[SH_PATH])sh_alloc(((size_t)nr * SH_PATH));
-        if (((!p2) || (!b2))) {
-            sh_free(base);
-            sh_free(p2);
-            sh_free(b2);
-            io_eprintf(io, "tar: not enough memory\n");
-            return 1;
-        }
-        for (int k = 0; (k < nr); (k++)) {
-            snprintf(b2[k], SH_PATH, "%s/%s", base, rest[k]);
-            p2[k] = b2[k];
-        }
-        const int r = create(
-            io, "tar", a, ((comp == 0xFFu) ? SGX_ARC_AUTO : SGX_ARC_TAR),
-            ((comp == 0xFFu) ? SGX_ARC_AUTO : comp), level, p2, nr, (!verbose));
+    char **p2 = (char **)sh_alloc(((size_t)o->nr * sizeof(char *)));
+    char (*b2)[SH_PATH] =
+        (char (*)[SH_PATH])sh_alloc(((size_t)o->nr * SH_PATH));
+    if (((!p2) || (!b2))) {
         sh_free(base);
         sh_free(p2);
         sh_free(b2);
-        return r;
+        io_eprintf(io, "tar: not enough memory\n");
+        return 1;
     }
-    if ((comp == 0xFFu))
-        return create(io, "tar", a, SGX_ARC_AUTO, SGX_ARC_AUTO, level, rest, nr,
-                      (!verbose)); // 名前から（.tar.gz など）
-    return create(io, "tar", a, SGX_ARC_TAR, comp, level, rest, nr, (!verbose));
+    for (int k = 0; (k < o->nr); (k++)) {
+        snprintf(b2[k], SH_PATH, "%s/%s", base, o->rest[k]);
+        p2[k] = b2[k];
+    }
+    const bool aut = ((o->comp == 0xFFu));
+    const int r = create(io, "tar", a, (aut ? SGX_ARC_AUTO : SGX_ARC_TAR),
+                         (aut ? SGX_ARC_AUTO : o->comp), o->level, p2, o->nr,
+                         (!o->verbose));
+    sh_free(base);
+    sh_free(p2);
+    sh_free(b2);
+    return r;
+}
+
+// 読んだ印のとおりに一覧・展開・作成をする
+static int tar_run(tar_opt_t *o, io_t *io) {
+    char a[SH_PATH], d[SH_PATH];
+    if ((!sh_resolve(o->file, a, SH_PATH))) {
+        io_eprintf(io, "tar: %s: bad path\n", o->file);
+        return 1;
+    }
+    if ((o->mode == 't'))
+        return list_archive(io, "tar", a, o->verbose);
+    if ((o->mode == 'x')) {
+        if ((!sh_resolve((o->dir ? o->dir : "."), d, SH_PATH))) {
+            io_eprintf(io, "tar: %s: bad path\n", o->dir);
+            return 1;
+        }
+        return extract(io, "tar", a, d, o->rest, o->nr, false, (!o->verbose));
+    }
+    if ((!o->nr)) {
+        io_eprintf(io, "tar: refusing to create an empty archive\n");
+        return 1;
+    }
+    if (o->dir)
+        return tar_create_in(o, a, io);
+    if ((o->comp == 0xFFu))
+        return create(io, "tar", a, SGX_ARC_AUTO, SGX_ARC_AUTO, o->level,
+                      o->rest, o->nr, (!o->verbose)); // 名前から（.tar.gz など）
+    return create(io, "tar", a, SGX_ARC_TAR, o->comp, o->level, o->rest, o->nr,
+                  (!o->verbose));
+}
+
+int c_tar(int argc, char **argv, io_t *io) {
+    if ((!need_abi(io, "tar")))
+        return 1;
+    tar_opt_t o;
+    memset((&o), 0, sizeof o);
+    o.comp = 0xFFu;
+    o.level = 6;
+    for (int i = 1; (i < argc); (i++))
+        if ((!tar_arg((&o), argc, argv, (&i), io)))
+            return 1;
+    if (((!o.mode) || (!o.file))) {
+        io_eprintf(io, "usage: tar -c|-x|-t [-z|-j|-J|--lzma] [-v] -f archive "
+                       "[-C dir] [path...]\n");
+        return 1;
+    }
+    return tar_run((&o), io);
 }

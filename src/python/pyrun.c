@@ -2,6 +2,7 @@
 // 複数インスタンス同時実行対応（2026-11-24）: 最大 PY_MAX_INST 本の独立した MicroPython VM を並行実行する。
 // MicroPython のコアは build_micropython/rp2350/libmicropython.a（src/python/Makefile CROSS=1）。
 // 端末は Ruby と同じ rbterm、キーはファイラーが py_key で届ける。
+#include "ipc/ipc.h"
 #include "gfx/gfx_sys.h"
 #include "ruby/rbrun.h"
 #include "ruby/rbchild.h"
@@ -123,7 +124,7 @@ typedef struct {
     struct sgnano_py_socket *socks;
     char sock_err[128];
     char os_err[128];
-    char ime_pend[256];
+    char ime_pend[1024]; // IME が確定した、まだ渡していない字
     unsigned ime_pn, ime_pi;
 } py_inst_t;
 
@@ -174,6 +175,9 @@ static py_slot_t *py_cur_slot(void) {
 static py_inst_t *py_cur(void) {
     py_slot_t *s = py_cur_slot();
     return ((s ? s->inst : NULL));
+}
+const void *py_ipc_owner(void) {
+    return (const void *)py_cur();
 }
 
 // MicroPython コアから mp_state_ctx として呼ばれる（MICROPY_PER_TASK_STATE=1）
@@ -536,6 +540,7 @@ static void py_task(void *arg) {
     s->vm_up = false;
     gc_sweep_all();
     mp_deinit();
+    ipc_close_owner(p); // IPC の口を閉じ、持っていたミューテックスを返す
     // 【2026-12-05、監査・低】ほかの Python だけでなく、Ruby・SGX（シェルを含む）が走っている間は
     // 音を止めない（並行して鳴っている音まで止めていた）。そのときはそれらの終わりが閉じる
     if ((((py_active_count() <= 1u) && (!rb_active())) && (!sgx_active()))) {
@@ -790,6 +795,12 @@ static bool py_rq_mx_ready;
 
 static bool py_start(py_slot_t *s, const char **why) {
     py_inst_t *p = s->inst;
+    // Machine の下回り（rbm_*）が使う状態を先に（2026-12-13。起動して初めての
+    // 実行が Python だと無く、fb_palette などがブート ROM を読み書きしていた）
+    if ((!rb_state_ensure())) {
+        *why = "no PSRAM";
+        return false;
+    }
     if ((!py_rq_mx_ready)) {
         const bool held = vmem_lock_take();
         if ((!py_rq_mx_ready)) {
@@ -902,6 +913,10 @@ static bool py_start(py_slot_t *s, const char **why) {
         *why = "could not start the Python task";
         return false;
     }
+    // シェルの子（22）どうしで時間を分け合う（2026-12-13。背景で CPU を使い切る
+    // 子がいると、後から起こした子が一度も走れなかった）
+    if (s->child)
+        mb_task_set_slice_us((&s->tcb), 10000u);
     s->active = true;
     s->reserved = false;
     return true;

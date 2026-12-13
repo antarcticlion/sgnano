@@ -210,7 +210,7 @@ void pdf_crypt_buf(pdf_doc_t *d, uint32_t num, uint32_t gen, bool str, uint8_t *
 pdf_font_t *pdf_font_get(pdf_doc_t *d, pdf_obj_t *ref_or_dict);
 void pdf_font_free_all(pdf_doc_t *d);
 // 1 字ぶんを読む。s の頭から字の符号を取り、使ったバイト数を返す（0 で終わり）
-uint32_t pdf_font_next(pdf_font_t *f, const uint8_t *s, uint32_t n,
+uint32_t pdf_font_next(const pdf_font_t *f, const uint8_t *s, uint32_t n,
                        uint32_t *code);
 float pdf_font_width(pdf_font_t *f, uint32_t code); // 1000 分の 1
 // 字の輪郭を dev のパスへ（m は字の空間 1000 単位 -> 画素）。輪郭が無ければ false（代わりの文字で描く）

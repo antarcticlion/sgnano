@@ -5,6 +5,7 @@ Usage:
   python3 scripts/measure_core0.py [--port /dev/ttyACM0] [--repeat 3]
 """
 import argparse, os, re, sys, time, serial
+import testapp_dev
 
 def send_cmd(s, c, wait=0.8):
     s.reset_input_buffer()
@@ -84,7 +85,7 @@ def sample_corestat(s, num_samples=3):
     return avg
 
 def list_testapps(s):
-    t = send_cmd(s, 'LIST S:/testapp', 2.0)
+    t = send_cmd(s, 'LIST S:/testapp/sgx', 2.0)
     apps = []
     for l in t.split('\n'):
         f = l.split('\t')
@@ -100,6 +101,7 @@ def main():
     p.add_argument('--port', default='/dev/ttyACM0')
     p.add_argument('--baud', type=int, default=921600)
     args = p.parse_args()
+    testapp_dev.ensure(('sgx',))
 
     try:
         s = serial.Serial(args.port, args.baud, timeout=0.1)
@@ -141,7 +143,7 @@ def main():
 
     # 2. Run each mode app
     for i, app in enumerate(apps, 1):
-        path = f"S:/testapp/{app}"
+        path = f"S:/testapp/sgx/{app}"
         sound = "VGM (YM2151)" if "_vgm" in app else ("MP3" if "_mp3" in app else "None")
         print(f"[{i:2d}/{len(apps)}] {app:<16} ({sound}) ... ", end='', flush=True)
 

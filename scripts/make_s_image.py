@@ -10,6 +10,8 @@ docs/release/RELEASE_PROCESS.md §4 の 5 の手順を道具にしたもの:
   3. 試しの VGM（testapp/vgmchips）は scripts/make_test_vgm.py で作り直したものにそろえる。
   4. SystemSettings/FileTypes.cfg に FILETYPES_ADD の行を足す（同じ拡張子の行が無いときだけ）。
   5. 日時は 2026-10-04 12:00（日本時間）にそろえ、fsck.fat -n が通ることを確かめる。
+  6. testapp を種類ごとの 7z にまとめる（2026-12-11、make_testapp_7z.py）。前の版の像がもう書庫なら、
+     始めに平文へ戻してから 1〜5 を行う。
 
 mtools はシステムに入れず、`apt-get download mtools` を展開したものを --mtools で渡す。
 """
@@ -20,6 +22,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+import make_testapp_7z
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -92,6 +96,38 @@ def sha(p):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def unpack_testapp(tree, img, m, mt):
+    """像の testapp が種類ごとの 7z なら、平文に戻す（tree と像の両方）"""
+    top = os.path.join(tree, 'testapp')
+    arcs = [f for f in sorted(os.listdir(top)) if f.endswith('.7z')]
+    if not arcs:
+        return
+    for f in arcs:
+        k = f[:-3]
+        d = os.path.join(top, k) if k in ('sgcalc_demo', 'vgmchips') else top
+        os.makedirs(d, exist_ok=True)
+        subprocess.run(['7z', 'x', '-y', '-o' + d, os.path.join(top, f)],
+                       check=True, stdout=subprocess.DEVNULL)
+        os.remove(os.path.join(top, f))
+    m(mt('mdeltree'), '-i', img, '::/testapp')
+    m(mt('mcopy'), '-s', '-m', '-i', img, top, '::/')
+
+
+def pack_testapp(work, img, m, mt):
+    """像の testapp を種類ごとの 7z と平文の 2 本に置き換える"""
+    src = os.path.join(work, 'ta')
+    out = os.path.join(work, 'ta7z')
+    os.mkdir(src)
+    m(mt('mcopy'), '-s', '-n', '-m', '-i', img, '::/testapp/', src)
+    names = make_testapp_7z.pack(os.path.join(src, 'testapp'), out)
+    m(mt('mdeltree'), '-i', img, '::/testapp')
+    m(mt('mmd'), '-i', img, '::/testapp')
+    for n in names:
+        p = os.path.join(out, n)
+        subprocess.run(['touch', '-d', STAMP, p], check=True)
+        m(mt('mcopy'), '-m', '-i', img, p, '::/testapp/' + n)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('base')
@@ -113,6 +149,8 @@ def main():
     os.mkdir(tree)
     shutil.copyfile(a.base, a.out)
     m(mt('mcopy'), '-s', '-n', '-m', '-i', a.out, '::/', tree + '/')
+
+    unpack_testapp(tree, a.out, m, mt)
 
     # 元の索引（名前 -> 道）
     idx = {}
@@ -209,6 +247,7 @@ def main():
             bad.append(rel)
     if bad:
         sys.exit('照らし合わせが合わない: %s' % bad)
+    pack_testapp(work, a.out, m, mt)
     r = subprocess.run(['/sbin/fsck.fat', '-n', a.out], capture_output=True, text=True)
     print(r.stdout.strip().splitlines()[-1] if r.stdout else '', 'fsck rc', r.returncode)
     if r.returncode:

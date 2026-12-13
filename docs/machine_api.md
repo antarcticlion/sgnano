@@ -134,6 +134,40 @@ Compression and archives (SGX ABI 5.12, `src/archive/`). Formats: `STORE` `DEFLA
 
 Constants: Ruby `Machine::Archive::GZIP` etc., Python `machine.Archive.GZIP` etc., BASIC `Machine.ARC_GZIP` etc.
 
+## POSIX IPC (`Machine::SharedMemory` … / `machine.SharedMemory` … / `Machine.Shm*` …, 2026-12-12)
+
+Shared memory, message queues, named semaphores and named mutexes, shared between programs by name
+(SGX ABI 5.42, `src/ipc/`; see `docs/sgx_abi.md` §5.54). Every language, SGX and the shell commands
+(`ipcs` `ipcrm` `shm` `mq` `sem`) see the same names. Names: 1–31 printable ASCII characters without
+space and `/` (a leading `/` is ignored); one name space per kind; 32 names in all. Named objects stay
+until unlinked; a program's handles are closed (and its mutexes released) when it ends.
+Timeouts are in seconds: nil / None / omitted = wait forever, 0 = do not wait. ESC (or `ends`) stops a wait.
+Errors raise `RuntimeError` (Ruby; bad arguments `ArgumentError`) / `OSError` (Python; `ValueError`);
+BASIC returns a negative number (`Machine.IPC_NOENT` etc.).
+
+| Ruby | Python | BASIC | Notes |
+|---|---|---|---|
+| `s = Machine::SharedMemory.open(name[, size[, flags]])` | `s = machine.SharedMemory(name[, size[, flags]])` | `s = Machine.ShmOpen(name$[, size[, flags]])` | flags default: CREAT when size > 0, else open only. Up to 2 MB, zero-filled |
+| `s.size` / `s.address` | `s.size()` / `s.address()` | `Machine.ShmSize(s)` / `ShmAddress(s)` | the address is the same for every program |
+| `s.read([off[, len]])` / `s.write(off, str)` | `s.read([off[, n]])` / `s.write(off, data)` | `a$ = Machine.ShmRead(s, off[, len])` / `Machine.ShmWrite s, off, a$` | BASIC strings: up to 255 bytes |
+| — | — | `Machine.ShmPeek(s, off)` / `Machine.ShmPoke s, off, byte` | one byte |
+| `q = Machine::MessageQueue.open(name[, maxmsg[, msgsize[, flags]]])` | `q = machine.MessageQueue(name[, maxmsg[, msgsize[, flags]]])` | `q = Machine.MqOpen(name$[, maxmsg[, msgsize[, flags]]])` | created if missing (0 = 10 messages of 256 bytes) |
+| `q.send(str[, prio[, timeout]])` → true / false | `q.send(data[, prio[, timeout]])` → True / False | `r = Machine.MqSend(q, a$[, prio[, timeout]])` | prio 0–31; false / `IPC_TIMEDOUT` when full after the timeout |
+| `q.receive([timeout])` → `[str, prio]` / nil | `q.receive([timeout])` → `(bytes, prio)` / None | `a$ = Machine.MqReceive(q[, timeout])`, then `Machine.IpcStatus` (0 = got one), `MqPrio`, `MqLength` | highest priority first, FIFO within a priority |
+| `q.attr` → `{maxmsg:, msgsize:, curmsgs:}` | `q.attr()` → dict | `Machine.MqCount(q)` / `MqMaxMsg(q)` / `MqMsgSize(q)` | |
+| `m = Machine::Semaphore.open([name[, value[, flags]]])` | `machine.Semaphore([name[, value[, flags]]])` | `Machine.SemOpen([name$[, value[, flags]]])` | no name = private to the program |
+| `m.wait([timeout])` → bool / `m.post` / `m.value` | `.wait([t])` / `.post()` / `.value()` | `Machine.SemWait(m[, t])` (0 = got it) / `SemPost m` / `SemValue(m)` | |
+| `x = Machine::Mutex.open([name[, flags]])` | `machine.Mutex([name[, flags]])` | `Machine.MutexOpen([name$[, flags]])` | recursive within the locking task (unlock as many times as locked); only that task may unlock it |
+| `x.lock([timeout])` → bool / `x.unlock` / `x.synchronize { }` | `.lock([t])` / `.unlock()` / `with x:` | `Machine.MutexLock(x[, t])` (0 = got it) / `MutexUnlock x` | |
+| `obj.close` / `obj.closed?` | `obj.close()` | `Machine.IpcClose h` | |
+| `Machine::SharedMemory.unlink(name)` (each class) / `Machine::IPC.unlink(name[, kind])` | `machine.SharedMemory.unlink(name)` / `machine.IPC.unlink(name[, kind])` | `Machine.IpcUnlink name$[, kind]` | open handles keep working; kind 0 = any |
+| `Machine::IPC.list` → Array of Hash | `machine.IPC.list()` → list of dict | `n = Machine.IpcList`, then `IpcName(i)` `IpcKind(i)` `IpcRefs(i)` `IpcSize(i)` `IpcCount(i)` `IpcValue(i)` `IpcUnlinked(i)` | keys `kind` `name` `refs` `unlinked` `size` `maxmsg` `curmsgs` `value`; `kind` is `:shm` `:mq` `:sem` `:mutex` (Ruby), `"shm"` … (Python), the `IPC_*` number (BASIC) |
+
+Constants: `Machine::IPC::SHM` `MQ` `SEM` `MUTEX` `CREAT` `EXCL`, `machine.IPC.SHM` …,
+BASIC `Machine.IPC_SHM` … `IPC_CREAT` `IPC_EXCL` `IPC_TIMEDOUT` `IPC_NOENT` `IPC_EXIST`.
+Samples: `samples/ipc/` (`counter` `send` `recv` `hold` in each language, `ipctest.rb`, and the mixed
+shell scripts `s2.csh`–`s5.csh` (run from `S:/ipc` with `source`) together with `S:/bin/ipctest.sgx`).
+
 ## MIDI (`Machine::MIDI` / `machine.MIDI` / `Machine.Midi*`)
 
 C ボードの DIN MIDI（UART1 GP42/43、31250 8N1）と USB MIDI ホスト。
@@ -290,7 +324,7 @@ M7（画面モード 8・9、2026-11-29）は BG0〜3 のうち 1 面のアフ�
 | `palette(i[,r,g,b])` | ✓ | `BmPalette` |
 | `read(off,n)` / `write(off,s)` | ✓ | `BmRead(off,n)` / `BmWrite off,s$` (past the end: cut off, returns the count written) |
 
-## Primitive drawing (2026-11-13, ABI 5.3)
+## Primitive drawing (2026-11-13, `SPEC_gfx.md`)
 
 The same methods on `Machine.fb` (FrameBuffer), `Machine.bitmap` (Bitmap, mode 7) and `Machine::Image`.
 Ruby / Python return the surface from the state and drawing methods, so calls chain (`fb.pen(c).brush(c2).ellipse(...)`).

@@ -164,12 +164,16 @@ static int32_t dib_stride(unsigned fmt, int32_t w, unsigned nb) {
     }
 }
 
-static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
-    const int t = (int)mp_obj_get_int(all[0]);
-    const int op = (int)mp_obj_get_int(all[1]);
-    const mp_obj_t *a = ((all + 2));
-    const size_t n = ((n_all - 2u));
-    // 描く先を使わない口
+// gfx の口を組ごとに分けた関数。受け持たない op なら MP_OBJ_NULL を返す
+typedef mp_obj_t (*gfx_op_fn_t)(int t, gfx_dc_t *dc, int op,
+                                 const mp_obj_t *a, size_t n);
+
+// 画像の番号だけで済む口（描く先を使わない）
+static mp_obj_t gfx_op_image(int t, gfx_dc_t *dc, int op, const mp_obj_t *a,
+                             size_t n) {
+    (void)t;
+    (void)dc;
+    (void)n;
     switch (op) {
     case G_RESET:
         gfx_sys_reset(t);
@@ -270,9 +274,17 @@ static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
         return mp_obj_new_tuple(3, r);
     }
     default:
-        break;
+        return MP_OBJ_NULL;
     }
-    gfx_dc_t *dc = dc_of(t);
+    return mp_const_none;
+}
+
+// ペン・ブラシ・文字の飾り・切り抜き・変換行列
+static mp_obj_t gfx_op_state(int t, gfx_dc_t *dc, int op, const mp_obj_t *a,
+                             size_t n) {
+    (void)t;
+    (void)dc;
+    (void)n;
     switch (op) {
     case G_RGB:
         return mp_obj_new_int((mp_int_t)gfx_rgb(
@@ -349,6 +361,19 @@ static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
                                              : ((mp_float_t)m[i] / 256)));
         return mp_obj_new_tuple(6, r);
     }
+    default:
+        return MP_OBJ_NULL;
+    }
+    return mp_const_none;
+}
+
+// 線・図形
+static mp_obj_t gfx_op_shape(int t, gfx_dc_t *dc, int op, const mp_obj_t *a,
+                             size_t n) {
+    (void)t;
+    (void)dc;
+    (void)n;
+    switch (op) {
     case G_MOVE_TO:
         gfx_move_to(dc, I(a, n, 0, 0), I(a, n, 1, 0));
         break;
@@ -438,6 +463,19 @@ static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
         m_del(uint32_t, counts, nc);
         break;
     }
+    default:
+        return MP_OBJ_NULL;
+    }
+    return mp_const_none;
+}
+
+// パスと転送（BitBlt・StretchBlt・DIB）
+static mp_obj_t gfx_op_path_blit(int t, gfx_dc_t *dc, int op, const mp_obj_t *a,
+                                 size_t n) {
+    (void)t;
+    (void)dc;
+    (void)n;
+    switch (op) {
     case G_BEGIN_PATH:
         gfx_path_begin(dc);
         break;
@@ -513,6 +551,19 @@ static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
                      (unsigned)I(a, n, 9, GFX_SRCCOPY));
         break;
     }
+    default:
+        return MP_OBJ_NULL;
+    }
+    return mp_const_none;
+}
+
+// 文字とフォント
+static mp_obj_t gfx_op_text(int t, gfx_dc_t *dc, int op, const mp_obj_t *a,
+                            size_t n) {
+    (void)t;
+    (void)dc;
+    (void)n;
+    switch (op) {
     case G_FONT:
         gfx_sys_font(t, (unsigned)I(a, n, 0, GFX_FONT_ROM), I(a, n, 1, 16),
                      (unsigned)I(a, n, 2, GFX_FW_NORMAL),
@@ -600,6 +651,19 @@ static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
         mp_obj_t r[2] = {mp_obj_new_int(w), mp_obj_new_int(h)};
         return mp_obj_new_tuple(2, r);
     }
+    default:
+        return MP_OBJ_NULL;
+    }
+    return mp_const_none;
+}
+
+// 点と画像の塗りつぶし
+static mp_obj_t gfx_op_pixel(int t, gfx_dc_t *dc, int op, const mp_obj_t *a,
+                             size_t n) {
+    (void)t;
+    (void)dc;
+    (void)n;
+    switch (op) {
     case G_PSET:
         gfx_pset(dc, I(a, n, 0, 0), I(a, n, 1, 0), (uint32_t)I(a, n, 2, 0));
         break;
@@ -622,8 +686,29 @@ static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
         break;
     }
     default:
-        mp_raise_ValueError(MP_ERROR_TEXT("unknown drawing operation"));
+        return MP_OBJ_NULL;
     }
     return mp_const_none;
+}
+
+static mp_obj_t m_gfx(size_t n_all, const mp_obj_t *all) {
+    const int t = (int)mp_obj_get_int(all[0]);
+    const int op = (int)mp_obj_get_int(all[1]);
+    const mp_obj_t *a = ((all + 2));
+    const size_t n = ((n_all - 2u));
+    // 描く先を使わない口
+    mp_obj_t r = gfx_op_image(t, NULL, op, a, n);
+    if ((r != MP_OBJ_NULL))
+        return r;
+    gfx_dc_t *dc = dc_of(t);
+    static const gfx_op_fn_t groups[] = {gfx_op_state, gfx_op_shape,
+                                         gfx_op_path_blit, gfx_op_text,
+                                         gfx_op_pixel};
+    for (size_t i = 0; (i < (sizeof groups / sizeof groups[0])); (i++)) {
+        r = groups[i](t, dc, op, a, n);
+        if ((r != MP_OBJ_NULL))
+            return r;
+    }
+    mp_raise_ValueError(MP_ERROR_TEXT("unknown drawing operation"));
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(machine_gfx_obj, 2, 16, m_gfx);

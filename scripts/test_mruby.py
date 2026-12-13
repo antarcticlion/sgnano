@@ -37,12 +37,14 @@ def build():
             'third_party/miniz/miniz_tinfl.c',
             'src/ruby/mrb/rbkernel_mrb.c', 'src/ruby/mrb/rbfile_mrb.c',
             'src/ruby/mrb/rbtime_mrb.c', 'src/ruby/rbterm.c', 'scripts/host_mruby/text_host.c',
-            'third_party/mrubyc/src/alloc.c']
+            'third_party/mrubyc/src/alloc.c',
+            # POSIX IPC（2026-12-12）: Machine::SharedMemory など。下回りは pthread（scripts/host_ipc）
+            'src/ruby/mrb/rbipc_mrb.c', 'src/ipc/ipc.c', 'scripts/host_ipc/ipc_port_host.c']
     inc = [os.path.join(OUT, 'include'), os.path.join(SRC, 'include'), os.path.join(SRC, 'mrbgems/mruby-task/include'),
            os.path.join(ROOT, 'src/ruby'), os.path.join(ROOT, 'src'),
            os.path.join(ROOT, 'third_party/mrubyc/src'), os.path.join(ROOT, 'src/ruby/hal'),
            os.path.join(ROOT, 'third_party'), os.path.join(ROOT, 'third_party/miniz'), os.path.join(ROOT, 'scripts/host_gfx/include'),
-           os.path.join(ROOT, 'third_party/libwebp')]
+           os.path.join(ROOT, 'third_party/libwebp'), os.path.join(ROOT, 'sdk/sgx/include')]
     # libwebp（2026-12-05、gfx の WebP）は host_gfx/build.sh と同じ形で 1 回だけ組む
     webp = os.path.join(MR, 'webp')
     if not os.path.exists(os.path.join(webp, 'libwebp.a')):
@@ -50,7 +52,7 @@ def build():
         if not os.path.exists(os.path.join(webp, 'libwebp.a')):
             print(f'NG  libwebp build failed\n{r.stderr[-2000:]}')
             return None
-    cmd = ['gcc', '-O1', '-g', '-w', '-DSGNANO_HOST_TEST'] + DEFS + ['-I' + i for i in inc] + [os.path.join(ROOT, s) for s in srcs] + [lib, os.path.join(webp, 'libwebp.a'), '-lm', '-o', exe]
+    cmd = ['gcc', '-O1', '-g', '-w', '-DSGNANO_HOST_TEST', '-DIPC_HOST'] + DEFS + ['-I' + i for i in inc] + [os.path.join(ROOT, s) for s in srcs] + [lib, os.path.join(webp, 'libwebp.a'), '-lm', '-lpthread', '-o', exe]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         print(f'NG  build failed\n{r.stderr[-3000:]}')
@@ -167,6 +169,12 @@ puts "require: all ok"
             ok = r.returncode == 0 and lines and lines[-1] == last and not any(l.startswith('NG') for l in lines)
             bad = bad or not ok
             print(('OK' if ok else 'NG') + f'  {name}.rb' + ('' if ok else f'  rc={r.returncode} last={lines[-3:] if lines else None} err={r.stderr[-300:]!r}'))
+    # POSIX IPC（2026-12-12）: Machine::SharedMemory・MessageQueue・Semaphore・Mutex・IPC
+    with tempfile.TemporaryDirectory() as td:
+        r = run(exe, os.path.join(ROOT, 'samples/ipc/ipctest.rb'), td)
+        ok = (r.returncode == 0) and ('ipctest: all ok' in r.stdout)
+        bad = bad or not ok
+        print(('OK' if ok else 'NG') + '  ipctest.rb' + ('' if ok else f'  rc={r.returncode} out={r.stdout[-600:]!r} err={r.stderr[-300:]!r}'))
     # exec（2026-11-03）: コマンドの終了番号で mruby を終える（ホストは exit、実機は longjmp）
     with tempfile.TemporaryDirectory() as td:
         r = run(exe, os.path.join(ROOT, 'samples/ruby/exec.rb'), td)

@@ -338,7 +338,7 @@ bool fpng_open(const char *path, const char **why) {
         *why = "busy";
         return false;
     }
-    if (((!app_fb_is_allocated()) && (!app_fb_alloc(0u)))) {
+    if (((!app_fb_is_allocated()) && (!app_fb_alloc(0u, 0u)))) {
         *why = "no PSRAM for framebuffer";
         return false;
     }

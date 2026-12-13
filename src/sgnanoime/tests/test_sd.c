@@ -24,6 +24,7 @@ static void show_cands(sgime_t *ime, const char *text) {
 
 int main(void) {
     remove("host_sd/SystemSettings/SgnanoIME/learn.dat");
+    remove("host_sd/SystemSettings/SgnanoIME/learn.log");
     sgime_io_t *io = sgime_io_host_open("host_sd");
     if ((!io)) {
         fprintf(stderr, "host io failed\n");

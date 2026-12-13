@@ -174,6 +174,7 @@ int main(int argc, char **argv) {
     // 学習: 「かんじ」で 0 番でない候補を選び、保存して読み直す。
     printf("\n== learning test ==\n");
     remove("host_sd/SystemSettings/SgnanoIME/learn.dat");
+    remove("host_sd/SystemSettings/SgnanoIME/learn.log");
     sgime_io_t *io = sgime_io_host_open("host_sd");
     sgime_config_t cfg2 = {0};
     cfg2.dict = dict;

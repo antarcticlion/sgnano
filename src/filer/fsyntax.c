@@ -240,13 +240,11 @@ static bool starts(const uint8_t *cp, unsigned n, unsigned i, const char *s) {
     return true;
 }
 
-uint8_t syn_classify(unsigned lang, const uint8_t *cp, unsigned n,
-                     uint8_t state, uint8_t *k) {
-    memset(k, SYN_K_PLAIN, n);
-    if (((lang == SYN_NONE) || (lang >= SYN_LANGS)))
-        return 0;
+// 前の行から続く状態（C の注釈・Python の三重の引用符・Ruby の =begin）を
+// 読み終える。この行で終わるならその状態を返し、続きを読むなら -1（*pi に次の位置）
+static int resume_state(const uint8_t *cp, unsigned n, uint8_t state,
+                        uint8_t *k, unsigned *pi) {
     unsigned i = 0;
-    // 行をまたぐ状態の続き
     if ((state == SYN_S_C_COMMENT)) {
         while (((i < n) && (!starts(cp, n, i, "*/"))))
             k[(i++)] = SYN_K_COMMENT;
@@ -254,7 +252,6 @@ uint8_t syn_classify(unsigned lang, const uint8_t *cp, unsigned n,
             return SYN_S_C_COMMENT;
         k[i] = ((k[(i + 1)] = SYN_K_COMMENT));
         i += 2;
-        state = 0;
     } else if (((state == SYN_S_PY_SQ3) || (state == SYN_S_PY_DQ3))) {
         const char *q = (((state == SYN_S_PY_SQ3) ? "'''" : "\"\"\""));
         while (((i < n) && (!starts(cp, n, i, q))))
@@ -263,184 +260,243 @@ uint8_t syn_classify(unsigned lang, const uint8_t *cp, unsigned n,
             return state;
         mark(k, i, (i + 3), SYN_K_STRING);
         i += 3;
-        state = 0;
     } else if ((state == SYN_S_RB_BEGIN)) {
         mark(k, 0, n, SYN_K_COMMENT);
         return ((starts(cp, n, 0, "=end") ? 0 : SYN_S_RB_BEGIN));
     }
+    *pi = i;
+    return -1;
+}
+
+// 文字列（BASIC は " だけで逃がし \\ が無い。Ruby は ` も）。次に読む位置を返す
+static unsigned scan_string(unsigned lang, const uint8_t *cp, unsigned n,
+                            unsigned i, uint8_t *k) {
+    const uint8_t c = cp[i];
+    unsigned j = ((i + 1));
+    while (((j < n) && (cp[j] != c))) {
+        if (((cp[j] == '\\') && (lang != SYN_BASIC)))
+            j++;
+        j++;
+    }
+    if ((j > n))
+        j = n;
+    mark(k, i, ((j < n) ? (j + 1) : n), SYN_K_STRING);
+    return (((j < n) ? (j + 1) : n));
+}
+
+// C の前処理（行頭の # から行末まで。中の文字列・注釈はそのまま前処理の色）。
+// 次に読む位置を返す
+static unsigned scan_preproc(const uint8_t *cp, unsigned n, unsigned i,
+                             uint8_t *k) {
+    unsigned j = i;
+    while (((j < n) && ((cp[j] == ' ') || (cp[j] == '\t'))))
+        j++;
+    if (((j >= n) || (cp[j] != '#')))
+        return i;
+    while ((((j < n) && (!starts(cp, n, j, "//"))) &&
+            (!starts(cp, n, j, "/*")))) {
+        // 文字列の中の // や /* は注釈ではない（#define X "a/*b"。
+        // 行をまたぐ状態の追跡と同じ読み方にする）
+        if (((cp[j] == '"') || (cp[j] == '\''))) {
+            const unsigned e = scan_string(SYN_C, cp, n, j, k);
+            mark(k, j, e, SYN_K_PREPROC);
+            j = e;
+            continue;
+        }
+        k[(j++)] = SYN_K_PREPROC;
+    }
+    return j;
+}
+
+// open（長さ len）で始まり close で終わる塊（C の /* */・三重の引用符）に
+// 色 v を付ける。行の中で閉じたら true（*pi に閉じたあとの位置）、
+// 閉じなければ行末まで
+static bool scan_block(const uint8_t *cp, unsigned n, unsigned *pi,
+                       unsigned len, const char *close, uint8_t v,
+                       uint8_t *k) {
+    const unsigned i = (*pi);
+    unsigned j = ((i + len));
+    while (((j < n) && (!starts(cp, n, j, close))))
+        j++;
+    if ((j >= n)) {
+        mark(k, i, n, v);
+        return false;
+    }
+    const unsigned end = ((j + (unsigned)strlen(close)));
+    mark(k, i, end, v);
+    *pi = end;
+    return true;
+}
+
+// 数の始まりか（16 進・小数・指数・型の後ろの字。BASIC の &H も）
+static bool number_start(unsigned lang, const uint8_t *cp, unsigned n,
+                         unsigned i) {
+    const uint8_t c = cp[i];
+    if (is_digit(c))
+        return true;
+    if ((((c == '.') && ((i + 1) < n)) && is_digit(cp[(i + 1)])))
+        return true;
+    return (((((lang == SYN_BASIC) && (c == '&')) && ((i + 1) < n)) &&
+             ((cp[(i + 1)] == 'H') || (cp[(i + 1)] == 'h'))));
+}
+
+// Python の飾り（@名前）か、Ruby の記号（:名前。:: の後ろは除く）の始まりか
+static bool sym_start(unsigned lang, const uint8_t *cp, unsigned n,
+                      unsigned i) {
+    const uint8_t c = cp[i];
+    if (((lang == SYN_PYTHON) && (c == '@')))
+        return true;
+    if ((((lang != SYN_RUBY) || (c != ':')) || ((i + 1) >= n)))
+        return false;
+    if ((!((cp[(i + 1)] == '_') ||
+           ((unsigned)((cp[(i + 1)] | 0x20u) - 'a') < 26u))))
+        return false;
+    return (!((i > 0) && (cp[(i - 1)] == ':')));
+}
+
+// 名前の種類: 予約語・定数・型と組み込み・ふつう
+static uint8_t word_class(unsigned lang, const char *w, unsigned l) {
+    const bool nocase = ((lang == SYN_BASIC));
+    const char *const *kw = BAS_KW;
+    const char *const *ty = BAS_TYPE;
+    const char *const *co = NULL;
+    if ((lang == SYN_C)) {
+        kw = C_KW;
+        ty = C_TYPE;
+        co = C_CONST;
+    } else if ((lang == SYN_RUBY)) {
+        kw = RB_KW;
+        ty = RB_TYPE;
+        co = RB_CONST;
+    } else if ((lang == SYN_PYTHON)) {
+        kw = PY_KW;
+        ty = PY_TYPE;
+        co = PY_CONST;
+    }
+    if (in_list(kw, w, nocase))
+        return SYN_K_KEYWORD;
+    if ((co && in_list(co, w, nocase)))
+        return SYN_K_CONST;
+    if (in_list(ty, w, nocase))
+        return SYN_K_TYPE;
+    if ((((lang == SYN_RUBY) && (w[0] >= 'A')) && (w[0] <= 'Z')))
+        return SYN_K_TYPE; // 定数・クラスの名前
+    if (((((lang == SYN_C) && (l > 2)) && (w[(l - 2)] == '_')) &&
+         (w[(l - 1)] == 't')))
+        return SYN_K_TYPE; // xxx_t
+    return SYN_K_PLAIN;
+}
+
+// 名前を読んで色を付ける（*pi に次の位置）。
+// BASIC の REM なら行末まで注釈にして true
+static bool scan_word(unsigned lang, const uint8_t *cp, unsigned n,
+                      unsigned *pi, uint8_t *k) {
+    const unsigned i = (*pi);
+    unsigned j = i;
+    while (((j < n) && (is_ident(cp[j]) || (cp[j] > 0x7Fu))))
+        j++;
+    if ((((lang == SYN_RUBY) && (j < n)) && ((cp[j] == '?') || (cp[j] == '!'))))
+        j++; // defined? empty? map!
+    if ((((lang == SYN_BASIC) && (j < n)) &&
+         (((cp[j] == '$') || (cp[j] == '%')) || (cp[j] == '#'))))
+        j++; // CHR$ A%
+    char w[24];
+    const unsigned l = ((j - i));
+    if ((l < sizeof w)) {
+        for (unsigned q = 0; (q < l); (q++))
+            w[q] = (((cp[(i + q)] < 0x80u) ? (char)cp[(i + q)] : '?'));
+        w[l] = 0;
+        mark(k, i, j, word_class(lang, w, l));
+        if (((lang == SYN_BASIC) && (!strcasecmp(w, "REM")))) {
+            mark(k, i, n, SYN_K_COMMENT); // BASIC の REM は行末まで注釈
+            return true;
+        }
+    }
+    *pi = j;
+    return false;
+}
+
+// 名前のように続く字（. と、Ruby のインスタンス変数なら @ も）を読み、
+// 色 v を付ける
+static unsigned scan_name_like(const uint8_t *cp, unsigned n, unsigned i,
+                               uint8_t extra, uint8_t v, uint8_t *k) {
+    unsigned j = ((i + 1));
+    while (((j < n) && (is_ident(cp[j]) || (cp[j] == extra))))
+        j++;
+    mark(k, i, j, v);
+    return j;
+}
+
+uint8_t syn_classify(unsigned lang, const uint8_t *cp, unsigned n,
+                     uint8_t state, uint8_t *k) {
+    memset(k, SYN_K_PLAIN, n);
+    if (((lang == SYN_NONE) || (lang >= SYN_LANGS)))
+        return 0;
+    unsigned i = 0;
+    const int r = resume_state(cp, n, state, k, (&i)); // 行をまたぐ状態の続き
+    if ((r >= 0))
+        return (uint8_t)r;
     if ((((lang == SYN_RUBY) && (i == 0)) && starts(cp, n, 0, "=begin"))) {
         mark(k, 0, n, SYN_K_COMMENT);
         return SYN_S_RB_BEGIN;
     }
-    // C の前処理（行頭の # から行末まで。中の文字列・注釈はそのまま前処理の色）
-    if ((lang == SYN_C)) {
-        unsigned j = i;
-        while (((j < n) && ((cp[j] == ' ') || (cp[j] == '\t'))))
-            j++;
-        if (((j < n) && (cp[j] == '#'))) {
-            while ((((j < n) && (!starts(cp, n, j, "//"))) &&
-                    (!starts(cp, n, j, "/*"))))
-                k[(j++)] = SYN_K_PREPROC;
-            i = j;
-        }
-    }
+    if ((lang == SYN_C))
+        i = scan_preproc(cp, n, i, k);
     bool line_start = true; // BASIC の行番号（行の頭の数）
     while ((i < n)) {
         const uint8_t c = cp[i];
-        // 注釈
-        if (((lang == SYN_C) && starts(cp, n, i, "//"))) {
+        // 行末までの注釈
+        if (((((lang == SYN_C) && starts(cp, n, i, "//")) ||
+              (((lang == SYN_RUBY) || (lang == SYN_PYTHON)) && (c == '#'))) ||
+             ((lang == SYN_BASIC) && (c == '\'')))) {
             mark(k, i, n, SYN_K_COMMENT);
             return 0;
         }
         if (((lang == SYN_C) && starts(cp, n, i, "/*"))) {
-            unsigned j = ((i + 2));
-            while (((j < n) && (!starts(cp, n, j, "*/"))))
-                j++;
-            if ((j >= n)) {
-                mark(k, i, n, SYN_K_COMMENT);
+            if ((!scan_block(cp, n, (&i), 2, "*/", SYN_K_COMMENT, k)))
                 return SYN_S_C_COMMENT;
-            }
-            mark(k, i, (j + 2), SYN_K_COMMENT);
-            i = ((j + 2));
             continue;
-        }
-        if ((((lang == SYN_RUBY) || (lang == SYN_PYTHON)) && (c == '#'))) {
-            mark(k, i, n, SYN_K_COMMENT);
-            return 0;
-        }
-        if (((lang == SYN_BASIC) && (c == '\''))) {
-            mark(k, i, n, SYN_K_COMMENT);
-            return 0;
         }
         // Python の三重の引用符
         if (((lang == SYN_PYTHON) &&
              (starts(cp, n, i, "'''") || starts(cp, n, i, "\"\"\"")))) {
-            const char *q = (((cp[i] == '\'') ? "'''" : "\"\"\""));
-            unsigned j = ((i + 3));
-            while (((j < n) && (!starts(cp, n, j, q))))
-                j++;
-            if ((j >= n)) {
-                mark(k, i, n, SYN_K_STRING);
-                return (((cp[i] == '\'') ? SYN_S_PY_SQ3 : SYN_S_PY_DQ3));
-            }
-            mark(k, i, (j + 3), SYN_K_STRING);
-            i = ((j + 3));
+            const bool sq = ((c == '\''));
+            if ((!scan_block(cp, n, (&i), 3, (sq ? "'''" : "\"\"\""),
+                             SYN_K_STRING, k)))
+                return ((sq ? SYN_S_PY_SQ3 : SYN_S_PY_DQ3));
             continue;
         }
-        // 文字列（BASIC は " だけ。逃がしは \\ 。BASIC には無い）
         if ((((c == '"') || ((c == '\'') && (lang != SYN_BASIC))) ||
              ((c == '`') && (lang == SYN_RUBY)))) {
-            unsigned j = ((i + 1));
-            while (((j < n) && (cp[j] != c))) {
-                if (((cp[j] == '\\') && (lang != SYN_BASIC)))
-                    j++;
-                j++;
-            }
-            if ((j > n))
-                j = n;
-            mark(k, i, ((j < n) ? (j + 1) : n), SYN_K_STRING);
-            i = (((j < n) ? (j + 1) : n));
+            i = scan_string(lang, cp, n, i, k);
             line_start = false;
             continue;
         }
-        // 数（16 進・小数・指数・型の後ろの字。BASIC の &H も）
-        if (((is_digit(c) ||
-              (((c == '.') && ((i + 1) < n)) && is_digit(cp[(i + 1)]))) ||
-             ((((lang == SYN_BASIC) && (c == '&')) && ((i + 1) < n)) &&
-              ((cp[(i + 1)] == 'H') || (cp[(i + 1)] == 'h'))))) {
+        if (number_start(lang, cp, n, i)) {
             if (((i > 0) && is_ident(cp[(i - 1)]))) {
                 i++;
                 continue;
             } // 名前の一部
-            unsigned j = ((i + 1));
-            while (((j < n) && (is_ident(cp[j]) || (cp[j] == '.'))))
-                j++;
-            mark(k, i, j,
-                 ((line_start && (lang == SYN_BASIC)) ? SYN_K_PREPROC
+            const uint8_t v =
+                (((line_start && (lang == SYN_BASIC)) ? SYN_K_PREPROC
                                                       : SYN_K_NUMBER));
-            i = j;
+            i = scan_name_like(cp, n, i, '.', v, k);
             line_start = false;
             continue;
         }
-        // Python の飾り（@名前）・Ruby の記号（:名前）・インスタンス変数（@名前）
-        if ((((lang == SYN_PYTHON) && (c == '@')) ||
-             (((((lang == SYN_RUBY) && (c == ':')) && ((i + 1) < n)) &&
-               ((cp[(i + 1)] == '_') ||
-                ((unsigned)((cp[(i + 1)] | 0x20u) - 'a') < 26u))) &&
-              (!((i > 0) && (cp[(i - 1)] == ':')))))) {
-            unsigned j = ((i + 1));
-            while (((j < n) && (is_ident(cp[j]) || (cp[j] == '.'))))
-                j++;
-            mark(k, i, j, ((lang == SYN_PYTHON) ? SYN_K_PREPROC : SYN_K_CONST));
-            i = j;
+        if (sym_start(lang, cp, n, i)) {
+            i = scan_name_like(
+                cp, n, i, '.',
+                ((lang == SYN_PYTHON) ? SYN_K_PREPROC : SYN_K_CONST), k);
             continue;
         }
-        if (((lang == SYN_RUBY) && (c == '@'))) {
-            unsigned j = ((i + 1));
-            while (((j < n) && (is_ident(cp[j]) || (cp[j] == '@'))))
-                j++;
-            mark(k, i, j, SYN_K_CONST);
-            i = j;
+        if (((lang == SYN_RUBY) && (c == '@'))) { // インスタンス変数（@名前）
+            i = scan_name_like(cp, n, i, '@', SYN_K_CONST, k);
             continue;
         }
-        // 名前: 予約語・型と組み込み・定数
-        if ((is_ident(c) || (c > 0x7Fu))) {
-            unsigned j = i;
-            while (((j < n) && (is_ident(cp[j]) || (cp[j] > 0x7Fu))))
-                j++;
-            if ((((lang == SYN_RUBY) && (j < n)) &&
-                 ((cp[j] == '?') || (cp[j] == '!'))))
-                j++; // defined? empty? map!
-            if ((((lang == SYN_BASIC) && (j < n)) &&
-                 (((cp[j] == '$') || (cp[j] == '%')) || (cp[j] == '#'))))
-                j++; // CHR$ A%
-            char w[24];
-            unsigned l = ((j - i));
-            if ((l < sizeof w)) {
-                for (unsigned q = 0; (q < l); (q++))
-                    w[q] = (((cp[(i + q)] < 0x80u) ? (char)cp[(i + q)] : '?'));
-                w[l] = 0;
-                const bool nocase = ((lang == SYN_BASIC));
-                const char *const *kw =
-                    (((lang == SYN_C)
-                          ? C_KW
-                          : ((lang == SYN_RUBY)
-                                 ? RB_KW
-                                 : ((lang == SYN_PYTHON) ? PY_KW : BAS_KW))));
-                const char *const *ty = ((
-                    (lang == SYN_C)
-                        ? C_TYPE
-                        : ((lang == SYN_RUBY)
-                               ? RB_TYPE
-                               : ((lang == SYN_PYTHON) ? PY_TYPE : BAS_TYPE))));
-                const char *const *co =
-                    (((lang == SYN_C)
-                          ? C_CONST
-                          : ((lang == SYN_RUBY)
-                                 ? RB_CONST
-                                 : ((lang == SYN_PYTHON) ? PY_CONST : NULL))));
-                uint8_t cls = SYN_K_PLAIN;
-                if (in_list(kw, w, nocase))
-                    cls = SYN_K_KEYWORD;
-                else if ((co && in_list(co, w, nocase)))
-                    cls = SYN_K_CONST;
-                else if (in_list(ty, w, nocase))
-                    cls = SYN_K_TYPE;
-                else if ((((lang == SYN_RUBY) && (w[0] >= 'A')) &&
-                          (w[0] <= 'Z')))
-                    cls = SYN_K_TYPE; // 定数・クラスの名前
-                else if (((((lang == SYN_C) && (l > 2)) &&
-                           (w[(l - 2)] == '_')) &&
-                          (w[(l - 1)] == 't')))
-                    cls = SYN_K_TYPE; // xxx_t
-                mark(k, i, j, cls);
-                // BASIC の REM は行末まで注釈
-                if (((lang == SYN_BASIC) && (!strcasecmp(w, "REM")))) {
-                    mark(k, i, n, SYN_K_COMMENT);
-                    return 0;
-                }
-            }
-            i = j;
+        if ((is_ident(c) || (c > 0x7Fu))) { // 予約語・型と組み込み・定数
+            if (scan_word(lang, cp, n, (&i), k))
+                return 0;
             line_start = false;
             continue;
         }

@@ -1963,7 +1963,7 @@ static void app_handle_key(int k0) {
     /* The IME sees the key first (2026-11-15): while it is composing it takes the keys; text it
      * commits goes into the edit line (starting an edit of the cell when none is open). */
     {
-        char c[256];
+        char c[1024]; /* as long as the edit line: a long commit keeps its tail */
         const bool was_composing = app.api->ime_composing();
         if (app.api->ime_key(k0, c, sizeof c)) {
             if (((!app.editing) && (c[0] || app.api->ime_composing())))

@@ -224,14 +224,45 @@ static uint32_t bl_rec_len(unsigned idx) { // idx: 0 = いちばん古い
     return ((2u + (uint32_t)(bl[o] | (bl[(o + 1u)] << 8))));
 }
 
-static void bl_push_row(unsigned row) {
-    uint8_t tmp[TC * 9u + 8u];
-    unsigned n = 0, end = TC;
-    const cell_t *L = (&scr[(row * TC)]);
+// 字 1 つを UTF-8 で書いて長さを返す
+static unsigned put_utf8(uint8_t *o, uint32_t cp) {
+    if ((cp < 0x80u)) {
+        o[0] = (uint8_t)cp;
+        return 1;
+    }
+    if ((cp < 0x800u)) {
+        o[0] = (uint8_t)(0xC0u | (cp >> 6));
+        o[1] = (uint8_t)(0x80u | (cp & 63u));
+        return 2;
+    }
+    if ((cp < 0x10000u)) {
+        o[0] = (uint8_t)(0xE0u | (cp >> 12));
+        o[1] = (uint8_t)(0x80u | ((cp >> 6) & 63u));
+        o[2] = (uint8_t)(0x80u | (cp & 63u));
+        return 3;
+    }
+    o[0] = (uint8_t)(0xF0u | (cp >> 18));
+    o[1] = (uint8_t)(0x80u | ((cp >> 12) & 63u));
+    o[2] = (uint8_t)(0x80u | ((cp >> 6) & 63u));
+    o[3] = (uint8_t)(0x80u | (cp & 63u));
+    return 4;
+}
+
+// 行の終わりの、既定の色の空白を除いた長さ
+static unsigned row_used(const cell_t *L) {
+    unsigned end = TC;
     while (((((end > 0) && (L[(end - 1u)].cp == ' ')) &&
              ((L[(end - 1u)].a & (~A_COLORS)) == 0)) &&
             (A_BG(L[(end - 1u)].a) == DEF_BG)))
         end--;
+    return end;
+}
+
+// 行をバックログの記録の形にする（属性が変われば 0xFF と 4 バイト、
+// 全角の続きは 0xFE、字は UTF-8）。長さを返す
+static unsigned bl_encode_row(const cell_t *L, uint8_t *tmp) {
+    unsigned n = 0;
+    const unsigned end = row_used(L);
     uint32_t a = DEF_ATTR;
     for (unsigned c = 0; (c < end); (c++)) {
         if ((L[c].a != a)) {
@@ -242,27 +273,17 @@ static void bl_push_row(unsigned row) {
             tmp[(n++)] = (uint8_t)(a >> 16);
             tmp[(n++)] = (uint8_t)(a >> 24);
         }
-        uint32_t cp = L[c].cp;
-        if ((cp == CONT)) {
+        if ((L[c].cp == CONT))
             tmp[(n++)] = 0xFE;
-            continue;
-        }
-        if ((cp < 0x80u))
-            tmp[(n++)] = (uint8_t)cp;
-        else if ((cp < 0x800u)) {
-            tmp[(n++)] = (uint8_t)(0xC0u | (cp >> 6));
-            tmp[(n++)] = (uint8_t)(0x80u | (cp & 63u));
-        } else if ((cp < 0x10000u)) {
-            tmp[(n++)] = (uint8_t)(0xE0u | (cp >> 12));
-            tmp[(n++)] = (uint8_t)(0x80u | ((cp >> 6) & 63u));
-            tmp[(n++)] = (uint8_t)(0x80u | (cp & 63u));
-        } else {
-            tmp[(n++)] = (uint8_t)(0xF0u | (cp >> 18));
-            tmp[(n++)] = (uint8_t)(0x80u | ((cp >> 12) & 63u));
-            tmp[(n++)] = (uint8_t)(0x80u | ((cp >> 6) & 63u));
-            tmp[(n++)] = (uint8_t)(0x80u | (cp & 63u));
-        }
+        else
+            n += put_utf8((tmp + n), L[c].cp);
     }
+    return n;
+}
+
+static void bl_push_row(unsigned row) {
+    uint8_t tmp[TC * 9u + 8u];
+    const unsigned n = bl_encode_row((&scr[(row * TC)]), tmp);
     const uint32_t need = ((2u + n));
     if (((bl_w + need) > BL_BYTES))
         bl_w = 0;
@@ -587,134 +608,102 @@ static void set_bg(unsigned c) {
     cur = (((cur & (~(0xF0u | A_BGT))) | ((c & 15u) << 4)));
 }
 
+// SGR のうち、属性の印を立てる・下ろすだけのもの（下ろしてから立てる）
+static const struct {
+    uint8_t code;
+    uint32_t set, clr;
+} sgr_bits[] = {
+    {1, A_BOLD, 0},
+    {2, A_FAINT, 0},
+    {3, A_ITALIC, 0},
+    {4, A_UNDER, 0},
+    {21, A_UNDER, 0},
+    {5, A_BLINK, 0},
+    {6, A_BLINK, 0},
+    {7, A_REV, 0},
+    {8, A_INVIS, 0},
+    {9, A_STRIKE, 0},
+    {22, 0, ((A_BOLD | A_FAINT))},
+    {23, 0, A_ITALIC},
+    {24, 0, A_UNDER},
+    {25, 0, A_BLINK},
+    {27, 0, A_REV},
+    {28, 0, A_INVIS},
+    {29, 0, A_STRIKE},
+    {51, ((((A_OVER | A_UNDER) | A_LEFT) | A_RIGHT)), 0}, // 枠
+    {53, A_OVER, 0},
+    {54, 0, ((((A_OVER | A_UNDER) | A_LEFT) | A_RIGHT))},
+    {55, 0, A_OVER},
+    {60, A_RIGHT, 0}, // ISO 6429: 右の線
+    {62, A_LEFT, 0},  // 左の線
+    {65, 0, ((A_LEFT | A_RIGHT))},
+    {66, A_BGT, 0}, // 拡張: 背景を透過
+    {67, A_FGT, 0}, // 拡張: 文字を透過
+    {68, 0, ((A_FGT | A_BGT))},
+};
+
+// 38 / 48 の続き（5;n = 256 色、2;r;g;b = RGB）。
+// 使った引数の数だけ i を進める。
+// 形が合わなければ残りの引数を全部捨てる（i = npar）
+static void sgr_ext_color(unsigned v, unsigned *i) {
+    unsigned c;
+    if (((((*i) + 2u) < npar) && (par[((*i) + 1u)] == 5u))) {
+        c = color256((par[((*i) + 2u)] & 255u));
+        (*i) += 2u;
+    } else if (((((*i) + 4u) < npar) && (par[((*i) + 1u)] == 2u))) {
+        c = nearest_color((par[((*i) + 2u)] & 255u),
+                          (par[((*i) + 3u)] & 255u), (par[((*i) + 4u)] & 255u));
+        (*i) += 4u;
+    } else {
+        (*i) = npar;
+        return;
+    }
+    if ((v == 38))
+        set_fg(c);
+    else
+        set_bg(c);
+}
+
+// 30〜37・40〜47・90〜97・100〜107 の色。当たらなければ何もしない
+static void sgr_basic_color(unsigned v) {
+    if (((v >= 30) && (v <= 37)))
+        set_fg(ansi_to_pc98[(v - 30)]);
+    else if (((v >= 40) && (v <= 47)))
+        set_bg(ansi_to_pc98[(v - 40)]);
+    else if (((v >= 90) && (v <= 97)))
+        set_fg(((v == 90) ? 7u : (ansi_to_pc98[(v - 90)] + 8u)));
+    else if (((v >= 100) && (v <= 107)))
+        set_bg(((v == 100) ? 7u : (ansi_to_pc98[(v - 100)] + 8u)));
+}
+
+// 1 つの SGR の番号（38 / 48 は続きの引数も読むので i を進めうる）
+static void sgr_one(unsigned *i) {
+    const unsigned v = par[(*i)];
+    for (unsigned k = 0; (k < (sizeof sgr_bits / sizeof sgr_bits[0])); (k++))
+        if ((sgr_bits[k].code == v)) {
+            cur = (((cur & (~sgr_bits[k].clr)) | sgr_bits[k].set));
+            return;
+        }
+    if ((v == 0))
+        cur = DEF_ATTR;
+    else if ((v == 39))
+        set_fg(DEF_FG);
+    else if ((v == 49)) {
+        set_bg(DEF_BG);
+        cur |= A_BGT; // 既定の背景は透過
+    } else if (((v == 38) || (v == 48)))
+        sgr_ext_color(v, i);
+    else
+        sgr_basic_color(v);
+}
+
 static void sgr(void) {
     if ((npar == 0)) {
         par[0] = 0;
         npar = 1;
     }
-    for (unsigned i = 0; (i < npar); (i++)) {
-        const unsigned v = par[i];
-        switch (v) {
-        case 0:
-            cur = DEF_ATTR;
-            break;
-        case 1:
-            cur |= A_BOLD;
-            break;
-        case 2:
-            cur |= A_FAINT;
-            break;
-        case 3:
-            cur |= A_ITALIC;
-            break;
-        case 4:
-        case 21:
-            cur |= A_UNDER;
-            break;
-        case 5:
-        case 6:
-            cur |= A_BLINK;
-            break;
-        case 7:
-            cur |= A_REV;
-            break;
-        case 8:
-            cur |= A_INVIS;
-            break;
-        case 9:
-            cur |= A_STRIKE;
-            break;
-        case 22:
-            cur &= (~(A_BOLD | A_FAINT));
-            break;
-        case 23:
-            cur &= (~A_ITALIC);
-            break;
-        case 24:
-            cur &= (~A_UNDER);
-            break;
-        case 25:
-            cur &= (~A_BLINK);
-            break;
-        case 27:
-            cur &= (~A_REV);
-            break;
-        case 28:
-            cur &= (~A_INVIS);
-            break;
-        case 29:
-            cur &= (~A_STRIKE);
-            break;
-        case 39:
-            set_fg(DEF_FG);
-            break;
-        case 49:
-            set_bg(DEF_BG);
-            cur |= A_BGT;
-            break; // 既定の背景は透過
-        case 51:
-            cur |= ((((A_OVER | A_UNDER) | A_LEFT) | A_RIGHT));
-            break; // 枠
-        case 53:
-            cur |= A_OVER;
-            break;
-        case 54:
-            cur &= (~(((A_OVER | A_UNDER) | A_LEFT) | A_RIGHT));
-            break;
-        case 55:
-            cur &= (~A_OVER);
-            break;
-        case 60:
-            cur |= A_RIGHT;
-            break; // ISO 6429: 右の線
-        case 62:
-            cur |= A_LEFT;
-            break; // 左の線
-        case 65:
-            cur &= (~(A_LEFT | A_RIGHT));
-            break;
-        case 66:
-            cur |= A_BGT;
-            break; // 拡張: 背景を透過
-        case 67:
-            cur |= A_FGT;
-            break; // 拡張: 文字を透過
-        case 68:
-            cur &= (~(A_FGT | A_BGT));
-            break;
-        case 38:
-        case 48: {
-            unsigned c = 0;
-            if ((((i + 2u) < npar) && (par[(i + 1u)] == 5u))) {
-                c = color256((par[(i + 2u)] & 255u));
-                i += 2u;
-            } else if ((((i + 4u) < npar) && (par[(i + 1u)] == 2u))) {
-                c = nearest_color((par[(i + 2u)] & 255u),
-                                  (par[(i + 3u)] & 255u),
-                                  (par[(i + 4u)] & 255u));
-                i += 4u;
-            } else {
-                i = npar;
-                break;
-            }
-            if ((v == 38))
-                set_fg(c);
-            else
-                set_bg(c);
-            break;
-        }
-        default:
-            if (((v >= 30) && (v <= 37)))
-                set_fg(ansi_to_pc98[(v - 30)]);
-            else if (((v >= 40) && (v <= 47)))
-                set_bg(ansi_to_pc98[(v - 40)]);
-            else if (((v >= 90) && (v <= 97)))
-                set_fg(((v == 90) ? 7u : (ansi_to_pc98[(v - 90)] + 8u)));
-            else if (((v >= 100) && (v <= 107)))
-                set_bg(((v == 100) ? 7u : (ansi_to_pc98[(v - 100)] + 8u)));
-            break;
-        }
-    }
+    for (unsigned i = 0; (i < npar); (i++))
+        sgr_one((&i));
 }
 
 // ---- 答え ----
@@ -774,7 +763,9 @@ static void set_mode(bool on) {
     }
 }
 
-static void csi_final(char f) {
+// 中間の字（' '・'!' など）の付いた CSI。DECSTR・SCO の字の向き・
+// GSM の字の大きさのほかは受けて捨てる（" p・" q など）
+static void csi_intermediate(char f) {
     if (((csi_int == '!') && (f == 'p'))) { // DECSTR（やわらかいリセット）
         cur = DEF_ATTR;
         insert_mode = false;
@@ -786,111 +777,164 @@ static void csi_final(char f) {
         gset[0] = 'B';
         gset[1] = '0';
         gl = 0;
-        return;
-    }
-    if (((csi_int == ' ') && (f == 'e'))) { // SCO: 字の向き
+    } else if (((csi_int == ' ') && (f == 'e'))) { // SCO: 字の向き
         const unsigned v = ((npar ? par[0] : 0));
         cur = (((cur & (~A_ROT)) | (((v / 2u) & 3u) << A_ROT_SH)));
-        return;
-    }
-    if (((csi_int == ' ') && (f == 'B'))) { // GSM: 字の大きさ（高さ%; 幅%）
+    } else if (((csi_int == ' ') && (f == 'B'))) {
+        // GSM: 字の大きさ（高さ%; 幅%）
         const unsigned h = P(0, 100), w = P(1, 100);
         cur &= (~(A_DH | A_DW));
         if ((h >= 150u))
             cur |= A_DH;
         if ((w >= 150u))
             cur |= A_DW;
-        return;
     }
-    if (csi_int)
-        return; // " p・" q などは受けて捨てる
-    switch (f) {
-    case '@': {
-        unsigned n = P(0, 1);
-        cell_t *L = (&scr[(cy * TC)]);
-        if ((n > (TC - cx)))
-            n = ((TC - cx));
-        memmove((&L[(cx + n)]), (&L[cx]), (sizeof(cell_t) * ((TC - cx) - n)));
-        for (unsigned k = 0; (k < n); (k++))
-            L[(cx + k)] = blank_cell();
-        wrap_pending = false;
-        break;
-    }
-    case 'A': {
-        unsigned n = P(0, 1);
-        unsigned lim = (((cy >= top) ? top : 0));
-        cy = (((cy >= (lim + n)) ? (cy - n) : lim));
-        wrap_pending = false;
-        break;
-    }
-    case 'B':
-    case 'e': {
-        unsigned n = P(0, 1);
-        unsigned lim = (((cy <= bot) ? bot : (TR - 1u)));
-        cy = ((((cy + n) <= lim) ? (cy + n) : lim));
-        wrap_pending = false;
-        break;
-    }
-    case 'C':
-    case 'a': {
-        unsigned n = P(0, 1);
-        unsigned m = margin(cy);
-        cx = ((((cx + n) < m) ? (cx + n) : (m - 1u)));
-        wrap_pending = false;
-        break;
-    }
-    case 'D': {
-        unsigned n = P(0, 1);
-        cx = (((cx >= n) ? (cx - n) : 0));
-        wrap_pending = false;
-        break;
-    }
-    case 'E': {
-        unsigned n = P(0, 1);
-        cy = ((((cy + n) <= bot) ? (cy + n) : bot));
-        cx = 0;
-        wrap_pending = false;
-        break;
-    }
-    case 'F': {
-        unsigned n = P(0, 1);
-        cy = (((cy >= (top + n)) ? (cy - n) : top));
-        cx = 0;
-        wrap_pending = false;
-        break;
-    }
-    case 'G':
-    case '`': {
-        unsigned c = ((P(0, 1) - 1u));
-        unsigned m = margin(cy);
-        cx = (((c < m) ? c : (m - 1u)));
-        wrap_pending = false;
-        break;
-    }
-    case 'H':
-    case 'f':
-        cup(P(0, 1), P(1, 1));
-        break;
-    case 'I': // 回数は桁数までで十分（巨大な値で長く回っていた。監査・低）
-        for (unsigned n = (((P(0, 1) < TC) ? P(0, 1) : TC)); n; (n--)) {
+}
+
+// タブ: CHT（I、前へ）と CBT（Z、後ろへ）。回数は桁数までで十分（巨大な値で長く
+// 回っていた。監査・低）
+static void csi_tabs(char f) {
+    for (unsigned n = ((P(0, 1) < TC) ? P(0, 1) : TC); n; (n--)) {
+        if ((f == 'I')) {
             do
                 cx++;
             while (((cx < (TC - 1u)) && (!tabs[cx])));
             if ((cx >= TC))
                 cx = ((TC - 1u));
-        }
-        break;
-    case 'Z':
-        for (unsigned n = (((P(0, 1) < TC) ? P(0, 1) : TC)); n; (n--)) {
+        } else {
             while ((cx > 0)) {
                 cx--;
                 if (tabs[cx])
                     break;
             }
         }
-        break;
-    case 'J': {
-        const unsigned v = ((npar ? par[0] : 0));
+    }
+}
+
+// カーソルの移動（CUU・CUD・CUF・CUB・CNL・CPL・CHA・CUP・VPA・CHT・CBT）。
+// 受けた字なら true
+// 上下の動き（A B e E F d）。受けたら true
+static bool csi_move_v(char f, unsigned n) {
+    switch (f) {
+    case 'A': {
+        const unsigned lim = (((cy >= top) ? top : 0));
+        cy = (((cy >= (lim + n)) ? (cy - n) : lim));
+        return true;
+    }
+    case 'B':
+    case 'e': {
+        const unsigned lim = (((cy <= bot) ? bot : (TR - 1u)));
+        cy = ((((cy + n) <= lim) ? (cy + n) : lim));
+        return true;
+    }
+    case 'E':
+        cy = ((((cy + n) <= bot) ? (cy + n) : bot));
+        cx = 0;
+        return true;
+    case 'F':
+        cy = (((cy >= (top + n)) ? (cy - n) : top));
+        cx = 0;
+        return true;
+    case 'd': {
+        unsigned r = ((n - 1u));
+        if (origin)
+            r += top;
+        cy = (((r < TR) ? r : (TR - 1u)));
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+// 左右の動き（C a D G `）。受けたら true
+static bool csi_move_h(char f, unsigned n) {
+    switch (f) {
+    case 'C':
+    case 'a': {
+        const unsigned m = margin(cy);
+        cx = ((((cx + n) < m) ? (cx + n) : (m - 1u)));
+        return true;
+    }
+    case 'D':
+        cx = (((cx >= n) ? (cx - n) : 0));
+        return true;
+    case 'G':
+    case '`': {
+        const unsigned m = margin(cy);
+        cx = ((((n - 1u) < m) ? (n - 1u) : (m - 1u)));
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+static bool csi_move(char f) {
+    const unsigned n = P(0, 1);
+    if ((csi_move_v(f, n) || csi_move_h(f, n))) {
+        wrap_pending = false;
+        return true;
+    }
+    if (((f == 'H') || (f == 'f'))) {
+        cup(n, P(1, 1));
+        return true; // cup が wrap_pending を下ろす
+    }
+    if (((f == 'I') || (f == 'Z'))) {
+        csi_tabs(f);
+        return true; // タブは折り返しの待ちを変えない
+    }
+    return false;
+}
+
+// ICH（@）と DCH（P）: 行の中で字を挿す・消す
+static void csi_ins_del_chars(char f) {
+    unsigned n = P(0, 1);
+    cell_t *L = (&scr[(cy * TC)]);
+    if ((n > (TC - cx)))
+        n = ((TC - cx));
+    if ((f == '@')) {
+        memmove((&L[(cx + n)]), (&L[cx]), (sizeof(cell_t) * ((TC - cx) - n)));
+        for (unsigned k = 0; (k < n); (k++))
+            L[(cx + k)] = blank_cell();
+    } else {
+        fix_wide_at(cy, cx);
+        memmove((&L[cx]), (&L[(cx + n)]), (sizeof(cell_t) * ((TC - cx) - n)));
+        for (unsigned k = (TC - n); (k < TC); (k++))
+            L[k] = blank_cell();
+    }
+    wrap_pending = false;
+}
+
+// IL（L）と DL（M）: 送りの範囲の中で行を挿す・消す
+static void csi_ins_del_lines(char f) {
+    if (((cy < top) || (cy > bot)))
+        return;
+    const unsigned t0 = top;
+    top = cy;
+    if ((f == 'L'))
+        scroll_down(P(0, 1));
+    else {
+        unsigned n = P(0, 1);
+        if ((n > ((bot - top) + 1u)))
+            n = (((bot - top) + 1u));
+        for (unsigned k = 0; (k < n); (k++)) {
+            memmove((&scr[(top * TC)]), (&scr[((top + 1u) * TC)]),
+                    ((sizeof(cell_t) * TC) * (bot - top)));
+            memmove((&line_attr[top]), (&line_attr[(top + 1u)]), (bot - top));
+            clear_rows(bot, bot);
+        }
+        mark_all();
+    }
+    top = t0;
+    cx = 0;
+    wrap_pending = false;
+}
+
+// ED（J）と EL（K）
+static void csi_erase(char f) {
+    const unsigned v = ((npar ? par[0] : 0));
+    if ((f == 'J')) {
         if ((v == 0))
             term_erase_below();
         else if ((v == 1)) {
@@ -899,57 +943,33 @@ static void csi_final(char f) {
             erase_cells(cy, 0, (cx + 1u));
         } else if (((v == 2) || (v == 3)))
             clear_rows(0, (TR - 1u));
-        break;
+        return;
     }
-    case 'K': {
-        const unsigned v = ((npar ? par[0] : 0));
-        if ((v == 0))
-            erase_cells(cy, cx, TC);
-        else if ((v == 1))
-            erase_cells(cy, 0, (cx + 1u));
-        else
-            erase_cells(cy, 0, TC);
-        wrap_pending = false;
+    if ((v == 0))
+        erase_cells(cy, cx, TC);
+    else if ((v == 1))
+        erase_cells(cy, 0, (cx + 1u));
+    else
+        erase_cells(cy, 0, TC);
+    wrap_pending = false;
+}
+
+// 画面の中身を変えるもの（ICH・DCH・IL・DL・ED・EL・SU・SD・ECH）。
+// 受けた字なら true
+static bool csi_edit(char f) {
+    switch (f) {
+    case '@':
+    case 'P':
+        csi_ins_del_chars(f);
         break;
-    }
     case 'L':
-    case 'M': { // IL / DL: 送りの範囲の中で
-        if (((cy < top) || (cy > bot)))
-            break;
-        const unsigned t0 = top;
-        top = cy;
-        if ((f == 'L'))
-            scroll_down(P(0, 1));
-        else {
-            unsigned n = P(0, 1);
-            if ((n > ((bot - top) + 1u)))
-                n = (((bot - top) + 1u));
-            for (unsigned k = 0; (k < n); (k++)) {
-                memmove((&scr[(top * TC)]), (&scr[((top + 1u) * TC)]),
-                        ((sizeof(cell_t) * TC) * (bot - top)));
-                memmove((&line_attr[top]), (&line_attr[(top + 1u)]),
-                        (bot - top));
-                clear_rows(bot, bot);
-            }
-            mark_all();
-        }
-        top = t0;
-        cx = 0;
-        wrap_pending = false;
+    case 'M':
+        csi_ins_del_lines(f);
         break;
-    }
-    case 'P': {
-        unsigned n = P(0, 1);
-        cell_t *L = (&scr[(cy * TC)]);
-        if ((n > (TC - cx)))
-            n = ((TC - cx));
-        fix_wide_at(cy, cx);
-        memmove((&L[cx]), (&L[(cx + n)]), (sizeof(cell_t) * ((TC - cx) - n)));
-        for (unsigned k = (TC - n); (k < TC); (k++))
-            L[k] = blank_cell();
-        wrap_pending = false;
+    case 'J':
+    case 'K':
+        csi_erase(f);
         break;
-    }
     case 'S':
         scroll_up(P(0, 1));
         break;
@@ -960,64 +980,68 @@ static void csi_final(char f) {
         erase_cells(cy, cx, (cx + P(0, 1)));
         wrap_pending = false;
         break;
-    case 'b':
-        break; // REP（前の字をくり返す）: 前の字を持たないので何もしない
-    case 'c':
+    default:
+        return false;
+    }
+    return true;
+}
+
+// 問い合わせへの答え: DA（c）と DSR（n）
+static void csi_report(char f) {
+    const unsigned v = ((npar ? par[0] : 0));
+    if ((f == 'c')) {
         if ((csi_priv == '>'))
             term_reply("\x1b[>1;10;0c");
-        else if (((!npar) || (par[0] == 0)))
+        else if ((v == 0))
             term_reply("\x1b[?62;1;2;6;7;8;9c"); // VT220
-        break;
-    case 'd': {
-        unsigned r = ((P(0, 1) - 1u));
-        if (origin)
-            r += top;
-        cy = (((r < TR) ? r : (TR - 1u)));
-        wrap_pending = false;
-        break;
+    } else if ((v == 5)) {
+        term_reply("\x1b[0n");
+    } else if ((v == 6)) {
+        const unsigned r = (((origin ? (cy - top) : cy) + 1u));
+        char rep[48];
+        snprintf(rep, sizeof rep,
+                 ((csi_priv == '?') ? "\x1b[?%u;%uR" : "\x1b[%u;%uR"), r,
+                 (cx + 1u));
+        term_reply(rep);
     }
-    case 'g': {
-        const unsigned v = ((npar ? par[0] : 0));
-        if ((v == 0))
+}
+
+// DECSTBM（r）: 送りの範囲
+static void csi_margins(void) {
+    const unsigned t = ((P(0, 1) - 1u));
+    unsigned b = ((P(1, TR) - 1u));
+    if ((b >= TR))
+        b = ((TR - 1u));
+    if ((t < b)) {
+        top = t;
+        bot = b;
+        cup(1, 1);
+    }
+}
+
+// 状態を変えるもの（TBC・SM・RM・SGR・DECSTBM・SCOSC・SCORC）と答え
+static void csi_state(char f) {
+    switch (f) {
+    case 'c':
+    case 'n':
+        csi_report(f);
+        break;
+    case 'g':
+        if (((npar ? par[0] : 0) == 0))
             tabs[cx] = 0;
-        else if ((v == 3))
+        else if ((par[0] == 3))
             memset(tabs, 0, sizeof tabs);
         break;
-    }
     case 'h':
-        set_mode(true);
-        break;
     case 'l':
-        set_mode(false);
+        set_mode((f == 'h'));
         break;
     case 'm':
         sgr();
         break;
-    case 'n': {
-        const unsigned v = ((npar ? par[0] : 0));
-        if ((v == 5))
-            term_reply("\x1b[0n");
-        else if ((v == 6)) {
-            const unsigned r = (((origin ? (cy - top) : cy) + 1u));
-            char rep[48];
-            snprintf(rep, sizeof rep,
-                     ((csi_priv == '?') ? "\x1b[?%u;%uR" : "\x1b[%u;%uR"), r,
-                     (cx + 1u));
-            term_reply(rep);
-        }
+    case 'r':
+        csi_margins();
         break;
-    }
-    case 'r': {
-        unsigned t = ((P(0, 1) - 1u)), b = ((P(1, TR) - 1u));
-        if ((b >= TR))
-            b = ((TR - 1u));
-        if ((t < b)) {
-            top = t;
-            bot = b;
-            cup(1, 1);
-        }
-        break;
-    }
     case 's':
         saved.x = cx;
         saved.y = cy;
@@ -1030,39 +1054,46 @@ static void csi_final(char f) {
         wrap_pending = false;
         break;
     default:
-        break;
+        break; // REP（b）など: 前の字を持たないので何もしない
     }
 }
 
-static void esc_final(char f) {
-    if ((esc_int == '#')) {
-        if ((f == '8')) { // DECALN
-            for (unsigned i = 0; (i < (TR * TC)); (i++)) {
-                scr[i].cp = 'E';
-                scr[i].a = DEF_ATTR;
-            }
-            memset(line_attr, 0, TR);
-            top = 0;
-            bot = ((TR - 1u));
-            cx = ((cy = 0));
-            mark_all();
-        } else if (((((f == '3') || (f == '4')) || (f == '5')) || (f == '6'))) {
-            line_attr[cy] = (uint8_t)((f == '5') ? LA_SINGLE : (f - '0'));
-            if ((cx >= margin(cy)))
-                cx = ((margin(cy) - 1u));
-            mark_all();
+static void csi_final(char f) {
+    if (csi_int) {
+        csi_intermediate(f);
+        return;
+    }
+    if (csi_move(f))
+        return;
+    if (csi_edit(f))
+        return;
+    csi_state(f);
+}
+
+// ESC # の続き: DECALN（8）と行の大きさ
+// （3・4 = 倍角の上下、5 = ふつう、6 = 倍幅）
+static void esc_line(char f) {
+    if ((f == '8')) { // DECALN
+        for (unsigned i = 0; (i < (TR * TC)); (i++)) {
+            scr[i].cp = 'E';
+            scr[i].a = DEF_ATTR;
         }
-        return;
+        memset(line_attr, 0, TR);
+        top = 0;
+        bot = ((TR - 1u));
+        cx = ((cy = 0));
+        mark_all();
+    } else if (((f >= '3') && (f <= '6'))) {
+        line_attr[cy] = (uint8_t)((f == '5') ? LA_SINGLE : (f - '0'));
+        if ((cx >= margin(cy)))
+            cx = ((margin(cy) - 1u));
+        mark_all();
     }
-    if (((((esc_int == '(') || (esc_int == ')')) || (esc_int == '*')) ||
-         (esc_int == '+'))) {
-        gset[((esc_int == '(')
-                  ? 0
-                  : ((esc_int == ')') ? 1 : ((esc_int == '*') ? 2 : 3)))] = f;
-        return;
-    }
-    switch (f) {
-    case '7':
+}
+
+// ESC 7 / ESC 8（DECSC / DECRC）: 位置・属性・原点・折り返しの待ち・字の集まり
+static void esc_save(bool save) {
+    if (save) {
         saved.x = cx;
         saved.y = cy;
         saved.a = cur;
@@ -1070,8 +1101,7 @@ static void esc_final(char f) {
         saved.wrap = wrap_pending;
         memcpy(saved.g, gset, 4);
         saved.gl = gl;
-        break;
-    case '8':
+    } else {
         cx = saved.x;
         cy = saved.y;
         cur = saved.a;
@@ -1079,6 +1109,44 @@ static void esc_final(char f) {
         wrap_pending = saved.wrap;
         memcpy(gset, saved.g, 4);
         gl = saved.gl;
+    }
+}
+
+// ESC N O（1 字だけ G2 / G3）と ESC n o（GL を G2 / G3 に）。受けたら true
+static bool esc_shift(char f) {
+    switch (f) {
+    case 'N':
+        single_shift = 2;
+        return true;
+    case 'O':
+        single_shift = 3;
+        return true;
+    case 'n':
+        gl = 2;
+        return true;
+    case 'o':
+        gl = 3;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void esc_final(char f) {
+    if ((esc_int == '#')) {
+        esc_line(f);
+        return;
+    }
+    if (((esc_int >= '(') && (esc_int <= '+'))) { // ( ) * + = G0〜G3
+        gset[(esc_int - '(')] = f;
+        return;
+    }
+    if (esc_shift(f))
+        return;
+    switch (f) {
+    case '7':
+    case '8':
+        esc_save((f == '7'));
         break;
     case 'D':
         index_down();
@@ -1100,18 +1168,6 @@ static void esc_final(char f) {
         break;
     case 'Z':
         term_reply("\x1b[?62;1;2;6;7;8;9c");
-        break;
-    case 'N':
-        single_shift = 2;
-        break;
-    case 'O':
-        single_shift = 3;
-        break;
-    case 'n':
-        gl = 2;
-        break;
-    case 'o':
-        gl = 3;
         break;
     default:
         break; // = > ~ } | など
@@ -1202,20 +1258,82 @@ static void c1(uint32_t c) { // 8 ビットの制御
     }
 }
 
-static void feed(uint32_t c) {
-    if (((c == 0x18) || (c == 0x1A))) {
-        st = ST_GROUND;
-        return;
-    } // CAN / SUB
-    if ((st == ST_STR)) {
-        if (((c == 0x07) || (c == 0x9C)))
-            st = ST_GROUND;
-        else if ((c == 0x1B))
-            st = ST_STR_ESC;
-        return;
-    }
+// 文字列の中（OSC・DCS・APC・PM・SOS）: BEL か ST（ESC \ か 0x9C）まで捨てる
+static void feed_str(uint32_t c) {
     if ((st == ST_STR_ESC)) {
         st = (((c == '\\') ? ST_GROUND : ST_STR));
+        return;
+    }
+    if (((c == 0x07) || (c == 0x9C)))
+        st = ST_GROUND;
+    else if ((c == 0x1B))
+        st = ST_STR_ESC;
+}
+
+// ESC の次の字
+static void feed_esc(uint32_t c) {
+    if ((c == '[')) {
+        begin_csi();
+        return;
+    }
+    if ((((((c == ']') || (c == 'P')) || (c == '_')) || (c == '^')) ||
+         (c == 'X'))) {
+        st = ST_STR;
+        return;
+    }
+    if ((c == '\\')) {
+        st = ST_GROUND;
+        return;
+    }
+    if (((c >= 0x20u) && (c <= 0x2Fu))) {
+        esc_int = (char)c;
+        st = ST_ESC_INT;
+        return;
+    }
+    st = ST_GROUND;
+    esc_final((char)c);
+}
+
+// CSI の中の数字。65535 で頭打ち（xterm と同じ）。頭打ちにしないと
+// ESC[4r ESC[49E ESC[4294967295F で top + n があふれ、カーソルの行が画面の外へ
+// 出て行の表の外を読んだ（test_sh_term の乱数の比べで見つけた、2026-12-13）
+static void csi_digit(uint32_t c) {
+    if ((npar == 0))
+        npar = 1;
+    if ((npar <= 16u)) {
+        const unsigned v = (((par[(npar - 1u)] * 10u) + (unsigned)(c - '0')));
+        par[(npar - 1u)] = (((v > 65535u) ? 65535u : v));
+    }
+    par_have = true;
+}
+
+// CSI の中の字（引数・区切り・私用の印・中間の字・終わりの字）
+static void feed_csi(uint32_t c) {
+    if (((c >= '0') && (c <= '9'))) {
+        csi_digit(c);
+    } else if (((c == ';') || (c == ':'))) {
+        if ((npar == 0))
+            npar = 1;
+        if ((npar < 16u))
+            npar++;
+    } else if (((c >= 0x3Cu) && (c <= 0x3Fu))) {
+        csi_priv = (char)c;
+    } else if (((c >= 0x20u) && (c <= 0x2Fu))) {
+        csi_int = (char)c;
+    } else {
+        st = ST_GROUND;
+        if (((c >= 0x40u) && (c <= 0x7Eu)))
+            csi_final((char)c);
+    }
+}
+
+static void feed(uint32_t c) {
+    if (((c == 0x18) || (c == 0x1A))) { // CAN / SUB
+        st = ST_GROUND;
+        return;
+    }
+    if (((st == ST_STR) || (st == ST_STR_ESC))) {
+        feed_str(c);
         return;
     }
     if ((c == 0x1B)) {
@@ -1231,65 +1349,15 @@ static void feed(uint32_t c) {
         c1(c);
         return;
     }
-    switch (st) {
-    case ST_ESC:
-        if ((c == '[')) {
-            begin_csi();
-            return;
-        }
-        if ((((((c == ']') || (c == 'P')) || (c == '_')) || (c == '^')) ||
-             (c == 'X'))) {
-            st = ST_STR;
-            return;
-        }
-        if ((c == '\\')) {
-            st = ST_GROUND;
-            return;
-        }
-        if (((c >= 0x20u) && (c <= 0x2Fu))) {
-            esc_int = (char)c;
-            st = ST_ESC_INT;
-            return;
-        }
+    if ((st == ST_ESC))
+        feed_esc(c);
+    else if ((st == ST_ESC_INT)) {
         st = ST_GROUND;
         esc_final((char)c);
-        return;
-    case ST_ESC_INT:
-        st = ST_GROUND;
-        esc_final((char)c);
-        return;
-    case ST_CSI:
-        if (((c >= '0') && (c <= '9'))) {
-            if ((npar == 0))
-                npar = 1;
-            if ((npar <= 16u))
-                par[(npar - 1u)] = (((par[(npar - 1u)] * 10u) + (c - '0')));
-            par_have = true;
-            return;
-        }
-        if (((c == ';') || (c == ':'))) {
-            if ((npar == 0))
-                npar = 1;
-            if ((npar < 16u))
-                npar++;
-            return;
-        }
-        if (((c >= 0x3Cu) && (c <= 0x3Fu))) {
-            csi_priv = (char)c;
-            return;
-        }
-        if (((c >= 0x20u) && (c <= 0x2Fu))) {
-            csi_int = (char)c;
-            return;
-        }
-        st = ST_GROUND;
-        if (((c >= 0x40u) && (c <= 0x7Eu)))
-            csi_final((char)c);
-        return;
-    default:
-        break;
-    }
-    put_char(c);
+    } else if ((st == ST_CSI))
+        feed_csi(c);
+    else
+        put_char(c);
 }
 
 void term_out_nolog(const char *s, uint32_t n) {
@@ -1341,73 +1409,78 @@ void term_outs_nolog(const char *s) {
 }
 
 // ---- 描く ----
+// 端末の属性の印と、それに当たるテキスト面の属性
+static const struct {
+    uint32_t a, t;
+} attr_map[] = {
+    {A_BOLD, SGX_T_BOLD},         {A_UNDER, SGX_T_UNDER},
+    {A_BLINK, SGX_T_BLINK},       {A_STRIKE, SGX_T_STRIKE},
+    {A_OVER, SGX_T_OVER},         {A_LEFT, SGX_T_LEFT_LINE},
+    {A_RIGHT, SGX_T_RIGHT_LINE},  {A_DH, SGX_T_DH},
+    {A_DW, SGX_T_DW},             {A_INVIS, SGX_T_FG_TRANS},
+    {A_FGT, SGX_T_FG_TRANS},      {A_BGT, SGX_T_BG_TRANS},
+};
+
 static uint32_t to_sgx(uint32_t a, bool cursor) {
     unsigned fg = A_FG(a), bg = A_BG(a);
     if ((a & A_FAINT))
         fg = faint_color(fg);
     uint32_t t = ((SGX_T_FG(fg) | SGX_T_BG(bg)));
-    if ((a & A_BOLD))
-        t |= SGX_T_BOLD;
-    if ((a & A_UNDER))
-        t |= SGX_T_UNDER;
-    if ((a & A_BLINK))
-        t |= SGX_T_BLINK;
-    if ((a & A_STRIKE))
-        t |= SGX_T_STRIKE;
-    if ((a & A_OVER))
-        t |= SGX_T_OVER;
-    if ((a & A_LEFT))
-        t |= SGX_T_LEFT_LINE;
-    if ((a & A_RIGHT))
-        t |= SGX_T_RIGHT_LINE;
-    switch (((a & A_ROT) >> A_ROT_SH)) {
-    case 1:
-        t |= SGX_T_ROT90;
-        break;
-    case 2:
-        t |= SGX_T_ROT180;
-        break;
-    case 3:
-        t |= SGX_T_ROT270;
-        break;
-    default:
-        break;
-    }
-    if ((a & A_DH))
-        t |= SGX_T_DH;
-    if ((a & A_DW))
-        t |= SGX_T_DW;
-    if (((a & A_INVIS) || (a & A_FGT)))
-        t |= SGX_T_FG_TRANS;
-    if ((a & A_BGT))
-        t |= SGX_T_BG_TRANS;
-    bool rev = (((a & A_REV) != 0));
-    if (screen_rev)
-        rev = (!rev);
-    if (cursor)
-        rev = (!rev);
+    for (unsigned i = 0; (i < (sizeof attr_map / sizeof attr_map[0])); (i++))
+        if ((a & attr_map[i].a))
+            t |= attr_map[i].t;
+    static const uint32_t rot[4] = {0, SGX_T_ROT90, SGX_T_ROT180,
+                                    SGX_T_ROT270};
+    t |= rot[(((a & A_ROT) >> A_ROT_SH) & 3u)];
+    // 反転は 3 つの重ね（印・画面全体の反転・カーソル）の偶奇
+    const bool rev = (((((a & A_REV) != 0) != screen_rev) != cursor));
     if (rev)
         t |= SGX_T_REVERSE;
     return t;
 }
 
+// 上の行の倍角が覆っている行: 写しを「描いていない」にする
+static void put_row_covered(uint32_t *scp, uint32_t *sa, uint8_t *covered) {
+    for (unsigned c = 0; (c < TC); (c++)) {
+        scp[c] = 0xFFFFFFFFu;
+        sa[c] = 0;
+    }
+    memset(covered, 0, TC);
+}
+
+// 1 字を置く（変わったときだけ）。縦倍角なら下の行の覆いを below に
+static void put_cell(unsigned row, unsigned col, uint32_t cp, uint32_t a,
+                     bool is_cur, uint32_t *scp, uint32_t *sa,
+                     const uint8_t *covered, uint8_t *below) {
+    const uint32_t t = to_sgx(a, is_cur);
+    if (covered[col]) {
+        scp[col] = 0xFFFFFFFFu;
+        return;
+    }
+    if ((((scp[col] != cp) || (sa[col] != t)) || full_redraw)) {
+        SA->text_put(col, row, ((cp < 0x20u) ? ' ' : cp), t);
+        scp[col] = cp;
+        sa[col] = t;
+    }
+    if ((a & A_DH)) { // 下の行を覆う
+        const unsigned w = ((term_cell_width(cp) * ((a & A_DW) ? 2u : 1u)));
+        for (unsigned k = 0; ((k < w) && ((col + k) < TC)); (k++))
+            below[(col + k)] = 1;
+    }
+}
+
 static void put_row(unsigned row, const cell_t *L, uint8_t la, uint8_t la_above,
                     uint8_t *covered, bool cur_here, unsigned cur_col) {
     uint32_t *scp = (&shadow_cp[(row * TC)]), *sa = (&shadow_a[(row * TC)]);
-    uint8_t below[TC];
-    memset(below, 0, sizeof below);
-    if (((la == LA_DH_BOTTOM) &&
-         (la_above == LA_DH_TOP))) { // 上の行の倍角が覆っている
-        for (unsigned c = 0; (c < TC); (c++)) {
-            scp[c] = 0xFFFFFFFFu;
-            sa[c] = 0;
-        }
-        memset(covered, 0, TC);
+    if (((la == LA_DH_BOTTOM) && (la_above == LA_DH_TOP))) {
+        put_row_covered(scp, sa, covered);
         return;
     }
+    uint8_t below[TC];
+    memset(below, 0, sizeof below);
     const bool dbl = ((la != LA_SINGLE));
     for (unsigned c = 0; (c < TC); (c++)) {
-        unsigned col = ((dbl ? (c * 2u) : c));
+        const unsigned col = ((dbl ? (c * 2u) : c));
         if ((col >= TC))
             break;
         uint32_t cp = L[c].cp, a = L[c].a;
@@ -1422,22 +1495,8 @@ static void put_row(unsigned row, const cell_t *L, uint8_t la, uint8_t la_above,
             a |= A_DW;
         if ((la == LA_DH_TOP))
             a |= A_DH;
-        const bool is_cur = ((cur_here && (c == cur_col)));
-        const uint32_t t = to_sgx(a, is_cur);
-        if (covered[col]) {
-            scp[col] = 0xFFFFFFFFu;
-            continue;
-        }
-        if ((((scp[col] != cp) || (sa[col] != t)) || full_redraw)) {
-            SA->text_put(col, row, ((cp < 0x20u) ? ' ' : cp), t);
-            scp[col] = cp;
-            sa[col] = t;
-        }
-        if ((a & A_DH)) { // 下の行を覆う
-            unsigned w = ((term_cell_width(cp) * ((a & A_DW) ? 2u : 1u)));
-            for (unsigned k = 0; ((k < w) && ((col + k) < TC)); (k++))
-                below[(col + k)] = 1;
-        }
+        put_cell(row, col, cp, a, (cur_here && (c == cur_col)), scp, sa,
+                 covered, below);
     }
     memcpy(covered, below, TC);
 }

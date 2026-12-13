@@ -66,3 +66,5 @@ sgx_add_program(fbreltest NAME "FB release ABI test" STACK 16384
 # ABI 5.19: Core 1 から Core 0 サブタスクを起動・並列計算・同期・描画影響検証（2026-11-24）
 sgx_add_program(c0test NAME "Core 0 subtask ABI test" STACK 16384
     SOURCES ${CMAKE_CURRENT_LIST_DIR}/c0test.c)
+sgx_add_program(ipctest NAME "ipctest" SOURCES ${CMAKE_CURRENT_LIST_DIR}/ipctest.c)  # POSIX IPC（2026-12-12、ABI 5.42）
+sgx_add_program(ipcabuse NAME "ipcabuse" FLAGS 4 SOURCES ${CMAKE_CURRENT_LIST_DIR}/ipcabuse.c)  # POSIX IPC の意地悪な試し（2026-12-12）

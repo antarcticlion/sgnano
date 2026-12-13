@@ -71,6 +71,12 @@ bool sysdisk_io(bool write, uint32_t lba, uint32_t n, uint8_t *p,
 // ファイルの場所（2026-11-16、時刻の記録）: フォルダの並びを直に読んで、頭のクラスタのセクタ（lba）と大きさを返す。usbfat を通さない
 bool sysdisk_find(const char *path, uint32_t *lba, uint32_t *size);
 void sysdisk_read_block(uint32_t lba, uint8_t *dst); // 4KB（書き溜めも見る）
+// ファイルの off バイト目（512 の倍数）のセクタ。FAT の鎖をたどるので、ファイル
+// が連続していなくてもよい。デフラグで動くので、使うたびに引く（2026-12-12）
+bool sysdisk_file_lba(const char *path, uint32_t off, uint32_t *lba);
+// ファイルの一部をその場で読む（待たない）。off・len は 512 の倍数
+bool sysdisk_file_read(const char *path, uint32_t off, uint8_t *dst,
+                       uint32_t len);
 bool sysdisk_map(uint32_t lba, uint32_t n, const uint8_t **p,
                  sysdisk_done_fn done);
 // フラッシュの像（実機は XIP のキャッシュを通らない窓、ホスト試験は配列）。off は SYSDISK_OFFSET からの位置

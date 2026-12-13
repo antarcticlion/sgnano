@@ -19,6 +19,7 @@ void sgnano_py_delay_us(uint32_t us);
 void *sgnano_py_psram_alloc(size_t n, size_t align);
 void sgnano_py_psram_free(void *p);
 size_t sgnano_py_psram_largest(void);
+const void *py_ipc_owner(void); // IPC の口の持ち主（Python の 1 つ 1 つ、pyrun.c）
 bool sgnano_py_stop_requested(void); // ESC などで止める頼みが来た
 void sgnano_py_set_interrupt_char(
     int c); // pyexec の実行の前後（-1 = 実行していない。2026-10-31）

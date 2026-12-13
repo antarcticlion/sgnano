@@ -13,8 +13,8 @@ project(sgnano C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 
 # 製品版の名前とビルド ID（2026-11-17、α1 の A1/A2）。開発中は -dirty が付く。
-set(SGNANO_RELEASE_NAME "Alpha-3 Release Technology Preview 2026.12" CACHE STRING "product display name")
-set(SGNANO_RELEASE_ID "alpha3-2026.12" CACHE STRING "release ID")
+set(SGNANO_RELEASE_NAME "Alpha-3 Release Technology Preview 2026.12.1" CACHE STRING "product display name")
+set(SGNANO_RELEASE_ID "alpha3-2026.12.1" CACHE STRING "release ID")
 execute_process(COMMAND git rev-parse --short HEAD
                 WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
                 OUTPUT_VARIABLE SGNANO_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -123,6 +123,9 @@ add_executable(sgnano
     src/filer/fja.c
     src/filer/fstr.c
     src/sgx/sgx.c
+    src/sgx/sgx_file_select.c
+    src/sgx/sgx_char_select.c
+    src/ipc/ipc.c
     src/sgx/sgx_fft.c
     src/sgx/sgx_store.c
     src/sgx/sgx_ovl_fw.c
@@ -154,6 +157,8 @@ add_executable(sgnano
     src/video/lowres_m33.S
     src/video/bitmap8.c
     src/storage/sysdisk.c
+    src/storage/vimg_fmt.c
+    src/storage/vimg.c
     src/video/lowres_ref.c
     src/video/fonts/font128_set_normal.c
     src/video/fonts/font128_set_bold2_alt.c
@@ -538,7 +543,7 @@ target_compile_definitions(sgnano PRIVATE Z7_ST "LZMA2_UNPACK_SIZE_MAX=(1<<18)" 
 # （ld/placement.cmake。IME はアプリ時間だけで動く）
 set(SGNANOIME_DIR "${CMAKE_CURRENT_LIST_DIR}/src/sgnanoime")
 set(_ime_srcs)
-foreach(f kana romaji memory dict learn user lattice lang en ko zh zh_cn cangjie sgime dic_blob io_host io_sgnano dict_sgnano)
+foreach(f kana romaji memory dict learn learnlog user lattice lang en ko zh zh_cn cangjie sgime dic_blob io_host io_sgnano dict_sgnano)
     list(APPEND _ime_srcs ${SGNANOIME_DIR}/src/${f}.c)
 endforeach()
 # 本体の組み立てに直接加える（別のライブラリにして pico_stdlib をつなぐと、SDK のソースまで中にもう一度コンパイルされた）
@@ -560,7 +565,7 @@ if (SGNANO_RUBY AND SGNANO_RUBY_VM STREQUAL "mruby")
     set(_mrb_src src/ruby/mrb/rbcore_mrb.c src/ruby/mrb/rbmachine_mrb.c src/ruby/mrb/rbmachine_fb_mrb.c
                  src/ruby/mrb/rbmachine_bitmap_mrb.c src/ruby/mrb/rbmachine_lowres_mrb.c src/ruby/mrb/rbmachine_gfx_mrb.c
                  src/ruby/mrb/rbkernel_mrb.c src/ruby/mrb/rbfile_mrb.c
-                 src/ruby/mrb/rbtime_mrb.c src/ruby/mrb/rbsound_mrb.c src/ruby/mrb/rbarchive_mrb.c src/ruby/mrb/rbsocket_mrb.c
+                 src/ruby/mrb/rbtime_mrb.c src/ruby/mrb/rbsound_mrb.c src/ruby/mrb/rbarchive_mrb.c src/ruby/mrb/rbipc_mrb.c src/ruby/mrb/rbsocket_mrb.c
                  src/ruby/mrb/rbsysdisk_mrb.c src/ruby/mrb/rbmachine_io_mrb.c src/ruby/mrb/rbsheet_mrb.c)
     set(_mrb_defs MRB_USE_TASK_SCHEDULER MRB_UTF8_STRING MRB_NO_BOXING MRB_NO_STDIO MRB_INT32 MRB_USE_BIGINT MRB_USE_RATIONAL MRB_USE_COMPLEX)
     set(_rb_alloc ${CMAKE_CURRENT_LIST_DIR}/third_party/mrubyc/src/alloc.c)   # 割り当て器だけ mruby/c のものを使う（TLSF。PSRAM の 1MB を配る）
@@ -654,7 +659,7 @@ target_link_libraries(sgnano sgbasic_fw)
 
 # sgsh（2026-11-01）: ファイラーの x で呼ぶシェル（csh のサブセット、端末は VT220 の上位互換）。SG BASIC と同じく SGX のプログラムの段取りで走る
 # （src/sgx/sgx.c の sgx_session_start_builtin）。コードはフラッシュ（ld/placement.cmake）、メモリは PSRAM
-add_library(sgsh STATIC src/shell/sh_main.c src/shell/sh_cmds.c src/shell/sh_arc.c src/shell/sh_edit.c src/shell/sh_term.c src/shell/sh_mem.c src/shell/sh_child.c src/shell/sh_lang.c)
+add_library(sgsh STATIC src/shell/sh_main.c src/shell/sh_cmds.c src/shell/sh_arc.c src/shell/sh_ipc.c src/shell/sh_edit.c src/shell/sh_term.c src/shell/sh_mem.c src/shell/sh_child.c src/shell/sh_lang.c)
 target_include_directories(sgsh PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/shell ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR}/sdk/sgx/include)
 target_compile_options(sgsh PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -ffunction-sections -fdata-sections)
 target_link_libraries(sgnano sgsh)
@@ -720,6 +725,7 @@ target_link_options(sgnano PRIVATE -Wl,--wrap=hcd_device_close)
 
 target_link_libraries(sgnano
     pico_stdlib
+    m # x87（apps/lib/cpu/cpu386.c）の sqrtl / sinl / cosl など
     pico_rand
     pico_multicore
     hardware_pio

@@ -202,7 +202,7 @@ static void cs_parse(R_t *r, pdf_obj_t *o, cspace_t *cs, pdf_obj_t *res) {
     }
     if (o->kind != PO_ARR || !o->u.arr.n)
         return;
-    pdf_obj_t *fam = pdf_resolve(r->d, o->u.arr.v[0], r->a);
+    const pdf_obj_t *fam = pdf_resolve(r->d, o->u.arr.v[0], r->a);
     if (pdf_is_name(fam, "Indexed") || pdf_is_name(fam, "I")) {
         if (o->u.arr.n < 4)
             return;
@@ -265,7 +265,7 @@ static uint8_t base_of(R_t *r, pdf_obj_t *o, uint8_t *n) {
         return CS_GRAY;
     }
     if (o->kind == PO_ARR && o->u.arr.n) {
-        pdf_obj_t *fam = pdf_resolve(r->d, o->u.arr.v[0], r->a);
+        const pdf_obj_t *fam = pdf_resolve(r->d, o->u.arr.v[0], r->a);
         if (pdf_is_name(fam, "ICCBased") && o->u.arr.n > 1) {
             pdf_obj_t *st = pdf_resolve(r->d, o->u.arr.v[1], r->a);
             const int N = pdf_int(pdf_get(r->d, st, "N", r->a), 3);
@@ -608,9 +608,7 @@ static bool img_decode(R_t *r, pdf_obj_t *dict, uint8_t *data, uint32_t len, boo
     cs_parse(r, cso, &cs, res);
     const int nc = mask ? 1 : cs.ncomp;
     const uint32_t row = (uint32_t)((w * nc * bpc + 7) / 8);
-    if (len < row * (uint32_t)h)
-        h > 0 ? (void)0 : (void)0;
-    pdf_obj_t *dec = pdf_get(d, dict, "Decode", r->a);
+    const pdf_obj_t *dec = pdf_get(d, dict, "Decode", r->a);
     if (!dec)
         dec = pdf_get(d, dict, "D", r->a);
     bool invert = false;
@@ -867,12 +865,12 @@ static void do_xobject(R_t *r, const char *name, pdf_obj_t *res) {
 
 static void set_color(R_t *r, bool stroke, pdf_obj_t **st, int n, pdf_obj_t *res) {
     gstate_t *g = G(r);
-    cspace_t *cs = stroke ? &g->scs : &g->fcs;
+    const cspace_t *cs = stroke ? &g->scs : &g->fcs;
     float *c = stroke ? g->sc : g->fc;
     uint8_t *rgb = stroke ? g->srgb : g->frgb;
     if (cs->kind == CS_PATTERN) {
         // パターン: 影付け（Shading）の 1 の色を近い色として使う
-        pdf_obj_t *nm = n ? st[n - 1] : NULL;
+        const pdf_obj_t *nm = n ? st[n - 1] : NULL;
         rgb[0] = rgb[1] = rgb[2] = 200;
         if (nm && nm->kind == PO_NAME) {
             pdf_obj_t *pd = pdf_get(r->d, res, "Pattern", r->a);
@@ -1065,7 +1063,7 @@ static void run_content(R_t *r, const uint8_t *s, uint32_t n, pdf_obj_t *res) {
                 pdf_obj_t *ed = pdf_get(r->d, res, "ExtGState", r->a);
                 pdf_obj_t *e = pdf_get(r->d, ed, st[sp - 1]->kind == PO_NAME ? st[sp - 1]->u.str.s : "", r->a);
                 if (e) {
-                    pdf_obj_t *lw = pdf_get(r->d, e, "LW", r->a);
+                    const pdf_obj_t *lw = pdf_get(r->d, e, "LW", r->a);
                     if (lw)
                         g->lw = pdf_num(lw, g->lw);
                     pdf_obj_t *fnt = pdf_get(r->d, e, "Font", r->a);
@@ -1208,7 +1206,7 @@ static void run_content(R_t *r, const uint8_t *s, uint32_t n, pdf_obj_t *res) {
                 if (sp && st[sp - 1]->kind == PO_ARR) {
                     pdf_obj_t *arr = st[sp - 1];
                     for (uint32_t i = 0; i < arr->u.arr.n; i++) {
-                        pdf_obj_t *e = arr->u.arr.v[i];
+                        const pdf_obj_t *e = arr->u.arr.v[i];
                         if (e->kind == PO_STR)
                             text_show(r, (const uint8_t *)e->u.str.s, e->u.str.len);
                         else {
@@ -1242,7 +1240,6 @@ static void run_content(R_t *r, const uint8_t *s, uint32_t n, pdf_obj_t *res) {
         case 'D':
             if (!strcmp(op, "Do") && sp && st[sp - 1]->kind == PO_NAME) {
                 do_xobject(r, st[sp - 1]->u.str.s, res);
-                g = G(r);
             }
             break;
         default:
@@ -1309,8 +1306,10 @@ bool pdf_render(pdf_doc_t *d, uint32_t page, const pdf_dev_t *dev, float scale,
         return false;
     r->d = d, r->dev = dev, r->a = &d->page_arena;
     pdf_obj_t *pg = pdf_page_obj(d, page);
-    if (!pg)
+    if (!pg) {
+        free(r);
         return false;
+    }
     float box[4];
     int rot;
     page_box(d, pg, box, &rot);

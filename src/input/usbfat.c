@@ -244,6 +244,23 @@ __attribute__((weak)) bool sysdisk_protected(const char *path) {
     (void)path;
     return false;
 }
+// 仮想 FDD イメージ（src/storage/vimg.c、2026-12-06）。ホスト試験では weak
+// スタブで素通し
+__attribute__((weak)) bool vimg_fat_ready(unsigned slot) {
+    (void)slot;
+    return false;
+}
+__attribute__((weak)) bool vimg_fat_io(unsigned slot, bool write, uint32_t lba,
+                                       uint32_t n, uint8_t *p,
+                                       sysdisk_done_fn done) {
+    (void)slot;
+    (void)write;
+    (void)lba;
+    (void)n;
+    (void)p;
+    (void)done;
+    return false;
+}
 static tuh_msc_complete_cb_t sys_pending_cb;
 static void sys_io_done(bool ok) {
     static msc_csw_t csw;
@@ -279,6 +296,11 @@ static bool dev_io(bool write, uint32_t lba, uint32_t n, uint8_t *p,
     if ((msc_sel == USBFAT_SYS)) {
         sys_pending_cb = cb;
         return sysdisk_io(write, lba, n, p, sys_io_done);
+    }
+    if (USBFAT_IS_VIMG(msc_sel)) {
+        sys_pending_cb = cb;
+        return vimg_fat_io((unsigned)(msc_sel - USBFAT_VIMG_BASE), write, lba,
+                           n, p, sys_io_done);
     }
     io_cb = cb;
     io_daddr = vol.daddr;
@@ -1256,6 +1278,11 @@ USBFAT_COLD static bool start(void) {
             printf("[fatrd] the system drive S: is not ready\n");
             return false;
         }
+    } else if (USBFAT_IS_VIMG(msc_sel)) { // 仮想 FDD イメージ（2026-12-06）
+        if ((!vimg_fat_ready((unsigned)(msc_sel - USBFAT_VIMG_BASE)))) {
+            printf("[fatrd] the virtual FDD is not ready\n");
+            return false;
+        }
     } else {
         const usbmsc_t *d = NULL;
         if ((msc_sel < USBMSC_MAX)) {
@@ -1351,7 +1378,9 @@ USBFAT_COLD static bool start(void) {
     vol.daddr = daddr;
     vol.lun = lun;
     busy = true;
-    if (((((((!use_floppy) && (msc_sel != USBFAT_SYS)) && mount_ok) &&
+    if ((((((((!use_floppy) && (msc_sel != USBFAT_SYS)) &&
+             (!USBFAT_IS_VIMG(msc_sel))) &&
+            mount_ok) &&
            (mount_daddr == daddr)) &&
           (mount_lun == lun)) &&
          ((part_override == UINT32_MAX) || (part_override == mount_part)))) {
@@ -1388,6 +1417,9 @@ bool usbfat_raw_read(uint32_t lba, uint32_t n, uint8_t *dst,
             return false;
     } else if ((msc_sel == USBFAT_SYS)) {
         if ((!sysdisk_ready()))
+            return false;
+    } else if (USBFAT_IS_VIMG(msc_sel)) {
+        if ((!vimg_fat_ready((unsigned)(msc_sel - USBFAT_VIMG_BASE))))
             return false;
     } else {
         const usbmsc_t *d = NULL;
@@ -1441,7 +1473,10 @@ bool usbfat_raw_write(uint32_t lba, uint32_t n, const uint8_t *src,
             return false;
     } else if ((msc_sel == USBFAT_SYS))
         return false; // S: はその場で書き換えない（消去の単位と合わない）
-    else {
+    else if (USBFAT_IS_VIMG(msc_sel)) {
+        if ((!vimg_fat_ready((unsigned)(msc_sel - USBFAT_VIMG_BASE))))
+            return false;
+    } else {
         const usbmsc_t *d = NULL;
         if ((msc_sel < USBMSC_MAX)) {
             d = usbmsc_get(msc_sel);
@@ -1473,8 +1508,9 @@ USBFAT_COLD static bool list_start(void) {
     }
     namework_psram =
         (((!use_floppy) &&
-          (msc_sel ==
-           USBFAT_SYS))); // S: はアプリ時間だけ: PSRAM の作業領域でよい
+          ((msc_sel == USBFAT_SYS) ||
+           USBFAT_IS_VIMG(
+               msc_sel)))); // S:・仮想 FDD はアプリ時間だけ: PSRAM でよい
     namework = ((namework_psram
                      ? app_alloc_psram_high(sizeof(list_work_t), 4, "fat list")
                      : namework_take(sizeof(list_work_t), "fat list")));
@@ -1520,7 +1556,7 @@ USBFAT_COLD bool usbfat_load_nth(const char *ext, unsigned n,
 // 書き込みを確定する（SYNCHRONIZE CACHE(10)）。コピーは 1 ファイル書き終えるたびにこれを出し、
 // 終わってから次のファイルへ進む（2026-11-08。HDD の書き込み後の負荷を下げる保険）
 static bool sync_target(uint8_t *daddr, uint8_t *lun) {
-    if ((use_floppy || (msc_sel == USBFAT_SYS)))
+    if (((use_floppy || (msc_sel == USBFAT_SYS)) || USBFAT_IS_VIMG(msc_sel)))
         return false;
     const usbmsc_t *d = NULL;
     if ((msc_sel < USBMSC_MAX)) {
@@ -1589,8 +1625,10 @@ USBFAT_COLD void usbfat_use_floppy(bool on) {
 USBFAT_COLD void usbfat_use_msc(unsigned idx) {
     if ((!busy)) {
         use_floppy = false;
-        msc_sel = ((((idx < USBMSC_MAX) || (idx == USBFAT_SYS)) ? (uint8_t)idx
-                                                                : 0xFF));
+        msc_sel =
+            ((((idx < USBMSC_MAX) || (idx == USBFAT_SYS) || USBFAT_IS_VIMG(idx))
+                  ? (uint8_t)idx
+                  : 0xFF));
         part_override = UINT32_MAX;
     }
 }

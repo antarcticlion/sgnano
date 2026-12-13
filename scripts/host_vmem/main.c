@@ -177,6 +177,19 @@ int main(void) {
             if (pmem_alloc(sizeof ps, 4, VMEM_PLANE, "huge")) FAIL("pmem huge allocation succeeded");
             if (pmem_free_largest() < 20000) FAIL("pmem free space not merged back");
         }
+        // 端数の大きさ・4 B 境界を頼んでも、隣と 8 B の行を分け合わない
+        {
+            uint8_t *q[6] = {0};
+            static const unsigned sz[6] = {1, 13, 4100, 20, 7, 1435};
+            for (unsigned k = 0; k < 6; k++) {
+                q[k] = pmem_alloc(sz[k], 4, (k & 1) ? VMEM_PLANE_HIGH : VMEM_PLANE, "line");
+                if (!q[k] || ((uintptr_t)q[k] & 7)) FAIL("pmem block is not on a cache line");
+                if (pmem_block_size(q[k]) & 7) FAIL("pmem block size is not whole cache lines");
+            }
+            q[4] = pmem_realloc(q[4], 29);
+            if (!q[4] || ((uintptr_t)q[4] & 7) || (pmem_block_size(q[4]) & 7)) FAIL("pmem realloc broke the cache line rule");
+            for (unsigned k = 0; k < 6; k++) pmem_free(q[k]);
+        }
         if (vmem_free_total() != sram_free) FAIL("pmem changed the SRAM arena");
         printf("pmem: fixed at +%u, plane at +%u, free %u B, errors %u\n",
                (unsigned)(fb ? fb - ps : 0), (unsigned)(cd ? cd - ps : 0), (unsigned)pmem_free_total(), errors);
@@ -230,7 +243,7 @@ int main(void) {
                 if (!lo4 && lo3) pmem_free(lo3);       // 移せなかったときは古いブロックが残る
                 // 入りきらない拡大: NULL を返し、元のブロックと中身はそのまま
                 if (pmem_realloc(block, sizeof hp)) FAIL("heap: oversized realloc succeeded");
-                else if (pmem_block_size(block) != 100) FAIL("heap: failed realloc changed the size");
+                else if (pmem_block_size(block) != 104) FAIL("heap: failed realloc changed the size");
                 else check_bytes("heap: failed realloc data", block, 100, 0x33);
                 pmem_free(block);
             }

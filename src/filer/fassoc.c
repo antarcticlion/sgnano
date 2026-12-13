@@ -27,6 +27,7 @@ static const char __in_flash("fassoc")
     "ogg = S:/bin/mplay.sgx %f\n"
     "wav = S:/bin/mplay.sgx %f\n"
     "sid = S:/bin/sidplay.sgx %f\n"
+    "e98 = A:/pc98emu/pc98emu.sgx %f\n"
     "# vgm / vgz はファイラーに組み込み（2026-11-09）。外部の vgmplay.sgx は -wav / -bench 用\n"
     "# 例: txt = S:/bin/myviewer.sgx %f\n";
 
@@ -142,6 +143,25 @@ void fassoc_work(void) {
                     const rbfs_err_t e = rbfs_write(
                         CFG_PATH, (const uint8_t *)buf, (uint32_t)strlen(buf));
                     printf("[assoc] added the SID line to %s (%s)\n", CFG_PATH,
+                           (e ? rbfs_strerror(e) : "ok"));
+                }
+            }
+            // 2026-12-06: .e98 の行が無い古い設定にも足す
+            if (((!strstr(buf, "pc98emu.sgx")) &&
+                 (!strstr(buf, "# 2026-12-06 E98")))) {
+                static const char __in_flash("fassoc") ADD98[] =
+                    "# 2026-12-06 E98（不要なら行頭に #）\n"
+                    "e98 = A:/pc98emu/pc98emu.sgx %f\n";
+                const size_t have = strlen(buf), add = ((sizeof ADD98 - 1u));
+                if ((((have + add) + 2u) < CFG_MAX)) {
+                    if ((have && (buf[(have - 1)] != '\n'))) {
+                        buf[have] = '\n';
+                        buf[(have + 1)] = 0;
+                    }
+                    strcat(buf, ADD98);
+                    const rbfs_err_t e = rbfs_write(
+                        CFG_PATH, (const uint8_t *)buf, (uint32_t)strlen(buf));
+                    printf("[assoc] added the E98 line to %s (%s)\n", CFG_PATH,
                            (e ? rbfs_strerror(e) : "ok"));
                 }
             }

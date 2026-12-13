@@ -2409,6 +2409,9 @@ static MP_DEFINE_CONST_OBJ_TYPE(machine_adc_type, MP_QSTR_ADC,
 static machine_namespace_t machine_adc_obj = {{(&machine_adc_type)}};
 
 extern const mp_obj_fun_builtin_var_t machine_gfx_obj; // modmachine_gfx.c
+extern const mp_obj_type_t machine_shm_type, machine_mq_type, machine_sem_type,
+    machine_mutex_type;                       // modipc.c（ABI 5.42 と同じ IPC）
+extern const mp_obj_base_t machine_ipc_obj; // modipc.c
 static const mp_rom_map_elem_t machine_module_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_machine)},
     {MP_ROM_QSTR(MP_QSTR_Music), MP_ROM_PTR((&machine_music_obj))},
@@ -2417,6 +2420,11 @@ static const mp_rom_map_elem_t machine_module_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_GPIO), MP_ROM_PTR((&machine_gpio_obj))},
     {MP_ROM_QSTR(MP_QSTR_PIO2), MP_ROM_PTR((&machine_pio2_obj))},
     {MP_ROM_QSTR(MP_QSTR_ADC), MP_ROM_PTR((&machine_adc_obj))},
+    {MP_ROM_QSTR(MP_QSTR_IPC), MP_ROM_PTR((&machine_ipc_obj))},
+    {MP_ROM_QSTR(MP_QSTR_SharedMemory), MP_ROM_PTR((&machine_shm_type))},
+    {MP_ROM_QSTR(MP_QSTR_MessageQueue), MP_ROM_PTR((&machine_mq_type))},
+    {MP_ROM_QSTR(MP_QSTR_Semaphore), MP_ROM_PTR((&machine_sem_type))},
+    {MP_ROM_QSTR(MP_QSTR_Mutex), MP_ROM_PTR((&machine_mutex_type))},
     {MP_ROM_QSTR(MP_QSTR_set_mode), MP_ROM_PTR((&m_set_mode_obj))},
     {MP_ROM_QSTR(MP_QSTR_mode), MP_ROM_PTR((&m_mode_obj))},
     {MP_ROM_QSTR(MP_QSTR_fb_visible), MP_ROM_PTR((&m_fb_visible_obj))},

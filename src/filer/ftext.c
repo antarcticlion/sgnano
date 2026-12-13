@@ -880,173 +880,193 @@ static void pop_redraw(void) {
     pop_h = h;
 }
 
-bool ftext_key(int key) {
-    if (((!T.open) || T.closing))
-        return false;
-    if (T.input) { // 検索のパターンを打っている
-        if (((key == KEY_IME) ||
-             (key ==
-              KEY_F(
-                  12)))) { // 検索の欄でも IME のオン・オフ（2026-11-15。名前の欄・エディタと同じ）
-            if ((ime_mode() == IME_OFF))
-                ime_set_mode(IME_HIRA);
-            else {
-                char c[128];
-                ime_flush(c, sizeof c);
-                const size_t n = strlen(c);
-                if ((n && ((T.pat_len + n) < sizeof T.pat))) {
-                    memcpy((T.pat + T.pat_len), c, (n + 1u));
-                    T.pat_len += (unsigned)n;
-                }
-                ime_set_mode(IME_OFF);
-            }
-            pop_redraw();
-            T.status_dirty = true;
-            return true;
-        }
-        if ((ime_mode() !=
-             IME_OFF)) { // ビュアーでも名前の欄と同じ IME（2026-11-03）
-            if (imecand_key(key)) {
-                pop_redraw();
-                return true;
-            } // 候補の窓が先に見る（2026-11-15）
-            char c[128];
-            const bool used = ime_key(key, c, sizeof c);
-            if (c[0]) {
-                const size_t n = strlen(c);
-                if (((T.pat_len + n) < sizeof T.pat)) {
-                    memcpy((T.pat + T.pat_len), c, (n + 1u));
-                    T.pat_len += (unsigned)n;
-                }
-                T.status_dirty = true;
-            }
-            pop_redraw(); // 窓を出す・選び直す・閉じる
-            if ((used || c[0]))
-                return true; // 確定した Enter はここで止める（次に押すと探す）
-        }
-        if ((key == KEY_ENTER)) {
-            ime_cancel();
-            T.input = false;
-            if (T.pat_len)
-                start_search(T.in_dir);
-            else
-                T.status_dirty = true;
-        } else if ((key == KEY_ESC)) {
-            ime_cancel();
-            T.input = false;
-            T.status_dirty = true;
-        } else if ((key == KEY_BS)) {
-            while ((T.pat_len &&
-                    (((uint8_t)T.pat[(T.pat_len - 1u)] & 0xC0u) == 0x80u)))
-                T.pat_len--; // UTF-8 の 1 字
-            if (T.pat_len)
-                T.pat_len--;
-            T.pat[T.pat_len] = 0;
-            T.status_dirty = true;
-        } else if ((((key >= 0x20) && (key < 0x7F)) &&
-                    ((T.pat_len + 1u) < sizeof T.pat))) {
-            T.pat[(T.pat_len++)] = (char)key;
-            T.pat[T.pat_len] = 0;
-            T.status_dirty = true;
-        }
+// ---- ビュアーのキー（2026-12-13 に ftext_key を分けた。キーの一覧の台本
+// scripts/make_keysheet.py はここから「ビュアーのキーここまで」の間を拾う） ----
+
+// 検索のパターンの後ろへ確定した字をつなぐ（入りきらなければ捨てる）
+static void pat_append(const char *c) {
+    const size_t n = strlen(c);
+    if (((T.pat_len + n) < sizeof T.pat)) {
+        memcpy((T.pat + T.pat_len), c, (n + 1u));
+        T.pat_len += (unsigned)n;
+    }
+}
+
+// 検索の欄でも IME のオン・オフ（2026-11-15。名前の欄・エディタと同じ）。
+// 切るときは打ちかけの字を確定してパターンへ
+static void input_ime_toggle(void) {
+    if ((ime_mode() == IME_OFF)) {
+        ime_set_mode(IME_HIRA);
+    } else {
+        char c[128];
+        ime_flush(c, sizeof c);
+        pat_append(c);
+        ime_set_mode(IME_OFF);
+    }
+    pop_redraw();
+    T.status_dirty = true;
+}
+
+// ビュアーでも名前の欄と同じ IME（2026-11-03）。IME が受けたら true
+static bool input_ime_key(int key) {
+    if (imecand_key(key)) { // 候補の窓が先に見る（2026-11-15）
+        pop_redraw();
         return true;
     }
-    const int32_t page = (((int32_t)VIEW_ROWS - 1)), half = ((page / 2));
-    T.msg[0] = 0;
+    char c[128];
+    const bool used = ime_key(key, c, sizeof c);
+    if (c[0]) {
+        pat_append(c);
+        T.status_dirty = true;
+    }
+    pop_redraw(); // 窓を出す・選び直す・閉じる
+    return ((used || c[0])); // 確定した Enter はここで止める（次に押すと探す）
+}
+
+// 検索の欄の Enter・ESC・BS・印字できる字
+static void input_plain_key(int key) {
+    if ((key == KEY_ENTER)) {
+        ime_cancel();
+        T.input = false;
+        if (T.pat_len)
+            start_search(T.in_dir);
+        else
+            T.status_dirty = true;
+    } else if ((key == KEY_ESC)) {
+        ime_cancel();
+        T.input = false;
+        T.status_dirty = true;
+    } else if ((key == KEY_BS)) {
+        while ((T.pat_len &&
+                (((uint8_t)T.pat[(T.pat_len - 1u)] & 0xC0u) == 0x80u)))
+            T.pat_len--; // UTF-8 の 1 字
+        if (T.pat_len)
+            T.pat_len--;
+        T.pat[T.pat_len] = 0;
+        T.status_dirty = true;
+    } else if ((((key >= 0x20) && (key < 0x7F)) &&
+                ((T.pat_len + 1u) < sizeof T.pat))) {
+        T.pat[(T.pat_len++)] = (char)key;
+        T.pat[T.pat_len] = 0;
+        T.status_dirty = true;
+    }
+}
+
+// 検索のパターンを打っている間のキー。いつも受ける
+static bool input_key(int key) {
+    if (((key == KEY_IME) || (key == KEY_F(12)))) {
+        input_ime_toggle();
+        return true;
+    }
+    if (((ime_mode() != IME_OFF) && input_ime_key(key)))
+        return true;
+    input_plain_key(key);
+    return true;
+}
+
+// 閉じる・ヘルプ・表示の切り替え。受けたら true（このあと状態の行は描かない）
+static bool command_key(int key) {
     switch (key) {
     case 'q':
     case 'Q':
+    case KEY_ESC: // q と同じ（2026-10-05、ユーザーの指示）。F1 / F2 / F3 の
+                  // 初期化はファイラーが
         ftext_close();
         return true;
-    case KEY_ESC:
-        ftext_close();
-        return true; // q と同じ（2026-10-05、ユーザーの指示）。F1 / F2 / F3 の初期化はファイラーが
     case KEY_F1:
         T.help = (!T.help);
         T.dirty = true;
         return true;
-    case KEY_SHIFT_F(9):
+    case KEY_SHIFT_F(9): // 16 進へ（2026-10-17）
         set_dump(true);
-        return true; // 16 進へ（2026-10-17）
-    case KEY_F(9):
+        return true;
+    case KEY_F(9): // テキストへ
         set_dump(false);
-        return true; // テキストへ
-    case KEY_F(5):   // 色分けの言語を巡回（2026-11-13）
+        return true;
+    case KEY_F(5): // 色分けの言語を巡回（2026-11-13）
         T.lang = (((T.lang + 1u) % SYN_LANGS));
         T.syn_ls = (~0u);
         snprintf(T.msg, sizeof T.msg, L("色分け: %s"), syn_label(T.lang));
         T.dirty = true;
         return true;
-    case 'j':
-    case 'e':
-    case KEY_DOWN:
-    case KEY_ENTER:
-    case 0x0E:
-    case 0x05:
-        scroll(1);
-        break;
-    case 'k':
-    case 'y':
-    case KEY_UP:
-    case 0x10:
-    case 0x19:
-        scroll(-1);
-        break;
-    case ' ':
-    case 'f':
-    case 'z':
-    case KEY_PGDN:
-    case 0x06:
-    case 0x16:
-        scroll(page);
-        break;
-    case 'b':
-    case 'w':
-    case KEY_PGUP:
-    case 0x02:
-        scroll((-page));
-        break;
-    case 'd':
-    case 0x04:
-        scroll(half);
-        break;
-    case 'u':
-    case 0x15:
-        scroll((-half));
-        break;
-    case 'g':
-    case '<':
-    case KEY_HOME:
-        scroll((-(int32_t)T.top));
-        break;
-    case 'G':
-    case '>':
-    case KEY_END:
-        scroll((int32_t)max_top());
-        break;
-    case '/':
-    case '?': // パターンを打つ（走っている検索は止める: パターンを書き換えるので）
+    default:
+        return false;
+    }
+}
+
+// スクロールのキー（less と同じ）。表で引く
+enum { SC_LINE, SC_LINE_UP, SC_PAGE, SC_PAGE_UP, SC_HALF, SC_HALF_UP,
+       SC_TOP, SC_END };
+static const struct {
+    int16_t key;
+    uint8_t op;
+} SCROLL_KEYS[] = {
+    {'j', SC_LINE},      {'e', SC_LINE},       {KEY_DOWN, SC_LINE},
+    {KEY_ENTER, SC_LINE}, {0x0E, SC_LINE},     {0x05, SC_LINE},
+    {'k', SC_LINE_UP},   {'y', SC_LINE_UP},    {KEY_UP, SC_LINE_UP},
+    {0x10, SC_LINE_UP},  {0x19, SC_LINE_UP},   {' ', SC_PAGE},
+    {'f', SC_PAGE},      {'z', SC_PAGE},       {KEY_PGDN, SC_PAGE},
+    {0x06, SC_PAGE},     {0x16, SC_PAGE},      {'b', SC_PAGE_UP},
+    {'w', SC_PAGE_UP},   {KEY_PGUP, SC_PAGE_UP}, {0x02, SC_PAGE_UP},
+    {'d', SC_HALF},      {0x04, SC_HALF},      {'u', SC_HALF_UP},
+    {0x15, SC_HALF_UP},  {'g', SC_TOP},        {'<', SC_TOP},
+    {KEY_HOME, SC_TOP},  {'G', SC_END},        {'>', SC_END},
+    {KEY_END, SC_END},
+};
+
+// スクロールのキーなら動かして true
+static bool scroll_key(int key) {
+    const int32_t page = (((int32_t)VIEW_ROWS - 1)), half = ((page / 2));
+    const int32_t by[] = {1,    -1,
+                          page, (-page),
+                          half, (-half),
+                          (-(int32_t)T.top), (int32_t)max_top()};
+    for (size_t i = 0; (i < (sizeof SCROLL_KEYS / sizeof SCROLL_KEYS[0]));
+         (i++)) {
+        if ((SCROLL_KEYS[i].key == key)) {
+            scroll(by[SCROLL_KEYS[i].op]);
+            return true;
+        }
+    }
+    return false;
+}
+
+// 検索を始める・続けるキーなら true
+static bool search_key(int key) {
+    if (((key == '/') || (key == '?'))) {
+        // パターンを打つ（走っている検索は止める: パターンを書き換えるので）
         T.searching = false;
         ime_cancel();
         T.input = true;
         T.in_dir = (((key == '/') ? 1 : -1));
         T.pat_len = 0;
-        T.pat[0] = 0; // 状態の行は下で
-        break;
-    case 'n':
+        T.pat[0] = 0; // 状態の行は呼び手で
+    } else if ((key == 'n')) {
         start_search((T.dir ? T.dir : 1));
-        break;
-    case 'N':
+    } else if ((key == 'N')) {
         start_search((T.dir ? (-T.dir) : -1));
-        break;
-    default:
+    } else {
         return false;
     }
+    return true;
+}
+
+bool ftext_key(int key) {
+    if (((!T.open) || T.closing))
+        return false;
+    if (T.input) // 検索のパターンを打っている
+        return input_key(key);
+    T.msg[0] = 0;
+    if (command_key(key))
+        return true;
+    if (((!scroll_key(key)) && (!search_key(key))))
+        return false;
     T.status_dirty = true;
     if ((!T.input))
         vlog("key");
     return true;
 }
+// ---- ビュアーのキーここまで ----
 
 // アプリ時間に毎フレーム。閉じ終えたら false を返す（ファイラーに戻る）
 bool ftext_app_time(void) {

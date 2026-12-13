@@ -53,7 +53,7 @@ set(SGNANO_DYN_ufi_SYMS
 set(SGNANO_DYN_iso_FILES src/input/isofs.c)
 set(SGNANO_DYN_iso_OBJ   isofs.c.o)
 set(SGNANO_DYN_iso_SYMS
-    isofs_busy isofs_device_gone isofs_list isofs_stream isofs_stream_cancel isofs_stream_resume)
+    isofs_busy isofs_device_gone isofs_list isofs_stream isofs_stream_cancel isofs_stream_resume isofs_use_vimg)
 
 # ファイラーの SRAM 側（fio.c・fpng.c・fload.c、2026-11-28）。長い仕事の振り分け filer_work は区画の外（fwork.c）
 set(SGNANO_DYN_filer_FILES src/filer/fio.c src/filer/fpng.c src/filer/fload.c)
@@ -67,8 +67,11 @@ set(SGNANO_DYN_filer_SYMS
 
 # リンクの台本へ差し込む行（placement.cmake の SGNANO_PLACEMENT_LD の頭に入る）
 set(SGNANO_DYN_LD "")
+# 区画の頭の手前に 8 バイト空ける（2026-12-12）: 手前に置かれた配列の「末尾の次」の番地
+# （ループの終わりの印としてリテラルプールに入る）が区画の頭とちょうど同じになると、
+# dyn_pack.py が「区画を指すポインタ」と見なして組み立てを止めた（timing.c の表と pad）。
 foreach(_m ${SGNANO_DYNMODS})
-    string(APPEND SGNANO_DYN_LD "        . = ALIGN(8); __dyn_${_m}_start__ = .;\n")
+    string(APPEND SGNANO_DYN_LD "        . = ALIGN(8) + 8; __dyn_${_m}_start__ = .;\n")
     foreach(_o ${SGNANO_DYN_${_m}_OBJ})
         string(APPEND SGNANO_DYN_LD "        *${_o}(.text*)   /* sgnano: dynamic module ${_m} (SPEC_dynload.md, 2026-11-28) */\n")
     endforeach()

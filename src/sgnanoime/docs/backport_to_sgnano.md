@@ -109,9 +109,9 @@ USB とアプリ時間の文脈で呼ぶ。`sgime_dict_open_sgnano()` の中身�
 
 - **USB ストレージを必須**とする（`docs/storage.md`）
 - `USB:/SgnanoIME/sgnanoime.dic`（約 7.1MB）を置く
-- S: には `SystemSettings/SgnanoIME/learn.dat`（学習、約36KB〜）と
+- S: には `SystemSettings/SgnanoIME/learn.log`（学習、160KB 固定）と
   `SystemSettings/SgnanoIME/user.tsv`（ユーザー辞書）を置く
-- 配布物に `learn.dat` / `user.tsv` を入れない
+- 配布物に `learn.log` / `learn.dat` / `user.tsv` を入れない
 - USB が無い場合は、かな入力のみのフォールバックで起動する
 
 ## 6. 実機で確かめること
@@ -121,7 +121,7 @@ USB とアプリ時間の文脈で呼ぶ。`sgime_dict_open_sgnano()` の中身�
 3. 候補が 29 行目、文節が 28 行目に出る
 4. ←→ で文節、↑↓ / Space で候補
 5. Enter で確定し、本文に挿入される
-6. 確定後に `learn.dat` が更新される
+6. 確定後に `learn.log` が更新される
 7. Ctrl-U で `user.tsv` に追加される
 8. 再起動後も学習・ユーザー辞書が効く
 9. 候補が多いとき、選択中の候補が見える（`<` / `>`）

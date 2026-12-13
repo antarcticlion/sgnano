@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-#define SGIME_VERSION "R01.033"
+#define SGIME_VERSION "R01.040"
 #define SGIME_ENGINE_JA "Jinenjyo"
 #define SGIME_ENGINE_EN "Prediction"
 #define SGIME_ENGINE_KO "2-beolsik"
@@ -98,6 +98,17 @@ typedef struct {
     int (*write)(void *ctx, const char *path, const void *buf, size_t size);
     int (*mkdir)(void *ctx, const char *path);
     void *ctx;
+    // 変換・確定の長い計算の合間に呼ぶ（NULL でもよい）。組み込み先の
+    // ほかのタスクへ順番を譲るためのもので、IME の関数を呼び返さないこと
+    void (*poll)(void *ctx);
+    // ファイルの一部だけを読む・その場で書き換える（NULL でもよい）。2 つとも
+    // あれば、学習は learn.dat の隣の learn.log へ書き足す（learnlog.c）。
+    // off と len は 512 の倍数。大きさは変えない。0 = 成功、-2 = 失敗。
+    // write_at が成功で戻った順に、機器にも残ること
+    int (*read_at)(void *ctx, const char *path, uint32_t off, void *buf,
+                   uint32_t len);
+    int (*write_at)(void *ctx, const char *path, uint32_t off,
+                    const void *buf, uint32_t len);
 } sgime_io_t;
 
 // ホスト試験用: "S:/..." を root の下に写す（root/Settings/... を作る）。
@@ -332,6 +343,12 @@ int sgime_learn_save(sgime_t *ime);
 void sgime_learn_clear(sgime_t *ime);
 int sgime_learn_decay(sgime_t *ime);
 uint32_t sgime_learn_word_count(const sgime_t *ime);
+
+// autosave_learning を使わず、組み込み先が都合のよいときに保存するための口。
+// 変わったものだけを書く（学習とユーザー辞書）。sgime_commit_count は開いて
+// からの確定の回数で、保存の間隔を決めるのに使う
+int sgime_save_changes(sgime_t *ime);
+uint32_t sgime_commit_count(const sgime_t *ime);
 uint32_t sgime_learn_bigram_count(const sgime_t *ime);
 
 // アプリから明示的にフィードバックする。reward > 0 でその表記を選びやすく、

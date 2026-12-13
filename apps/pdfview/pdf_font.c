@@ -150,22 +150,25 @@ static uint8_t *wrap_truetype(const uint8_t *f, uint32_t n, uint32_t *outlen) {
     }
     if (!has[5])
         return NULL; // loca が無い TrueType は読めない
-    static uint8_t head[54], hhea[36], hmtx[4], maxp[6];
     if (!has[0])
         t[k++] = (tbl_t){need[0], dummy_cmap, sizeof dummy_cmap};
     if (!has[1]) {
+        static uint8_t head[54];
         mk_head(head, 1000);
         t[k++] = (tbl_t){need[1], head, 54};
     }
     if (!has[2]) {
+        static uint8_t hhea[36];
         mk_hhea(hhea, 1);
         t[k++] = (tbl_t){need[2], hhea, 36};
     }
     if (!has[3]) {
+        static uint8_t hmtx[4];
         memset(hmtx, 0, 4);
         t[k++] = (tbl_t){need[3], hmtx, 4};
     }
     if (!has[4]) {
+        static uint8_t maxp[6];
         put32(maxp, 0x00005000);
         put16(maxp + 4, 0xFFFF);
         t[k++] = (tbl_t){need[4], maxp, 6};
@@ -228,8 +231,8 @@ static bool cff_index(cbuf_t *b, uint32_t pos, cidx_t *x) {
     x->end = x->base + last;
     return x->end <= b->n;
 }
-static bool cff_index_get(cbuf_t *b, const cidx_t *x, uint32_t i, uint32_t *o,
-                          uint32_t *len) {
+static bool cff_index_get(const cbuf_t *b, const cidx_t *x, uint32_t i,
+                          uint32_t *o, uint32_t *len) {
     if (i >= x->count)
         return false;
     const uint8_t *q = b->p + x->start + 3 + i * x->offsize;
@@ -242,7 +245,7 @@ static bool cff_index_get(cbuf_t *b, const cidx_t *x, uint32_t i, uint32_t *o,
 }
 
 typedef struct {
-    float charset, encoding, charstrings, ros, fm[6];
+    float charset, encoding, charstrings, fm[6];
     bool has_ros, has_fm;
 } ctop_t;
 
@@ -612,7 +615,7 @@ static uint8_t *load_fontfile(pdf_doc_t *d, pdf_obj_t *desc, pdf_arena_t *a,
     if (ff) {
         *kind = 1;
     } else if ((ff = pdf_get(d, desc, "FontFile3", a))) {
-        pdf_obj_t *st = pdf_get(d, ff, "Subtype", a);
+        const pdf_obj_t *st = pdf_get(d, ff, "Subtype", a);
         *kind = pdf_is_name(st, "OpenType") ? 3 : 2;
     } else
         return NULL; // FontFile（Type1）は読まない
@@ -690,7 +693,7 @@ static bool font_init_program(pdf_font_t *f, uint8_t *raw, uint32_t len, int kin
     return ok;
 }
 
-static const char *const *base_encoding(pdf_obj_t *e) {
+static const char *const *base_encoding(const pdf_obj_t *e) {
     if (pdf_is_name(e, "WinAnsiEncoding"))
         return enc_winansi;
     if (pdf_is_name(e, "MacRomanEncoding"))
@@ -1038,7 +1041,7 @@ static void font_free1(pdf_font_t *f) {
     free(f);
 }
 
-uint32_t pdf_font_next(pdf_font_t *f, const uint8_t *s, uint32_t n, uint32_t *code) {
+uint32_t pdf_font_next(const pdf_font_t *f, const uint8_t *s, uint32_t n, uint32_t *code) {
     if (!n)
         return 0;
     if (!f->type0) {
@@ -1065,7 +1068,7 @@ uint32_t pdf_font_next(pdf_font_t *f, const uint8_t *s, uint32_t n, uint32_t *co
     return 2;
 }
 
-static uint32_t to_cid(pdf_font_t *f, uint32_t code) {
+static uint32_t to_cid(const pdf_font_t *f, uint32_t code) {
     if (f->ncmap) {
         uint32_t c = 0;
         if (crange_find(f->cmap, f->ncmap, code, 0, &c))

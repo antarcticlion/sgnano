@@ -1703,3 +1703,51 @@ INQUIRY・TOC のデータ段が返らない。BOT のリセット（立て直�
   読み戻し（MO → HDD）は 464 KB/s、CRC32 `0743e8e0` で元と一致。
 - まだ試していない: MO の **書き込み後の消去・確かめで止まる**（2026-10-17 の積み残し）が、
   マスター HCD で再び起きるか。大きなファイルの連続読み書き。
+
+## 2026-12-06 仮想ドライブ（FDD / CD-ROM イメージのマウント、`src/storage/vimg*.{h,c}`）
+
+- **ユーザー指示（α4）**: ファームウェアに FDD イメージ（PC エミュ・日本のレトロ PC エミュ定番形式）および CD-ROM イメージ（ISO / BIN / CUE）を通常ドライブとしてマウントできる機能を追加（ファイラー Rev01.167）。
+- **構成**:
+  - `src/storage/vimg_fmt.{h,c}`: 純粋 C11 の形式パーサ・展開器（ホスト試験と共有、フラッシュ配置）。
+    - **FDD（FAT12/16/32、512/1024/2048 B/セクタ）**: ベタ Raw（`.img` `.ima` `.flp` `.vfd` `.hdm` `.xdf` `.2hd` `.dup`）、Anex86 `.fdi`、T98-Next `.nfd`（R0 / R1）、D88 系（`.d88` `.d77` `.d68` `.d98` `.1dd` `.2d`、マルチディスク対応）、X68000 `.dim`（`DIFC HEADER`）、Human68k 2HD 独自 BPB の仮想 FAT12 BPB 補完。
+    - **CD-ROM（ISO9660 / Joliet）**: 標準 `.iso`（2048B）、Raw `.bin` / `.img`（2352B Mode1 / Mode2 XA Form1、2336B Mode2）、`.cue`（`FILE` + `TRACK 01 MODE*` 解析）。
+  - `src/storage/vimg.{h,c}`: 4 スロット（`VIMG_MAX = 4`）。本体はフラッシュ配置（`ld/placement.cmake`）、USB/sysdisk 完了コールバックのみ `__not_in_flash_func` で SRAM 常駐。
+    - FDD は PSRAM に展開し、`usbfat.c` の `USBFAT_VIMG_BASE`（`0xF0..0xF3`）経由で通常ドライブとして読み書き（Raw / FDI はアンマウント時に元ファイルへ書き戻し、D88 / NFD / DIM は安全のため RO）。
+    - CD-ROM は `rbfs_ra_open_psram()` で元ファイルのエクステント表を PSRAM に保持し、`isofs.c`（`isofs_use_vimg(slot)`、`ld/dynmod.cmake` の `SGNANO_DYN_iso_SYMS` に追加）経由で `msc512_read` / `sysdisk_io` から物理 LBA を直読み（`usbfat` / `fsvol` と競合せず大容量 ISO でも低メモリ）。
+    - 毎フレームの進行は `src/main.c` の `sysdisk_app_time()` 直後の `vimg_app_time()` で処理。
+  - **操作口**:
+    - ファイラー（`src/filer/filer.c`、Rev01.167）: イメージファイルで Enter → マウントしてそのドライブへ移動。ドライブ選択窓（`L` / `F4`）で `Del` / `BS` → アンマウント。
+    - シェル（`src/shell/sh_cmds.c`）: `mount [-d N] [image]` / `umount <drive: | all>`。
+    - 遠隔コマンド（`src/filer/sgremote_work.c`）: `MOUNT <path>` / `UMOUNT <letter:|ALL>` / `MOUNTS`。
+- **検証**:
+  - `python3 scripts/check_style.py src/storage/vimg_fmt.h src/storage/vimg_fmt.c src/storage/vimg.h src/storage/vimg.c` → **4 ファイル、0 件**。
+  - `python3 scripts/test_vimg_fmt.py`（`scripts/test_all.sh` に追加）→ **42 pass, 0 fail**（Raw / Human68k / FDI / D88 マルチディスク＆逆順セクタ / NFD-R0 / DIM 疎トラック / ISO 2048 / BIN 2352 M1 / CUE）。
+  - 既存ホスト試験: `test_isofs.py` OK、`test_fat_write.py` OK、`test_sysdisk.py` OK。
+  - フルファームウェアビルド（`ninja -C build`）: 成功、`SRAM_FREE_BYTES=188115`、`check_sram_funcs.py` OK（対象 133 関数）、`check_music_ovl.py` OK（0 not allowed）、`dyn_pack.py` 全 6 モジュール OK。
+- **未確認**: 実機（RP2350B）での実イメージ（MS-DOS 4.0 `.img`、PC-98 `.fdi`/`.d88`、`.iso`/`.bin`/`.cue`）のマウント・一覧・読み書き・アンマウント書き戻し動作。
+- **【追記 2026-12-06 実機検証】**: 実機（RP2350B、`alpha4` `8e142f07` 書き込み、両コア `check_cores.sh` ok）で `MOUNT A:/!pcemu_test/msdos40_disk1.img`（→ `C:` VFD RAW RW、`LIST C:/` 10 件一致）、`MOUNT A:/!pcemu_test/freedos14_boot.img`（→ `D:` VFD RAW RW、`LIST D:/` 5 件一致）、`MOUNTS`、`UMOUNT ALL` がすべて成功することを確認。未確認: 実機での CD-ROM（`.iso`/`.bin`/`.cue`）・`.d88`/`.fdi`/`.nfd`/`.dim` および書き込み後のアンマウント書き戻し。
+
+## 2026-12-07 ISO9660 隠し属性ファイル・フォルダの表示・操作対応（`src/input/isofs.c`）
+
+- **経緯（ユーザー指示）**: ISO9660 メディアの隠し属性ファイルが表示・操作できるか確認したところ、`src/input/isofs.c` の `list_add()`（L235）は `e[25] & 1u` を `USBFAT_ATTR_HIDDEN` に変換していたものの、`dir_chunk()`（L286-288）が `.` / `..` と一緒に `e[25] & 0x01u` を無条件でスキップしていたため、一覧にも出ずパス解決（閲覧・コピー）もできない状態だった。
+- **他ファイルシステム・ファイラーの確認**: FAT12/16/32（`usbfat_write.inc`）・exFAT（`exfat.c`）・NTFS（`ntfs.c`、MFT 予約 0..15 のみ除外）・ファイラー（`filer.c`）は既に隠し属性（`0x02`）・システム属性（`0x04`）ともに暗い色（`C_HIDDEN`）＋詳細 `H`/`S` で表示・操作可能（ISO9660 規格自体にシステム属性ビットは無し）。
+- **修正**: `src/input/isofs.c` の `dir_chunk()` から `e[25] & 0x01u` の除外を削除し、`.` / `..` のみ除外するように変更。光学ドライブ・仮想 ISO イメージの両方で隠し属性ファイル／フォルダが一覧表示され、移動・閲覧・コピーできるようになった。
+- **検証**:
+  - ホスト試験 `scripts/test_isofs.py`（`scripts/host_iso/main.c`）に隠し属性ファイル（`HIDDEN.TXT` / `hidden.txt`）および隠し属性フォルダ（`SECRET/INNER.DAT` / `Secret Dir/inner.dat`）を追加し、Joliet あり／なし双方で `USBFAT_ATTR_HIDDEN` 付与およびストリーム読み出し CRC32 一致を確認（`4 directories, 12 files checked` / `OK`）。
+  - フルファームウェアビルド（`SRAM_FREE_BYTES=185,043 B`、`[dyn] iso: 3248 B`、`check_sram_funcs` OK、`check_music_ovl` 0 not allowed）→ SWD 書き込み（`Verified OK`、`check_cores.sh`: `ok`）。実機光学ドライブ `B:/` および `B:/FLOPPY/DOS/DISK1`（45 件）の一覧読み出し正常動作を確認。実機での隠し属性ビット付き ISO メディアの目視確認は未確認（ホスト試験のみ確認済み）。
+
+## 2026-12-11 S:/testapp を種類ごとの 7z に（ユーザー指示）
+
+- S: は 4MB のうち 3,888KB を使い、空きが 47 クラスタ（188KB）しか無かった。いちばん大きいのは `testapp` の 2,292KB（クラスタの切り上げ込み）。
+- 種類ごとの 7z にした: `ruby` `python` `basic` `sgx` `sgcalc_demo` `vgmchips` `media`。合わせて 384KB + 平文の `WTF4CH.mid` / `WTF4CH.vgz`（絶対パスで開く見本があるので残す）。S: の使用量は 1,996KB、空きは約 2MB になった。
+- ファイラーで書庫を Enter → X で `S:/testapp/<種類>/` に展開される。見本が開く `WTF4CH.*` と `tex*.png` は各言語と `sgx` の書庫にも入れてあるので、ほかのドライブへ展開してもそのまま動く。
+- 作る道具: `scripts/make_testapp_7z.py <testapp> <出力>`（ファームと同じ作り手・辞書 512KB。作業場 1.5MB で展開し直して元と比べる）。`scripts/make_s_image.py` は像の最後にこれを呼び、前の版の像がもう書庫なら平文に戻してから入れ替える（平文の像・書庫の像の両方から作れることを確かめた。どちらも 499 / 1021 クラスタ、`fsck.fat` 可）。
+- 実機の試しは `scripts/testapp_dev.py` の `ensure()` で要る種類だけを展開してから走らせる（`test_device` `test_launch` `test_modes` `test_sgmod_hw` `measure_core0` `stress_sgx.sh`）。片づけは `python3 scripts/testapp_dev.py clean`。
+- 実機で 7 つの書庫を展開し、平文の 198 本すべてと中身を照らし合わせてから平文を消した。
+
+## 2026-12-11 PSRAM の隣り合う区画がキャッシュの 1 行を分け合っていた
+
+- **症状**: 書庫を展開している途中で `[fatwr]   CHapp/basic/m640.bas: FAILED -- a directory on the way does not exist`。`usbfat` のパス `testapp/...` の頭 4 バイトが `"  CH"` に化けていた。S: の中身は無事（SYSFSCK の誤り 0）。
+- **原因**: PSRAM のアリーナ（`pmem_*`）は 4 バイト境界・端数の大きさのまま区画を並べていた。書庫の作業場はキャッシュの窓（`0x11...`）、`usbfat` の名前の作業領域は窓を通さない口（`0x15...`）で使う。XIP キャッシュの 1 行は 8 バイトなので、隣り合う 2 つが同じ行に乗ると、行を書き戻したとき隣の 4 バイトが古い値に戻る。
+- **直し**: `src/mem/vmem.c` で、PSRAM の区画は位置も大きさも 8 バイトにそろえる（`line_up`）。書庫だけでなく、キャッシュの窓を使うほかの所（SGX・Ruby・音楽・gfx・IME）と、その隣の区画にも効く。ホスト試験 `test_vmem.py` に足した（直す前は落ちる）。
+- **【未解決】同じ日、A:（exFAT）への展開が止まったままになった**: ボリュームの操作が `OP_WRITE` のまま終わらず、`rbfs.c` の `pick()` の `while (fs_busy(v))` に上限が無いので、書庫のタスクが待ち続けた（遠隔コマンドも答えない。リセットで戻る）。上の化けと同じ原因かは確かめていない。

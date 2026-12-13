@@ -19,6 +19,8 @@
 | [`sram_compaction.md`](sram_compaction.md) | SRAM アリーナのコンパクション（安全点・タスク・PSRAM スタック） |
 | [`fonts.md`](fonts.md) | TrueType / OpenType（stb_truetype、gfx の `draw`、AA、CFF、ホスト試験、未実装のページ読み） |
 | [`fumit.md`](fumit.md) | 日本語ワープロ Fumit（Scrivener の日本版。エディット/レイアウト、IME、PDF（A4・ベクタ文字・複数頁・行の地図）。【追記 2026-12-04】PDF の予定は済み） |
+| [`pc98emu_core_sharing.md`](pc98emu_core_sharing.md) | PC-98 エミュレータと CPU コアの共有（システム側の記録。Core 0/1 の分担・`CORESTAT` の読み方・共有候補。PC エミュ側の開発メモと突き合わせる） |
+| [`pc98emu_native_display.md`](pc98emu_native_display.md) | pc98emu の sgnano ネイティブ 256色（モード 3）表示の設計。窓 `0xC00000`・ポート `0xE004`・PEGC ドライバからの変更点・必要なもの |
 
 ## 書き足すとき
 
@@ -48,4 +50,5 @@
 - `../../SPEC_dynload.md` — 常駐コードの動的ロード
 - `../../SPEC_sidplay.md` / `../../SPEC_x1emu.md` — SID の再生・X1 の真似（α3 以降）
 - `../../PLAN_shell_lang.md` — シェル言語統合の段取り
+- `../../apps/pc98emu/README.md` — PC-9801SX エミュレータの仕様・対応表・出所
 - `../README.md` — ドキュメント全体の入口とソースの地図

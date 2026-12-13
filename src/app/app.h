@@ -29,11 +29,12 @@ extern bool
 // FB のページ（動的確保、最大 4 ページ。PSRAM 低位先頭 VMEM_PLANE から取得・解放可能）。アプリ時間に呼ぶ
 #define APP_FB_MAX_PAGES 4u
 bool app_fb_alloc(
-    unsigned
-        want_pages); // 0 = APP_FB_MAX_PAGES（4 ページ）。1 ページ以上確保できれば true
+    unsigned want_pages,
+    size_t page_bytes); // 0 = 既定 600KB。1 ページ以上で true
 bool app_fb_free(
     void); // 全ページを解放（VGA_MODE_NONE かつ非表示・未借用時のみ）
 bool app_fb_is_allocated(void);
+size_t app_fb_page_bytes(void); // 1 ページの大きさ（600/300/150KB）
 unsigned app_fb_pages(void);
 unsigned app_fb_disp(void);
 unsigned app_fb_write(void);

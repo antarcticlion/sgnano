@@ -14,26 +14,40 @@ except ImportError:
 def pattern(size, seed):
     return bytes(((k * seed + (k >> 11) + seed) & 255) for k in range(size))
 
-# (ISO9660 のパス, Joliet のパス, 大きさ, seed)。None はフォルダ
+# (ISO9660 のパス, Joliet のパス, 大きさ, seed, 隠し属性)。None はフォルダ
 TREE = [
-    ("/DOCS", "/Docs", None, 0),
-    ("/DOCS/SUB", "/Docs/Sub folder", None, 0),
-    ("/EMPTY.BIN;1", "/empty.bin", 0, 1),
-    ("/ONE.TXT;1", "/one.txt", 1, 2),
-    ("/S2047.BIN;1", "/s2047.bin", 2047, 3),
-    ("/S2048.BIN;1", "/s2048.bin", 2048, 4),
-    ("/S2049.BIN;1", "/s2049.bin", 2049, 5),
-    ("/BIG.PNG;1", "/Big picture.png", 100000, 6),
-    ("/DOCS/README.TXT;1", "/Docs/readme.txt", 5000, 7),
-    ("/DOCS/JP.TXT;1", "/Docs/日本語の名前.txt", 3000, 8),
-    ("/DOCS/SUB/DEEP.DAT;1", "/Docs/Sub folder/deep data.dat", 40000, 9),
-    ("/NOEXT.;1", "/noext", 10, 10),            # 拡張子の無い名前は "NOEXT." と記録される
+    ("/DOCS", "/Docs", None, 0, False),
+    ("/DOCS/SUB", "/Docs/Sub folder", None, 0, False),
+    ("/SECRET", "/Secret Dir", None, 0, True),
+    ("/EMPTY.BIN;1", "/empty.bin", 0, 1, False),
+    ("/ONE.TXT;1", "/one.txt", 1, 2, False),
+    ("/S2047.BIN;1", "/s2047.bin", 2047, 3, False),
+    ("/S2048.BIN;1", "/s2048.bin", 2048, 4, False),
+    ("/S2049.BIN;1", "/s2049.bin", 2049, 5, False),
+    ("/BIG.PNG;1", "/Big picture.png", 100000, 6, False),
+    ("/DOCS/README.TXT;1", "/Docs/readme.txt", 5000, 7, False),
+    ("/DOCS/JP.TXT;1", "/Docs/日本語の名前.txt", 3000, 8, False),
+    ("/DOCS/SUB/DEEP.DAT;1", "/Docs/Sub folder/deep data.dat", 40000, 9, False),
+    ("/NOEXT.;1", "/noext", 10, 10, False),      # 拡張子の無い名前は "NOEXT." と記録される
+    ("/HIDDEN.TXT;1", "/hidden.txt", 1234, 11, True),
+    ("/SECRET/INNER.DAT;1", "/Secret Dir/inner.dat", 4096, 12, True),
 ]
+
+def set_hidden_flags(iso, joliet):
+    """ISO9660 ディレクトリレコードの file_flags bit0 (Existence/Hidden) を立てる"""
+    for p9660, pj, _, _, hidden in TREE:
+        if not hidden:
+            continue
+        rec = iso.get_record(iso_path=p9660)
+        rec.file_flags |= 0x01
+        if joliet:
+            jrec = iso.get_record(joliet_path=pj)
+            jrec.file_flags |= 0x01
 
 def make_iso(path, joliet):
     iso = pycdlib.PyCdlib()
     iso.new(interchange_level=1, joliet=3 if joliet else None)
-    for p9660, pj, size, seed in TREE:
+    for p9660, pj, size, seed, _ in TREE:
         if size is None:
             if joliet: iso.add_directory(p9660, joliet_path=pj)
             else: iso.add_directory(p9660)
@@ -41,6 +55,7 @@ def make_iso(path, joliet):
             data = pattern(size, seed)
             if joliet: iso.add_fp(io.BytesIO(data), size, p9660, joliet_path=pj)
             else: iso.add_fp(io.BytesIO(data), size, p9660)
+    set_hidden_flags(iso, joliet)
     iso.write(path)
     iso.close()
 
@@ -64,19 +79,20 @@ def main():
         for joliet in (True, False):
             img = os.path.join(d, "j.iso" if joliet else "p.iso")
             make_iso(img, joliet)
-            files = {shown(a, b, joliet): (size, seed) for a, b, size, seed in TREE}
-            dirs = [""] + [k for k, (size, _) in files.items() if size is None]
+            files = {shown(a, b, joliet): (size, seed, hid) for a, b, size, seed, hid in TREE}
+            dirs = [""] + [k for k, (size, _, _) in files.items() if size is None]
             for dpath in dirs:
                 exp = set()
-                for k, (size, _) in files.items():
+                for k, (size, _, hid) in files.items():
                     parent = k.rsplit("/", 1)[0] if "/" in k else ""
                     if parent == dpath:
-                        exp.add((k.rsplit("/", 1)[-1], "D" if size is None else "F", 0 if size is None else size))
+                        tag = ("D" if size is None else "F") + ("H" if hid else "")
+                        exp.add((k.rsplit("/", 1)[-1], tag, 0 if size is None else size))
                 r = subprocess.run([exe, img, "L", dpath or "/"], capture_output=True, text=True)
                 got = {(ln.split(" ", 3)[3], ln.split(" ", 3)[1], int(ln.split(" ", 3)[2])) for ln in r.stdout.splitlines() if ln.startswith("ENT ")}
                 if r.returncode or got != exp:
                     fails += 1; print(f"NG joliet={joliet}: list {dpath or '/'}: missing {sorted(exp - got)}, extra {sorted(got - exp)} {r.stderr.strip()}")
-            for k, (size, seed) in files.items():
+            for k, (size, seed, _) in files.items():
                 if size is None: continue
                 want = f"STREAM {size} {zlib.crc32(pattern(size, seed)):08x}"
                 for mode, path in (("S", k), ("E", k), ("S", k.upper() if joliet else k.lower())):   # 大文字小文字を区別しない

@@ -59,7 +59,7 @@
 | 名前変更 / 属性 / 新規ファイル / 新規フォルダ | `R` / `A` / `N` / `K` | `F5` (`Ctrl+F3`) / `Shift+F1` (`Ctrl+F4`) / `Ctrl+F1` / `Shift+F5` (`Ctrl+F2`) |
 | テキスト表示 / 16 進表示 / エディタ | `V` / `Shift+V` / `E` | `Shift+F9` / `Ctrl+Alt+F7` / `Shift+F8` (`Ctrl+F9`) |
 | ドライブ選択 / ドライブ情報 / 媒体取り出し | `L` / `I` / `J` | `F9` / `Shift+F2` / — |
-| シェル `sgsh` / Ruby REPL / Python REPL | `H` / `Alt+I` / `Alt+P` | `Shift+F6` / `Ctrl+F5` / `Ctrl+Alt+F6` |
+| シェル `sgsh` / Ruby REPL / Python REPL | `H` / `Alt+I` / `Alt+P` | `F6` (`Shift+F6`) / `Ctrl+F5` / `Ctrl+Alt+F6` |
 | SGCALC / SGNO TRACKER / `.rb` コンパイル | `Alt+M`（コンパイル） | `F12` / `Shift+F11` / `Ctrl+F10` |
 | 4 MB 分割 / `.001` から結合 | — | `Ctrl+F11` (`Alt+F11`) / `Ctrl+F12` (`Alt+F12`) |
 | ZMODEM 受信 / ZMODEM 送信 | `Alt+R` / `Alt+S` | `Alt+F9` / `Alt+F10` |
