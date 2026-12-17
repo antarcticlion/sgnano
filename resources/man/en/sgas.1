@@ -1,0 +1,48 @@
+SGAS(1)                     sgnano User Commands                     SGAS(1)
+
+NAME
+    sgas - self-contained assembler for ARMv8-M, x86, 6502, Z80 and 68000
+
+SYNOPSIS
+    sgas [options] <input.s> [-o <output>]
+
+DESCRIPTION
+    sgas is a self-contained MIT-licensed assembler.  Its default target
+    m33-sgx assembles ARMv8-M Mainline (Cortex-M33 Thumb-2) source into
+    relocatable .sgx executables (or raw Thumb-2 with --raw), and includes
+    95 built-in RP2350 DCP (CP4) macros plus user .macro/.endm support.
+    Other targets assemble 16-bit Intel x86 into DOS .COM, 6502/65C02 into
+    CP/M-65 relocatable .COM, Z80 into CP/M-80 .COM, and Motorola 68000
+    into a flat big-endian binary.  See docs/sgas_manual.md for details.
+
+OPTIONS
+    -o <file>             Output file (default: <input>.sgx/.com/.bin)
+    --target=<name>       m33-sgx (default), x86, 6502, z80, 68000
+    --cpu=<name>          x86: 8086 (default), 186, 286
+                          6502: 6502 (default), 65c02
+                          z80: z80; 68000: 68000
+    --fpu=<name>          x86 only: none (default), 8087, 287
+    --raw                 Raw binary (Thumb-2, or flat bytes from origin 0)
+    -e <sym>              ARM entry symbol (default: _start, else main)
+    --list-targets        List available targets
+    --list-dcp            List built-in RP2350 DCP macros
+    -h, --help            Show usage summary
+    --version             Show version
+
+TARGETS
+    m33-sgx   ARMv8-M Thumb-2 / FPv5-SP / RP2350 DCP -> .sgx or --raw
+    x86       Intel 8086/186/286 (+8087/287) -> DOS .COM or --raw
+    6502      MOS 6502/65C02 -> CP/M-65 relocatable .COM or --raw
+    z80       Zilog Z80 -> CP/M-80 .COM or --raw
+    68000     Motorola 68000 -> flat binary (origin 0 or first .org)
+
+NOTES
+    x86 input uses Intel syntax (bare symbols are memory references; use
+    "offset sym" for an address).  x86 macros and relocatable objects are
+    not supported.  6502/Z80/68000 sources follow their usual Motorola/
+    Zilog/6502 assembler syntax; 68010+ and 65816 instructions are
+    rejected.  All targets support expressions, labels and the common data
+    and align directives.
+
+SEE ALSO
+    sgcc(1), comrun(1), man(1)

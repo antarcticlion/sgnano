@@ -27,6 +27,10 @@
 | [`multitask_architecture.md`](multitask_architecture.md)（PDF も） | マルチタスク・RTOS・Core 0 サブタスク・メモリ管理・ジョブ制御の総合解説（α3） | 仕組みを変えたとき |
 | [`job_control.md`](job_control.md)（PDF も） | シェルのジョブ管理の詳しい仕様（α3） | ジョブ制御を変えたとき |
 | [`lesson_mruby_45min.md`](lesson_mruby_45min.md)（PDF も） | 小学生向けの mruby 45 分の授業の教材（α3） | 教材を直したとき |
+| [`comrun_guide.md`](comrun_guide.md)（PDF も） | CPU エミュレーション実行環境 comrun の共通プログラミングガイド（α3 パッチ 2） | 実行環境を変えたとき |
+| [`comrun_x86_guide.md`](comrun_x86_guide.md)・[`comrun_6502_guide.md`](comrun_6502_guide.md)・[`comrun_z80_guide.md`](comrun_z80_guide.md)・[`comrun_68000_guide.md`](comrun_68000_guide.md)（PDF も） | CPU ごとのプログラミングガイド（x86 MS-DOS・6502 CP/M-65・Z80 CP/M-80・68000 の 4 形式）（α3 パッチ 2） | CPU 向けの仕様を変えたとき |
+| [`sgcc_manual.md`](sgcc_manual.md)（PDF も） | 自前 C99 コンパイラ sgcc のマニュアル（全ターゲット・C99 機能・標準ヘッダ・ランタイム・制限）（α3 パッチ 2） | コンパイラを変えたとき |
+| [`sgas_manual.md`](sgas_manual.md)（PDF も） | 自前アセンブラ sgas のマニュアル（m33-sgx・x86・6502・Z80・68000・DCP マクロ・制限）（α3 パッチ 2） | アセンブラを変えたとき |
 
 ## ソースの地図
 

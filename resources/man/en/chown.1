@@ -1,0 +1,21 @@
+CHOWN(1)                    sgnano User Commands                    CHOWN(1)
+
+NAME
+    chown - change file owner and group (stub on FAT/exFAT)
+
+SYNOPSIS
+    chown OWNER[:GROUP] FILE...
+
+DESCRIPTION
+    Stub command for POSIX script compatibility. FAT/exFAT filesystems do not
+    store Unix ownership; returns exit status 0 without modification.
+    Reserved for future UFS/ext4 filesystem support.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    chown 0:0 file.txt
+
+SEE ALSO
+    chmod(1), chgrp(1), id(1), man(1)

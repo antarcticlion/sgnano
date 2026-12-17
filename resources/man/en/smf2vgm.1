@@ -1,0 +1,42 @@
+SMF2VGM(1)                  sgnano User Commands                  SMF2VGM(1)
+
+NAME
+    smf2vgm - convert Standard MIDI File to VGM / VGZ using a SoundFont
+
+SYNOPSIS
+    smf2vgm <in.mid> [out.vgz] [options]
+
+DESCRIPTION
+    smf2vgm converts a Standard MIDI File (.mid/.smf) with a SoundFont 2
+    file into VGM or VGZ.  If the output name is omitted, the input name
+    with the extension replaced by .vgz is used.  A .vgz output is gzip-
+    compressed; any other extension writes a plain VGM.
+
+    Options can also be placed in S:/SystemSettings/smf2vgm.cfg; command
+    line options override the configuration file.  If --sf2 is omitted,
+    the program searches <drive>:/SoundFonts/ for MuseScore_General_Full.sf2
+    first and then for any .sf2 file.  --chip ym2151 does not need a
+    SoundFont.
+
+OPTIONS
+    --chip c352|c140|segapcm|auto|ym2151  Chip to render (default c352)
+    --sf2 FILE        SoundFont 2 (repeatable, up to 4)
+    --title T  --author A  --loop
+    --tail SEC        Tail length (default 2.0)
+    --compact         1 layer, resample to 64 KB, 64 banks
+    --layers N  --max-sample BYTES  --resample
+    --max-banks N  --no-layer-gain  --rom-budget BYTES
+    --env-ms MS  --env-max-ms MS  --volume-step N
+    --level N         gzip effort 1..4095 (default 128)
+    -h, --help        Show usage
+
+KEYS
+    Esc pauses or cancels a running conversion; the partial output is
+    removed.
+
+EXAMPLES
+    smf2vgm A:/song.mid
+    smf2vgm A:/song.mid A:/song.vgz --chip segapcm --compact
+
+SEE ALSO
+    vgmplay(1), mplay(1), sgsh(1)

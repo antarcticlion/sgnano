@@ -140,8 +140,13 @@ static bool m5_done(uint8_t daddr, tuh_msc_complete_data_t const *cbd) {
             m5.phase = 2;
             // 完了の世代を渡す。0 だと m5_done が古い完了として捨て、部分セクタの書き込みが終わらない
             if ((!tuh_msc_write10(m5.daddr, m5.lun, m5_bounce, m5.blk, 1,
-                                  m5_done, m5.gen)))
-                m5_finish(daddr, cbd);
+                                  m5_done, m5.gen))) {
+                msc_csw_t fail_csw = (*cbd->csw);
+                fail_csw.status = 1u;
+                tuh_msc_complete_data_t fail_cbd = (*cbd);
+                fail_cbd.csw = (&fail_csw);
+                m5_finish(daddr, (&fail_cbd));
+            }
             return true;
         }
     }
@@ -152,10 +157,13 @@ static bool m5_done(uint8_t daddr, tuh_msc_complete_data_t const *cbd) {
         m5_finish(daddr, cbd);
         return true;
     }
-    if ((!m5_step()))
-        m5_finish(
-            daddr,
-            cbd); // 次を出せなかった（ふつうは無い）: ここまでの結果で返す
+    if ((!m5_step())) {
+        msc_csw_t fail_csw = (*cbd->csw);
+        fail_csw.status = 1u;
+        tuh_msc_complete_data_t fail_cbd = (*cbd);
+        fail_cbd.csw = (&fail_csw);
+        m5_finish(daddr, (&fail_cbd));
+    }
     return true;
 }
 

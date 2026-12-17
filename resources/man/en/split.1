@@ -1,0 +1,22 @@
+SPLIT(1)                    sgnano User Commands                    SPLIT(1)
+
+NAME
+    split - split a file into pieces
+
+SYNOPSIS
+    split [-l LINES | -b BYTES] [FILE [PREFIX]]
+
+DESCRIPTION
+    Splits FILE (or stdin) into output files named PREFIXaa, PREFIXab, ...
+    (default PREFIX is 'x', default 1000 lines per piece).
+
+OPTIONS
+    -l LINES    Put LINES lines per output file (default 1000)
+    -b BYTES    Put BYTES bytes per output file
+
+EXAMPLES
+    split -l 100 big.txt part_
+    split -b 4096 data.bin chunk_
+
+SEE ALSO
+    cat(1), dd(1), man(1)

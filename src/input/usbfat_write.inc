@@ -1079,6 +1079,8 @@ USBFAT_COLD static void w_read_begin(uint32_t clus, uint32_t size) {
 // （FAT12 は FAT が小さいので丸ごと 1 回で読む。項目がセクタの境をまたぐため）。USB の完了の中で進むので SRAM
 static uint32_t f_free, f_sec;          // 数えた空きクラスタ・次に読む FAT のセクタ
 static uint64_t f_result;               // 終わったときの空きバイト数（usbfat_free_result）
+static uint64_t f_total;                // 終わったときの総バイト数（usbfat_total_result）
+static uint8_t f_fat_bits;              // 12 / 16 / 32（usbfat_fat_bits）
 static void f_count(uint32_t sec0, uint32_t n) {            // buf に読んだ FAT の sec0 から n セクタを数える
     const uint32_t first = 2u, last = vol.clusters + 2u;    // 数えるクラスタ [2, clusters + 2)
     if (vol.fat == 12) {
@@ -1100,6 +1102,8 @@ static void f_count(uint32_t sec0, uint32_t n) {            // buf に読んだ 
 }
 static void f_end(void) {
     f_result = (uint64_t)f_free * vol.spc * SEC;
+    f_total = (uint64_t)vol.clusters * vol.spc * SEC;
+    f_fat_bits = (uint8_t)vol.fat;
     w_end_all(true, NULL);
 }
 static void f_scan_next(void);
@@ -1364,10 +1368,12 @@ USBFAT_COLD bool usbfat_rename(const char *path, const char *newname, usbfat_wri
 // 空き容量を数える（2026-10-18）。終わったら done、バイト数は usbfat_free_result
 USBFAT_COLD bool usbfat_free(usbfat_write_done_fn done) {
     if (busy) { printf("[fatwr] busy\n"); return false; }   // 共有の受け口（w_done など）を書き換える前に（2026-11-07）
-    w_data = NULL; w_size = 0; w_done = done; w_rdone = NULL; f_result = 0;
+    w_data = NULL; w_size = 0; w_done = done; w_rdone = NULL; f_result = 0; f_total = 0; f_fat_bits = 0;
     return begin_op(OP_FREE, "", NULL);
 }
 uint64_t usbfat_free_result(void) { return f_result; }
+uint64_t usbfat_total_result(void) { return f_total; }
+uint8_t usbfat_fat_bits(void) { return f_fat_bits; }
 
 // 置き場の一覧（2026-10-24）
 USBFAT_COLD bool usbfat_extents(const char *path, usbfat_extents_t *res, usbfat_extent_t *ext, unsigned max, usbfat_write_done_fn done) {

@@ -1,0 +1,21 @@
+NICE(1)                   sgnano ユーザーコマンド                    NICE(1)
+
+名前
+    nice - 優先度指定でコマンドを実行する（スタブ・コマンド起動対応）
+
+書式
+    nice [-n ADJUST] [COMMAND [ARGS...]]
+
+説明
+    引数なしでは '0' を表示します。COMMAND を指定するとそのまま SGX として
+    実行します（優先度オフセットはスタブ）。
+
+オプション
+    -n ADJUST   互換オプション（無視）
+
+例
+    nice
+    nice -n 10 uname -a
+
+関連項目
+    renice(1), nohup(1), ps(1), man(1)

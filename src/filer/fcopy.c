@@ -442,7 +442,14 @@ bool fcopy_start(const char *src, uint32_t size, const fcopy_dst_t *dst,
     // 同じ機器の中か（FAT は選んでいる向き先、exFAT・NTFS はボリュームの msc で見る）。
     // 【2026-11-08】FAT と exFAT/NTFS の組み合わせも見る。同じ USB-HDD の別の区画（FAT と NTFS など）を
     // 読みながら書くと、30 秒答えなくなってコピーが止まることがある（以前は fs どうし・FAT どうしだけを見ていた）
+    // 【2026-12-14】msc512 は全物理 USB MSC 機器で共有のため、別機器（msc=0 <-> msc=1）でも
+    // 同時読み書きすると msc512 競合で 60 秒タイムアウトする。物理 USB MSC 同士はすべて直列化（same_msc）する。
     bool same_msc = false;
+    bool src_usb_msc = false;
+    const bool dst_usb_msc =
+        ((dst->kind == FCOPY_DST_FS) ||
+         (((dst->kind == FCOPY_DST_FAT) && (dst->idx != USBFAT_SYS)) &&
+          (!USBFAT_IS_VIMG(dst->idx))));
     if (src_fat) {
         bool fdd = false;
         unsigned idx = 0;
@@ -451,16 +458,21 @@ bool fcopy_start(const char *src, uint32_t size, const fcopy_dst_t *dst,
         C.side_src_fdd = fdd;
         C.side_src_idx = (uint8_t)idx;
         C.side_src_plba = plba;
+        src_usb_msc = ((((!fdd) && (idx != USBFAT_SYS)) &&
+                        (!USBFAT_IS_VIMG(idx))));
         if (((!fdd) && (dst->kind == FCOPY_DST_FS)))
             same_msc = ((idx == dst->idx));
     }
     if (((src_fs && v0) && (dst->kind != FCOPY_DST_FDD))) {
+        src_usb_msc = true;
         if ((v0->msc == dst->idx))
             same_msc = true;
         C.side_src_fdd = false;
         C.side_src_idx = v0->msc;
         C.side_src_plba = 0;
     }
+    if ((src_usb_msc && dst_usb_msc))
+        same_msc = true;
     { // 切り分け用（2026-11-08。同じ機器の別の区画を見分けているか）
         static bool shown;
         if ((!shown)) {
@@ -489,6 +501,8 @@ bool fcopy_start(const char *src, uint32_t size, const fcopy_dst_t *dst,
             C.dvol = fs_open(1, dst->idx, dst->plba, dst->fstype);
             if ((!C.dvol)) {
                 *why = "could not open the destination (no memory?)";
+                app_free(cp);
+                cp = NULL;
                 return false;
             }
             C.dvol_ours = true;
@@ -546,7 +560,7 @@ bool fcopy_start(const char *src, uint32_t size, const fcopy_dst_t *dst,
         // 先に取ると「no room for the buffer」で一覧が読めない（2026-11-04 の実機で判明）
     } else {
         C.ring_size = ((C.staged ? (size ? size : 1u) : RING_BYTES));
-        if (((!C.staged) && (C.ring_size > (size + MARGIN))))
+        if (((!C.staged) && ((uint64_t)C.ring_size > ((uint64_t)size + MARGIN))))
             C.ring_size =
                 ((size + MARGIN)); // 小さいファイルに大きな環は要らない
         if (((C.ring_size + 4096u) > room)) {
@@ -770,18 +784,19 @@ static void st_map(void) {
     } // 一覧を読んでいる間は ext を返さない
     if ((!C.map_done))
         return;
-    C.map_done = false;
     if ((!C.map_ok)) {
+        C.map_done = false;
         finish(false, (C.map_why ? C.map_why : "could not read the file"));
         return;
     }
-    C.size =
-        C.er.size; // 一覧の大きさを使う（途中で変わっていたらこちらに合わせる）
-    C.sleft = C.size;
     if (((C.dst.kind != FCOPY_DST_FS) && usbfat_busy()))
         return;
     if ((C.dvol && fs_busy(C.dvol)))
         return;
+    C.map_done = false;
+    C.size =
+        C.er.size; // 一覧の大きさを使う（途中で変わっていたらこちらに合わせる）
+    C.sleft = C.size;
     if ((!C.chunk)) { // 置き場の一覧を取ってから受け場（SRAM）を取る
         C.chunk_bytes =
             (((C.dst.kind == FCOPY_DST_FS) ? SIDE_CHUNK_FS : SIDE_CHUNK));

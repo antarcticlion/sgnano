@@ -49,6 +49,17 @@ size_t vmem_used(vmem_life_t life);
 bool vmem_check(void); // すべての確保の見張りの語を確かめる。壊れていれば false
 const char *vmem_last_error(void);
 void vmem_print(void); // [mem] 一覧
+// アリーナの全ブロック走査（2026-12-14、ABI 5.43 mem_walk 用）
+typedef struct {
+    uint32_t addr;
+    uint32_t size;
+    uint16_t kind;  // 0=free, 1=plane, 2=fixed
+    uint16_t flags; // bit0=guard broken
+    uint32_t align;
+    char name[48];
+} vmem_walk_entry_t;
+uint32_t vmem_walk(vmem_walk_entry_t *out, uint32_t max, uint32_t *base_out,
+                   uint32_t *limit_out);
 
 // ---- SRAM のコンパクション（2026-11-03）----
 // 動かせるブロックは所有者が登録する。moved() は新しい番地で呼ばれ、所有者は保存している
@@ -103,6 +114,8 @@ size_t pmem_used(vmem_life_t life);
 bool pmem_check(void);
 const char *pmem_last_error(void);
 void pmem_print(void); // [pmem] 一覧
+uint32_t pmem_walk(vmem_walk_entry_t *out, uint32_t max, uint32_t *base_out,
+                   uint32_t *limit_out);
 
 // アリーナの排他を外から取る（2026-11-06）。appmem.c の記録の表などで使う。再入できる。戻り値を give に渡す
 // 貸せる区画（2026-11-13、SRAM 不足 #78）: VGM の合成のオーバーレイの番地の範囲。ふだんはアリーナの中の使用中の区画で、ほかの確保が

@@ -81,6 +81,7 @@ static void plogf(const char *fmt, ...);
 // PDF のテキスト（選べる文字）の記録（2026-12-04）。ページごとの字の位置。
 typedef struct {
     uint32_t cp;
+    uint32_t vs; // 異体字セレクタ（無ければ 0。2026-12-14）
     int16_t x, y;
     uint16_t size;
     uint16_t page;
@@ -1197,9 +1198,18 @@ static void seg_font(int style, int h, unsigned base_weight,
     else
         sgx->gfx_bk(FB, SGX_BK_TRANSPARENT, 0);
 }
+static uint32_t md_utf8_vs(const char *p, uint32_t clen) {
+    uint32_t cp0 = 0;
+    const uint32_t n0 = md_utf8_one(p, (&cp0));
+    if ((n0 >= clen))
+        return 0;
+    uint32_t v = 0;
+    (void)md_utf8_one((p + n0), (&v));
+    return (is_vs(v) ? v : 0u);
+}
 // PDF のテキスト層へ 1 字を記録する（見える行だけ）
 static void pdf_rec_ch(int x, int y, int size, int font, int style,
-                       uint32_t cp) {
+                       uint32_t cp, uint32_t vs) {
     if ((((!pdf_rec) || (!pdf_ch)) || (pdf_nch >= pdf_ch_cap)))
         return;
     // 頁の頭の帯（pdf_base_y == 0）の 1 行目のルビは、頁の上の端をルビの大きさ分だけ越える。0 に寄せて
@@ -1213,6 +1223,7 @@ static void pdf_rec_ch(int x, int y, int size, int font, int style,
     if ((font >= (int)PDF_NFONTS))
         font = 0;
     pdf_ch[pdf_nch].cp = cp;
+    pdf_ch[pdf_nch].vs = vs;
     pdf_ch[pdf_nch].x = (int16_t)x;
     pdf_ch[pdf_nch].y = (int16_t)(pdf_base_y + y);
     pdf_ch[pdf_nch].size = (uint16_t)size;
@@ -1229,7 +1240,7 @@ static void pdf_rec_str(int x, int y, int size, int font, int style,
     while ((i < len)) {
         uint32_t cp = 0;
         const uint32_t cl = md_utf8((s + i), (&cp));
-        pdf_rec_ch(cx, y, size, font, style, cp);
+        pdf_rec_ch(cx, y, size, font, style, cp, md_utf8_vs((s + i), cl));
         int32_t w = 0, hh = 0;
         sgx->gfx_text_extent(FB, (s + i), cl, (&w), (&hh));
         cx += w;
@@ -1313,7 +1324,8 @@ static int32_t draw_rich(int x, int y, int w, const char *s, int h,
                 if ((segs[i].style == S_CODE))
                     sgx->gfx_fill_rect(FB, cx, cy, (cx + cw), (cy + h),
                                        C(26, 26, 26));
-                pdf_rec_ch(cx, cy, h, cur_font_id, rec_style, cp);
+                pdf_rec_ch(cx, cy, h, cur_font_id, rec_style, cp,
+                           md_utf8_vs(p, clen));
             } else {
                 sgx->gfx_text_out(FB, cx, cy, p, clen);
             }
@@ -1582,7 +1594,8 @@ static void v_glyph(int xl, int y, int h, const char *s, uint32_t clen,
         v_metrics(h, (&asc), (&desc));
         if (pdf_rec) {
             pdf_rot = true;
-            pdf_rec_ch(xl, ys, h, cur_font_id, style, cp);
+            pdf_rec_ch(xl, ys, h, cur_font_id, style, cp,
+                       md_utf8_vs(s, clen));
             pdf_rot = false;
             return;
         }
@@ -1600,7 +1613,7 @@ static void v_glyph(int xl, int y, int h, const char *s, uint32_t clen,
         yy -= ((h / 8));
     }
     if (pdf_rec)
-        pdf_rec_ch(x, yy, h, cur_font_id, style, cp);
+        pdf_rec_ch(x, yy, h, cur_font_id, style, cp, md_utf8_vs(s, clen));
     else
         sgx->gfx_text_out(FB, x, yy, s, clen);
 }
@@ -1651,7 +1664,8 @@ static void v_tcy(int xl, int y, int h, const char *q, unsigned n, int st,
         for (unsigned i = 0; (i < n); (i++)) {
             int32_t cw = 0;
             sgx->gfx_text_extent(FB, (q + i), 1, (&cw), (&hh));
-            pdf_rec_ch(x, y0, hs, cur_font_id, style, (uint32_t)(unsigned char)q[i]);
+            pdf_rec_ch(x, y0, hs, cur_font_id, style,
+                       (uint32_t)(unsigned char)q[i], 0u);
             x += (int)cw;
         }
     } else {
@@ -2449,12 +2463,14 @@ static int pdf_text_build(unsigned nch) {
         ft->ymin = m.ymin;
         ft->xmax = m.xmax;
         ft->ymax = m.ymax;
-        // このフォントの字の元のグリフ番号
+        // このフォントの字の元のグリフ番号（異体字セレクタがあれば IVS グリフを引く）
         for (unsigned i = 0; (i < nch); (i++)) {
             if ((pdf_ch[i].font != id))
                 continue;
-            uint8_t u[4];
-            const unsigned ul = pdf_utf8(pdf_ch[i].cp, u);
+            uint8_t u[8];
+            unsigned ul = pdf_utf8(pdf_ch[i].cp, u);
+            if (pdf_ch[i].vs)
+                ul += pdf_utf8(pdf_ch[i].vs, (u + ul));
             uint16_t g = 0;
             (void)sgx->gfx_font_gids(FB, (const char *)u, ul, (&g), 1u);
             pdf_gids[i] = g;
@@ -2463,10 +2479,13 @@ static int pdf_text_build(unsigned nch) {
         ft->ug = sgx->psram_alloc((cnt[id] * 2u), 2);
         ft->wid = sgx->psram_alloc((cnt[id] * 2u), 2);
         uint32_t *ucp = sgx->psram_alloc((cnt[id] * 4u), 4);
-        if ((((!ft->ug) || (!ft->wid)) || (!ucp))) {
+        uint32_t *uvs = sgx->psram_alloc((cnt[id] * 4u), 4);
+        if (((((!ft->ug) || (!ft->wid)) || (!ucp)) || (!uvs))) {
             plogf("fumit pdf tb: ug fail\n");
             if (ucp)
                 sgx->psram_free(ucp);
+            if (uvs)
+                sgx->psram_free(uvs);
             goto fail;
         }
         if ((!pdf_cgids)) {
@@ -2474,6 +2493,7 @@ static int pdf_text_build(unsigned nch) {
             if ((!pdf_cgids)) {
                 plogf("fumit pdf tb: cgids fail\n");
                 sgx->psram_free(ucp);
+                sgx->psram_free(uvs);
                 goto fail;
             }
         }
@@ -2488,6 +2508,7 @@ static int pdf_text_build(unsigned nch) {
             if ((k == ft->nug)) {
                 ft->ug[k] = g;
                 ucp[k] = pdf_ch[i].cp;
+                uvs[k] = pdf_ch[i].vs;
                 ft->nug++;
             }
             pdf_cgids[i] = (uint16_t)k;
@@ -2505,6 +2526,7 @@ static int pdf_text_build(unsigned nch) {
         if ((!sub)) {
             plogf("fumit pdf tb: subset alloc fail\n");
             sgx->psram_free(ucp);
+            sgx->psram_free(uvs);
             goto fail;
         }
         ft->subset_len = sgx->gfx_font_subset(FB, ft->ug, ft->nug, sub,
@@ -2512,12 +2534,14 @@ static int pdf_text_build(unsigned nch) {
         if ((!ft->subset_len)) {
             plogf("fumit pdf tb: subset %u fail\n", id);
             sgx->psram_free(ucp);
+            sgx->psram_free(uvs);
             goto fail;
         }
         ft->subset = sgx->psram_alloc(ft->subset_len, 4);
         if ((!ft->subset)) {
             plogf("fumit pdf tb: subset copy fail\n");
             sgx->psram_free(ucp);
+            sgx->psram_free(uvs);
             goto fail;
         }
         memcpy(ft->subset, sub, ft->subset_len);
@@ -2526,13 +2550,14 @@ static int pdf_text_build(unsigned nch) {
         // ToUnicode（振り直した番号 → Unicode。同じグリフは最初の字）。
         // 【2026-12-04、監査 H9】受け場が足りなかった（頭と終わりだけで約 330 B 要るのに 字数 x 24 + 256 B。
         // 字が 7 つ以下で必ず溢れ、snprintf の切り詰めで tl が tc を越えて残りの計算が負へ回った）。
-        // 1 つの beginbfchar は PDF の決まりで 100 件まで。BMP の外の字は UTF-16BE のサロゲートの組で書く
+        // 1 つの beginbfchar は PDF の決まりで 100 件まで。BMP の外の字・IVS は UTF-16BE のサロゲートの組で書く
         const uint32_t tc =
-            (((512u + (((ft->nug / 100u) + 1u) * 48u)) + (ft->nug * 24u)));
+            (((512u + (((ft->nug / 100u) + 1u) * 48u)) + (ft->nug * 36u)));
         ft->tounicode = sgx->psram_alloc(tc, 4);
         if ((!ft->tounicode)) {
             plogf("fumit pdf tb: tounicode fail\n");
             sgx->psram_free(ucp);
+            sgx->psram_free(uvs);
             goto fail;
         }
         char *t = (char *)ft->tounicode;
@@ -2558,14 +2583,25 @@ static int pdf_text_build(unsigned nch) {
             TU_PUT("%u beginbfchar\n", (unsigned)kn);
             for (uint32_t k = k0; (k < (k0 + kn)); (k++)) {
                 const uint32_t cp = ucp[k];
+                const uint32_t vs = uvs[k];
+                TU_PUT("<%04X> <", (unsigned)k);
                 if ((cp < 0x10000u))
-                    TU_PUT("<%04X> <%04X>\n", (unsigned)k, (unsigned)cp);
+                    TU_PUT("%04X", (unsigned)cp);
                 else {
                     const uint32_t v = ((cp - 0x10000u));
-                    TU_PUT("<%04X> <%04X%04X>\n", (unsigned)k,
-                           (unsigned)(0xD800u + (v >> 10)),
+                    TU_PUT("%04X%04X", (unsigned)(0xD800u + (v >> 10)),
                            (unsigned)(0xDC00u + (v & 0x3FFu)));
                 }
+                if (vs) {
+                    if ((vs < 0x10000u))
+                        TU_PUT("%04X", (unsigned)vs);
+                    else {
+                        const uint32_t v = ((vs - 0x10000u));
+                        TU_PUT("%04X%04X", (unsigned)(0xD800u + (v >> 10)),
+                               (unsigned)(0xDC00u + (v & 0x3FFu)));
+                    }
+                }
+                TU_PUT(">\n");
             }
             TU_PUT("endbfchar\n");
         }
@@ -2577,6 +2613,7 @@ static int pdf_text_build(unsigned nch) {
         }
         ft->tounicode_len = tl;
         sgx->psram_free(ucp);
+        sgx->psram_free(uvs);
         pdf_fslot[id] = (int8_t)pdf_nfonts;
         pdf_forder[(pdf_nfonts++)] = (uint8_t)id;
     }

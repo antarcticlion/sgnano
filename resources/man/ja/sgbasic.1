@@ -1,0 +1,20 @@
+SGBASIC(1)                 sgnano ユーザーコマンド                SGBASIC(1)
+
+名前
+    sgbasic, sgbc - SG BASIC 処理系とコンパイラ
+
+書式
+    sgbasic [-e statement | file.bas | file.sgb] [args...]
+    sgbc [-c] [-o out.sgb] file.bas
+
+説明
+    Microsoft BASIC 6502 の C 移植版（R03.001）に、sgnano の描画・音源・
+    ファイル・ソケット・書庫・IPC 機能を加えた処理系です。sgsh 上で最大 7 本
+    まで同時実行できます。
+
+例
+    sgbasic -e "PRINT 42"
+    sgbasic program.bas
+
+関連項目
+    ruby(1), python(1), jobs(1), sgsh(1)

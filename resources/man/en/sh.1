@@ -1,0 +1,20 @@
+SH(1)                       sgnano User Commands                       SH(1)
+
+NAME
+    sh - command execution wrapper for sgsh
+
+SYNOPSIS
+    sh [-c COMMAND]
+
+DESCRIPTION
+    With -c, executes a simple SGX command line. For full interactive shell
+    or script execution, use the built-in sgsh and 'source FILE'.
+
+OPTIONS
+    -c COMMAND  Run COMMAND
+
+EXAMPLES
+    sh -c 'uname -a'
+
+SEE ALSO
+    sgsh(1), command(1), man(1)

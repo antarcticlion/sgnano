@@ -1,0 +1,23 @@
+GETOPTS(1)                  sgnano User Commands                  GETOPTS(1)
+
+NAME
+    getopts - parse positional option arguments in shell scripts
+
+SYNOPSIS
+    getopts OPTSTRING NAME [ARGS...]
+
+DESCRIPTION
+    Parses short options one by one into variable NAME, updating OPTIND and
+    OPTARG. Leading ':' in OPTSTRING enables silent error reporting. When
+    ARGS are omitted, parses $argv.
+
+OPTIONS
+    OPTSTRING   Option letters (append ':' if option takes an argument)
+    NAME        Shell variable receiving the option letter ('?' on end/error)
+
+EXAMPLES
+    set OPTIND = 1
+    getopts 'ab:c' opt -a -b val
+
+SEE ALSO
+    sgsh(1), test(1), read(1), man(1)

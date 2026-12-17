@@ -1,0 +1,21 @@
+UNEXPAND(1)                 sgnano User Commands                 UNEXPAND(1)
+
+NAME
+    unexpand - convert spaces to tabs
+
+SYNOPSIS
+    unexpand [-a] [-t N] [FILE]
+
+DESCRIPTION
+    Converts leading blanks (or all blanks with -a) to tabs using tab stops
+    every N columns (default 8).
+
+OPTIONS
+    -a      Convert all blanks, not just initial blanks
+    -t N    Set tab stops every N columns (default 8)
+
+EXAMPLES
+    unexpand -t 4 src.c
+
+SEE ALSO
+    expand(1), tr(1), man(1)

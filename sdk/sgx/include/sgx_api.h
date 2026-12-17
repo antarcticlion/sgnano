@@ -20,7 +20,12 @@
 
 #define SGX_ABI_MAJOR 5
 #define SGX_ABI_MINOR                                                          \
-    42 // 5.42（2026-12-12、α4）: POSIX IPC に倣う共有メモリ・メッセージキュー・名前つきセマフォ・ミューテックス（ipc_*）
+    47 // 5.47（2026-12-15、α4）: cpu_guess に 68000 を追加
+        // 5.46（2026-12-15、α4）: cpu_guess に Z80（CP/M-80 の .COM）を追加
+        // 5.45（2026-12-15、α4）: プログラムバイナリの CPU 判別（cpu_guess）
+        // 5.44（2026-12-14、α4）: ドライブの総容量・空き容量・FS 種別（drive_stat）
+        // 5.43（2026-12-14、α4）: 標準入力・端末判定・アリーナ詳細走査（stdin_read / stdout_is_tty / mem_walk）
+        // 5.42（2026-12-12、α4）: POSIX IPC に倣う共有メモリ・メッセージキュー・名前つきセマフォ・ミューテックス（ipc_*）
         // 5.41（2026-12-12、α4）: 文字選択ダイアログ char_select と、字の異体字の一覧 gfx_font_ivs
         // 5.40（2026-12-09、α4）: sjis_to_ucs（Shift_JIS の 2 バイト文字を Unicode へ）
         // 5.39（2026-12-08、α4）: fb_acquire_ex（FB をモードの大きさで確保。モード 3 = 300KB、モード 4 = 150KB）
@@ -543,6 +548,27 @@ typedef struct {
     bool ready;
 } sgx_drive_t; // type: 1 FAT（USB ストレージ・S:）・2 FAT（フロッピー）・3 exFAT・4 NTFS・5 CD（ISO9660・音楽）・6 そのほか
 typedef struct {
+    char letter;
+    uint8_t type;
+    bool ready;
+    bool writable;
+    uint64_t total_bytes;
+    uint64_t free_bytes;
+    char fs_name[12];
+    char label[40];
+} sgx_drive_stat_t; // 5.44: ドライブの総容量・空き容量・FS 名・ラベル（drive_stat）
+
+// 5.45（2026-12-15、α4）: プログラムバイナリの CPU 判別（cpu_guess）の戻り値
+// 5.46（2026-12-15、α4）: Z80（CP/M-80 の COM を含む）を足した
+// 5.47（2026-12-15、α4）: 68000（sgcc・OS-9/68K・CP/M-68K・Human68k .X）を足した
+enum {
+    SGX_CPU_UNKNOWN = 0, // 判別できない
+    SGX_CPU_X86 = 1,     // x86（DOS COM など）
+    SGX_CPU_6502 = 2,    // 6502（CP/M-65 の COM を含む）
+    SGX_CPU_Z80 = 3,     // Z80（CP/M-80 の COM を含む）
+    SGX_CPU_68000 = 4,   // 68000（sgcc・OS-9/68K・CP/M-68K・Human68k .X）
+};
+typedef struct {
     char vendor[9], product[17];
     uint32_t mb;
 } sgx_storage_t;
@@ -558,6 +584,31 @@ typedef struct {
         shell_heap_total;         // sgsh のヒープ（sgsh が走っていなければ 0）
     uint32_t shell_backlog_lines; // sgsh のバックログの行数
 } sgx_mem_info_t;
+
+// アリーナのブロック一覧（ABI 5.43、mem_walk）
+enum {
+    SGX_MEM_ARENA_SRAM = 0,  // SRAM アリーナ（vmem: plane / fixed / free）
+    SGX_MEM_ARENA_PSRAM = 1, // PSRAM アリーナ（pmem: plane / fixed / free）
+    SGX_MEM_ARENA_APP = 2,   // アプリ確保一覧（appmem: SRAM / PSRAM）
+    SGX_MEM_ARENA_SHELL = 3, // シェル sgsh ヒープ（sh_mem: used / free）
+};
+enum {
+    SGX_MEM_BLK_FREE = 0,
+    SGX_MEM_BLK_PLANE = 1,
+    SGX_MEM_BLK_FIXED = 2,
+    SGX_MEM_BLK_APP_SRAM = 3,
+    SGX_MEM_BLK_APP_PSRAM = 4,
+    SGX_MEM_BLK_USED = 5,
+};
+#define SGX_MEM_FLAG_GUARD_BAD 1u
+typedef struct {
+    uint32_t addr;
+    uint32_t size;
+    uint16_t kind;  // SGX_MEM_BLK_*
+    uint16_t flags; // SGX_MEM_FLAG_*
+    uint32_t align; // fixed の整列（ほかは 0）
+    char name[48];  // 0 終端
+} sgx_mem_block_t;
 // タスクの状態（src/rtos/m33beatos.h の MB_T_* と同じ並び）
 enum { SGX_TASK_READY = 1, SGX_TASK_BLOCKED, SGX_TASK_SLEEP, SGX_TASK_DEAD };
 typedef struct {
@@ -1633,6 +1684,27 @@ struct sgx_api {
     int (*ipc_unlink)(int kind, const char *name); // kind 0 = どの種類でも
     // 名前の表の写し（ipcs）。全部の数を返し、max までを out に書く
     int (*ipc_list)(sgx_ipc_info_t *out, unsigned max);
+
+    // ---- 5.43（2026-12-14、α4）: 標準入力・端末判定・アリーナ詳細走査 ----
+    // パイプ・リダイレクトからの標準入力を読む。繋がっていなければ -1、EOF は 0、読めたバイト数 > 0
+    int (*stdin_read)(void *buf, uint32_t max);
+    // 標準出力が端末（画面）なら true、パイプ・ファイルへリダイレクトなら false
+    bool (*stdout_is_tty)(void);
+    // アリーナ（SGX_MEM_ARENA_*）の全ブロックを返す。戻り値は総ブロック数（out には最大 max 個）。
+    // base_out / limit_out が非 NULL ならアリーナの開始・終了番地を書く（無いアリーナは 0）
+    uint32_t (*mem_walk)(uint32_t arena, sgx_mem_block_t *out, uint32_t max,
+                         uint32_t *base_out, uint32_t *limit_out);
+
+    // ---- 5.44（2026-12-14、α4）: ドライブの容量・空き容量・FS 種別 ----
+    // letter（'A'..'Z'）の容量と空き容量を out に書く。0 = 成功、負 = -SGX_E*
+    int (*drive_stat)(char letter, sgx_drive_stat_t *out);
+
+    // ---- 5.45（2026-12-15、α4）: プログラムバイナリの CPU 判別 ----
+    // data の先頭 len バイトから CPU を推測し、SGX_CPU_* を返す（判別できなければ SGX_CPU_UNKNOWN）。
+    // いまは x86（DOS COM）、6502（CP/M-65 の COM を含む）、Z80（CP/M-80 の COM を含む）。
+    // data は len バイト以上読めること。
+    // CPU とメモリを読むだけ（データは書き換えない）。len が 2 未満なら UNKNOWN。
+    int (*cpu_guess)(const void *data, uint32_t len);
 };
 #define SGX_CS_VARIANTS 1u // 5.41: char_select で cp の異体字だけを並べる
 // 5.36: gfx_image_load の fmt に足す印

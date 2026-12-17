@@ -1,0 +1,21 @@
+CHGRP(1)                  sgnano ユーザーコマンド                   CHGRP(1)
+
+名前
+    chgrp - グループ所有権を変更する（FAT/exFAT ではスタブ）
+
+書式
+    chgrp GROUP FILE...
+
+説明
+    POSIX スクリプト互換のためのスタブです。FAT/exFAT 系ではグループ所有権を
+    持たないため何も変更せず終了ステータス 0 を返します。将来の UFS/ext4
+    サポート時に本実装予定。
+
+オプション
+    (なし)
+
+例
+    chgrp 0 file.txt
+
+関連項目
+    chmod(1), chown(1), umask(1), man(1)

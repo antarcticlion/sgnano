@@ -1,0 +1,21 @@
+BASENAME(1)               sgnano ユーザーコマンド                BASENAME(1)
+
+名前
+    basename - パスからディレクトリ部分と任意の拡張子を取り除く
+
+書式
+    basename PATH [SUFFIX]
+
+説明
+    PATH からディレクトリ部分を取り除いたファイル名を出力します。SUFFIX を
+    指定し末尾が一致する場合はそれも取り除きます。
+
+オプション
+    (なし)
+
+例
+    basename S:/bin/awk.sgx .sgx
+    basename A:/dir/file.txt
+
+関連項目
+    dirname(1), realpath(1), man(1)

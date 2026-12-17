@@ -1,0 +1,27 @@
+CURSESDEMO(1)               sgnano User Commands               CURSESDEMO(1)
+
+NAME
+    cursesdemo - demonstration and self-test for sgcurses
+
+SYNOPSIS
+    cursesdemo [--selftest]
+
+DESCRIPTION
+    cursesdemo demonstrates the sgcurses (sgnano extended ncurses-compatible)
+    library: double-width and rotated text, 16-color palette, standard
+    box() and sg_box_lines() cell-attribute frames, UTF-8 Japanese text,
+    built-in IME input, mouse and gamepad events, PT8211 beep tones and
+    transparent backgrounds.
+
+    With --selftest it runs non-interactively, draws the test screen and
+    prints "cursesdemo: selftest OK".
+
+KEYS
+    i       Edit the IME test field
+    b       Play a C5-E5-G5 beep
+    t       Toggle transparent background
+    q / Esc Quit
+    Mouse clicks and gamepad buttons update the Last Event field.
+
+SEE ALSO
+    btop(1), bat(1), vdiff(1), man(1), sgsh(1)

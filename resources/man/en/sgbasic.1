@@ -1,0 +1,20 @@
+SGBASIC(1)                  sgnano User Commands                  SGBASIC(1)
+
+NAME
+    sgbasic, sgbc - SG BASIC interpreter and compiler
+
+SYNOPSIS
+    sgbasic [-e statement | file.bas | file.sgb] [args...]
+    sgbc [-c] [-o out.sgb] file.bas
+
+DESCRIPTION
+    C port of Microsoft BASIC 6502 (R03.001) extended with sgnano graphics,
+    sound, filesystem, socket, archive, and IPC features. Up to 7 instances
+    may run concurrently under sgsh.
+
+EXAMPLES
+    sgbasic -e "PRINT 42"
+    sgbasic program.bas
+
+SEE ALSO
+    ruby(1), python(1), jobs(1), sgsh(1)

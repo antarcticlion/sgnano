@@ -1,0 +1,28 @@
+CPUGUESS(1)               sgnano ユーザーコマンド                 CPUGUESS(1)
+
+名前
+    cpuguess - プログラムバイナリの CPU を判別する
+
+書式
+    cpuguess [file...]
+
+説明
+    cpuguess は sgsh の組み込みコマンドです。各ファイル（ファイル指定が
+    無ければ標準入力）を読み、SGX ABI の cpu_guess（ABI 5.45 以降。
+    5.47 で 68000 に対応）を呼びます。
+
+    出力は x86・6502・z80・68000・unknown のいずれかです。入力が 1 つなら
+    CPU 名だけを出力し、複数なら「ファイル: CPU」を 1 行ずつ出力します。
+    すべて判別できれば終了状態 0、unknown があれば 1 です。
+
+    判別は手掛かりによる推定です。DOS の .COM、CP/M-65 の再配置可能
+    .COM（6502/65C02）、CP/M-80 の .COM（8080/Z80）、68000 の画像
+    （sgcc フラット・OS-9 モジュール・CP/M-68K .68K・Human68k .X）を
+    判別します。曖昧なときは comrun --cpu=... で CPU を指定してください。
+
+例
+    cpuguess A:/hello.com
+    cpuguess A:/a.com A:/b.x A:/c.68k
+
+関連
+    comrun(1), sgcc(1), sgas(1), sgsh(1)

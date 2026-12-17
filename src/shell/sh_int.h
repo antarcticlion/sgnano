@@ -38,7 +38,9 @@ extern volatile bool
     sh_system_mode; // Kernel#system の実行中（言語の子を入れ子にしない。Ruby のタスクが立て、シェルのタスクが読む）
 bool sh_draw_ok(void); // 子が画面モード 2〜7 を使っている間は描かない（段 3）
 int sh_child_run(const char *abs, int argc, char **argv,
-                 io_t *io); // 子の言語（段 2）
+                 io_t *io);
+// comrun 組み込みコマンド用: 拡張子を問わず（.bin・OS-9 の拡張子なしなども）comrun で走らせる
+int sh_child_run_comrun(const char *abs, int argc, char **argv, io_t *io); // 子の言語（段 2）
 // 言語のプログラムをつないで流す（2026-11-03）。前の段の出力を次の段の入力へ、PSRAM の固定プールで渡す。
 typedef struct {
     const char *path;
@@ -83,7 +85,8 @@ typedef enum {
     SH_LANG_RUBY,
     SH_LANG_PYTHON,
     SH_LANG_BASIC,
-    SH_LANG_SGX
+    SH_LANG_SGX,
+    SH_LANG_COM
 } sh_lang_t;
 typedef struct {
     sh_lang_t lang;
@@ -148,6 +151,16 @@ int c_ipcrm(int argc, char **argv, io_t *io);
 int c_shm(int argc, char **argv, io_t *io);
 int c_mq(int argc, char **argv, io_t *io);
 int c_sem(int argc, char **argv, io_t *io);
+// POSIX 互換ビルトイン（sh_posix.c、2026-12-14）
+int c_command(int argc, char **argv, io_t *io);
+int c_getopts(int argc, char **argv, io_t *io);
+int c_hash(int argc, char **argv, io_t *io);
+int c_kill(int argc, char **argv, io_t *io);
+int c_read(int argc, char **argv, io_t *io);
+int c_test(int argc, char **argv, io_t *io);
+int c_umask(int argc, char **argv, io_t *io);
+uint16_t sh_umask(void);
+void sh_posix_reset(void);
 const char *sh_cwd(void);
 bool sh_chdir(const char *abs);
 void sh_basename(const char *path, char *out, unsigned max);

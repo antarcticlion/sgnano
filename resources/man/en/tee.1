@@ -1,0 +1,20 @@
+TEE(1)                      sgnano User Commands                      TEE(1)
+
+NAME
+    tee - read from standard input and write to standard output and files
+
+SYNOPSIS
+    tee [-a] [FILE...]
+
+DESCRIPTION
+    Copies standard input to standard output and also writes it to each FILE.
+
+OPTIONS
+    -a      Append to the given FILEs instead of overwriting
+
+EXAMPLES
+    df -h | tee A:/df.txt
+    echo done | tee -a A:/log.txt
+
+SEE ALSO
+    cat(1), sgsh(1), man(1)

@@ -1,0 +1,42 @@
+BAT(1)                      sgnano User Commands                      BAT(1)
+
+NAME
+    bat - cat clone with syntax highlighting and built-in pager
+
+SYNOPSIS
+    bat [OPTIONS] [FILE...]
+
+DESCRIPTION
+    bat prints files or standard input with syntax highlighting, line numbers,
+    and a file header. Supported languages: C/C++, Python, Ruby, SG BASIC,
+    Shell (sh/csh), JSON, Markdown, Make/CMake, and INI/CFG.
+    When outputting to an interactive terminal and the content exceeds one
+    screen, bat automatically opens its built-in sgcurses pager.
+
+OPTIONS
+    -n, --number              Show line numbers only (no header border)
+    -p, --plain               Plain style without line numbers or header
+                              (-pp also disables automatic paging)
+    -l, --language <lang>     Force syntax language (c, py, rb, bas, sh,
+                              json, md, make, ini, plain)
+    -r, --line-range <M:N>    Display only lines M through N (1-based)
+    --paging=auto|always|never
+                              Control built-in pager (default: auto)
+    --color=auto|always|never Control ANSI/curses colors (default: auto)
+    -h, --help                Show help message
+
+PAGER KEYS
+    j/k, Up/Down    Scroll one line
+    Space, PgDn, f  Page down
+    b, PgUp         Page up
+    Left/Right, h/l Horizontal scroll
+    g / G           Jump to top / bottom
+    q / ESC         Quit pager
+
+EXAMPLES
+    bat hello.c
+    bat -n -r 10:30 main.c
+    cat data.json | bat -l json --paging=never
+
+SEE ALSO
+    cat(1), less(1), more(1), man(1)

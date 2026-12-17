@@ -34,18 +34,22 @@ typedef struct {
 
 static vimg_slot_t g_slots[VIMG_MAX];
 
-// ---- 非同期 I/O 状態（1 時に 1 転送、vimg_app_time で進める）----
-enum { VIO_IDLE = 0, VIO_FAT, VIO_CD_START, VIO_CD_WAIT };
+// ---- 非同期 I/O 状態（FAT 用と CD 用を分離: VCD→VFD 同時コピーを可能にする）----
+enum { VIO_IDLE = 0, VIO_CD_START, VIO_CD_WAIT };
 
 static struct {
-  uint8_t state;
+  bool active;
   uint8_t slot;
-  // FAT 用
   bool write;
   uint32_t lba;
   uint32_t n;
   uint8_t *buf;
-  // CD 用
+  vimg_done_fn done;
+} g_fat_io;
+
+static struct {
+  uint8_t state;
+  uint8_t slot;
   uint32_t cd_cur_lba;
   uint32_t cd_left;
   uint8_t *cd_dst;
@@ -53,6 +57,7 @@ static struct {
   uint32_t cd_chunk_in;   // raw_buf 内のコピー開始位置（0..511）
   uint32_t cd_chunk_take; // 今回 raw_buf から取り出すバイト数
   uint32_t issue_ms;
+  uint32_t io_gen;
   volatile bool io_done;
   volatile bool io_ok;
   vimg_done_fn done;
@@ -69,13 +74,19 @@ static bool
 __not_in_flash_func(vimg_usb_cb)(uint8_t daddr,
                                  const tuh_msc_complete_data_t *cb_data) {
   (void)daddr;
-  g_io.io_ok = ((((cb_data != NULL) && (cb_data->csw != NULL)) &&
-                 (cb_data->csw->status == 0)));
+  if (((g_io.state != VIO_CD_WAIT) ||
+       ((!cb_data) || (cb_data->user_arg != (uintptr_t)g_io.io_gen)))) {
+    return true;
+  }
+  g_io.io_ok = (((cb_data->csw != NULL) && (cb_data->csw->status == 0)));
   g_io.io_done = true;
   return true;
 }
 
 static void __not_in_flash_func(vimg_sys_cb)(bool ok) {
+  if ((g_io.state != VIO_CD_WAIT)) {
+    return;
+  }
   g_io.io_ok = ok;
   g_io.io_done = true;
 }
@@ -183,33 +194,42 @@ static bool mount_cd(vimg_slot_t *s, const char *abs_path, char *err,
     cue_hint = true;
   }
 
-  rbfs_ra_t ra;
-  const rbfs_err_t oe = rbfs_ra_open_psram(target, (&ra));
+  rbfs_ra_t *ra =
+      (rbfs_ra_t *)app_alloc_psram(sizeof(rbfs_ra_t), 4u, "vimg cd ra");
+  if ((!ra)) {
+    set_err(err, err_cap, "out of PSRAM");
+    return false;
+  }
+  const rbfs_err_t oe = rbfs_ra_open_psram(target, ra);
   if ((oe != RBFS_OK)) {
+    app_free_psram(ra);
     set_err(err, err_cap, rbfs_strerror(oe));
     return false;
   }
 
   // 先頭 40KB を読んで ISO9660 PVD (LBA 16) を判定
-  const uint32_t probe_len = (((ra.size < 40960u) ? ra.size : 40960u));
+  const uint32_t probe_len = (((ra->size < 40960u) ? ra->size : 40960u));
   uint8_t *pbuf = (uint8_t *)app_alloc_psram(probe_len, 32u, "vimg cd probe");
   if ((!pbuf)) {
-    rbfs_ra_close((&ra));
+    rbfs_ra_close(ra);
+    app_free_psram(ra);
     set_err(err, err_cap, "out of PSRAM");
     return false;
   }
-  const rbfs_err_t re = rbfs_ra_read((&ra), 0u, pbuf, probe_len);
+  const rbfs_err_t re = rbfs_ra_read(ra, 0u, pbuf, probe_len);
   if ((re != RBFS_OK)) {
     app_free_psram(pbuf);
-    rbfs_ra_close((&ra));
+    rbfs_ra_close(ra);
+    app_free_psram(ra);
     set_err(err, err_cap, rbfs_strerror(re));
     return false;
   }
 
   vimg_info_t info;
-  if ((!vimg_cd_probe(pbuf, probe_len, ra.size, (&info), err, err_cap))) {
+  if ((!vimg_cd_probe(pbuf, probe_len, ra->size, (&info), err, err_cap))) {
     app_free_psram(pbuf);
-    rbfs_ra_close((&ra));
+    rbfs_ra_close(ra);
+    app_free_psram(ra);
     return false;
   }
   app_free_psram(pbuf);
@@ -223,17 +243,19 @@ static bool mount_cd(vimg_slot_t *s, const char *abs_path, char *err,
       (RBFS_RA_EXTENTS * sizeof(usbfat_extent_t)), 4u, "vimg cd ext");
   s->raw_buf = (uint8_t *)app_alloc_psram(4096u, 32u, "vimg cd buf");
   if (((!s->ext) || (!s->raw_buf))) {
-    rbfs_ra_close((&ra));
+    rbfs_ra_close(ra);
+    app_free_psram(ra);
     free_slot(s);
     set_err(err, err_cap, "out of PSRAM");
     return false;
   }
-  memcpy(s->ext, ra.ext, (ra.n * sizeof(usbfat_extent_t)));
-  s->ext_n = ra.n;
-  s->msc = ra.msc;
-  s->floppy = ra.floppy;
-  s->file_size = ra.size;
-  rbfs_ra_close((&ra));
+  memcpy(s->ext, ra->ext, (ra->n * sizeof(usbfat_extent_t)));
+  s->ext_n = ra->n;
+  s->msc = ra->msc;
+  s->floppy = ra->floppy;
+  s->file_size = ra->size;
+  rbfs_ra_close(ra);
+  app_free_psram(ra);
 
   s->info = info;
   snprintf(s->path, sizeof(s->path), "%s", abs_path);
@@ -418,7 +440,8 @@ bool vimg_umount(unsigned slot, char *err, size_t err_cap) {
     set_err(err, err_cap, "slot not mounted");
     return false;
   }
-  if (((g_io.state != VIO_IDLE) && (g_io.slot == slot))) {
+  if ((((g_io.state != VIO_IDLE) && (g_io.slot == slot)) ||
+       (g_fat_io.active && (g_fat_io.slot == slot)))) {
     set_err(err, err_cap, "virtual drive is busy");
     return false;
   }
@@ -426,6 +449,9 @@ bool vimg_umount(unsigned slot, char *err, size_t err_cap) {
   bool wb_ok = true;
   if (((!s->info.is_cd) && s->dirty)) {
     wb_ok = writeback_fdd(s, err, err_cap);
+    if (((!wb_ok) && (err != NULL))) {
+      return false; // 個別 UMOUNT で書き戻し失敗: 変更データを失わないようスロットを保持
+    }
   }
   printf("[vimg] unmounted slot %u: %s\n", slot, s->path);
   free_slot(s);
@@ -450,6 +476,14 @@ void vimg_on_drive_gone(char parent_letter) {
         vimg_done_fn cb = g_io.done;
         g_io.state = VIO_IDLE;
         g_io.done = NULL;
+        if (cb) {
+          cb(false);
+        }
+      }
+      if ((g_fat_io.active && (g_fat_io.slot == i))) {
+        vimg_done_fn cb = g_fat_io.done;
+        g_fat_io.active = false;
+        g_fat_io.done = NULL;
         if (cb) {
           cb(false);
         }
@@ -489,20 +523,20 @@ bool vimg_cd_ready(unsigned slot) {
            g_slots[slot].info.is_cd));
 }
 
-bool vimg_busy(void) { return ((g_io.state != VIO_IDLE)); }
+bool vimg_busy(void) { return ((g_fat_io.active || (g_io.state != VIO_IDLE))); }
 
 bool vimg_fat_io(unsigned slot, bool write, uint32_t lba, uint32_t n,
                  uint8_t *p, vimg_done_fn done) {
-  if (((!vimg_fat_ready(slot)) || (g_io.state != VIO_IDLE))) {
+  if (((!vimg_fat_ready(slot)) || g_fat_io.active)) {
     return false;
   }
-  g_io.state = VIO_FAT;
-  g_io.slot = (uint8_t)slot;
-  g_io.write = write;
-  g_io.lba = lba;
-  g_io.n = n;
-  g_io.buf = p;
-  g_io.done = done;
+  g_fat_io.active = true;
+  g_fat_io.slot = (uint8_t)slot;
+  g_fat_io.write = write;
+  g_fat_io.lba = lba;
+  g_fat_io.n = n;
+  g_fat_io.buf = p;
+  g_fat_io.done = done;
   return true;
 }
 
@@ -623,8 +657,10 @@ static void cd_step(void) {
       cd_finish(false);
       return;
     }
+    g_io.io_gen++;
     issued = msc512_read(m->daddr, m->lun, s->raw_buf, phys_lba,
-                         (uint16_t)want_secs, vimg_usb_cb, 0u);
+                         (uint16_t)want_secs, vimg_usb_cb,
+                         (uintptr_t)g_io.io_gen);
   }
   if (issued) {
     g_io.state = VIO_CD_WAIT;
@@ -636,34 +672,32 @@ static void cd_step(void) {
 }
 
 void vimg_app_time(void) {
-  if ((g_io.state == VIO_IDLE)) {
-    return;
-  }
-  if ((g_io.state == VIO_FAT)) {
-    vimg_slot_t *s = (&g_slots[g_io.slot]);
-    vimg_done_fn cb = g_io.done;
+  if (g_fat_io.active) {
+    vimg_slot_t *s = (&g_slots[g_fat_io.slot]);
+    vimg_done_fn cb = g_fat_io.done;
     bool ok = false;
     if ((((s->active && (!s->info.is_cd)) && (s->mem != NULL)) &&
-         ((!g_io.write) || (!s->info.read_only)))) {
-      if (((g_io.lba <= s->info.sectors512) &&
-           (g_io.n <= (s->info.sectors512 - g_io.lba)))) {
-        uint8_t *ptr = ((s->mem + (g_io.lba * 512u)));
-        const uint32_t bytes = ((g_io.n * 512u));
-        if (g_io.write) {
-          memcpy(ptr, g_io.buf, bytes);
+         ((!g_fat_io.write) || (!s->info.read_only)))) {
+      if (((g_fat_io.lba <= s->info.sectors512) &&
+           (g_fat_io.n <= (s->info.sectors512 - g_fat_io.lba)))) {
+        uint8_t *ptr = ((s->mem + (g_fat_io.lba * 512u)));
+        const uint32_t bytes = ((g_fat_io.n * 512u));
+        if (g_fat_io.write) {
+          memcpy(ptr, g_fat_io.buf, bytes);
           s->dirty = true;
         } else {
-          memcpy(g_io.buf, ptr, bytes);
+          memcpy(g_fat_io.buf, ptr, bytes);
         }
         ok = true;
       }
     }
-    g_io.state = VIO_IDLE;
-    g_io.done = NULL;
+    g_fat_io.active = false;
+    g_fat_io.done = NULL;
     if (cb) {
       cb(ok);
     }
-    return;
   }
-  cd_step();
+  if ((g_io.state != VIO_IDLE)) {
+    cd_step();
+  }
 }

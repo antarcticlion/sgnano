@@ -1,6 +1,7 @@
 apps/pc98emu/egc.c の EGC のシフト・ブロック転送（egcshift・egcsftb_*・egcsftw_*・
 bytemask_* の表）と 16 ビットの読み書き（egc_write_word・pc98_egc_word_rd）は、
 NP2kai（https://github.com/AZO234/NP2kai）の mem/memegc.c から移植したもの。
+apps/pc98emu/opna_synth.c の YM2608B/YM2203 合成も NP2kai 由来である。
 NP2kai は Neko Project II（作者 yui 氏）を元にしたもので、リポジトリのライセンスは
 次の MIT License。
 

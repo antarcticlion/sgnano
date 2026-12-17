@@ -3556,6 +3556,30 @@ static void open_shell(void) {
     set_msg(m);
 }
 
+// .CSH: シェルスクリプト（2026-12-17 ユーザー指示）。ファイラーから Enter で sgsh に source させ、
+// 終わったら端末と実行時間を残して何かキーを待つ（rbrun.c の sgx_finish）
+static void open_shell_script(const char *abs, const char *name) {
+    if (fl.busy) {
+        set_msg("busy");
+        return;
+    }
+    char name_copy[256];
+    snprintf(name_copy, sizeof name_copy, "%s", name);
+    release_bufs_for_open(); // 一覧の置き場を返すので、名前は先に写す（2026-12-17）
+    const char *why = NULL;
+    if (rb_open_shell_script(abs, name_copy, (&why))) {
+        show_help = false;
+        drive_menu = false;
+        view = VIEW_RUBY;
+        relist_after_view = true;
+        return;
+    }
+    reopen_list_after_failure();
+    char m[TEXT_COLS + 1];
+    snprintf(m, sizeof m, "sgsh: %s", (why ? why : "could not open"));
+    set_msg(m);
+}
+
 // 手操作の .py 起動はファイラータスク（core1）ではなく core0 のアプリ時間で行う（2026-11-04）。
 // ファイラータスクの中で py_open_file を呼ぶと、読み出しが core0 の filer_work を待って
 // 自分が core0 を待たせる形になり、ウォッチドッグで再起動していた（リモートの PYRUN は core0 なので無事）。
@@ -3983,6 +4007,14 @@ static void open_file(unsigned k) {
         open_archive(a, false);
         return;
     } // 書庫の窓（2026-11-17）
+    // .BIN は CD-ROM の生イメージ（2026-12-06）に使う。68K のフラット実行ファイルも .BIN に
+    // なるが、ファイラーからは起動しない（2026-12-17 ユーザー指示）。ISO9660 の .BIN は
+    // 17 セクタ（39984 B）以上必要なので、それ未満の .BIN はマウントを試さずに断る
+    // （ファイラータスクの中で読み待ちをするとウォッチドッグで再起動するため）。
+    if (((!strcmp(ext, "BIN")) && (fl_ent(k)->size < 40960u))) {
+        set_msg("mount: ISO9660 PVD (CD001) not found");
+        return;
+    }
     if (vimg_is_image_ext(name)) { // FDD / CD-ROM イメージのマウント（2026-12-06）
         char a[264 + 262];
         char err[96];
@@ -4049,8 +4081,11 @@ static void open_file(unsigned k) {
         return;
     }
 #if SGNANO_RUBY
-    if ((((!strcmp(ext, "RB")) || (!strcmp(ext, "MRB"))) ||
-         (!strcmp(ext, "SGX")))) {
+    if (((((!strcmp(ext, "RB")) || (!strcmp(ext, "MRB"))) ||
+          (!strcmp(ext, "SGX"))) ||
+         (!strcmp(ext, "COM"))) ||
+         (((!strcmp(ext, "68K")) || (!strcmp(ext, "X"))) ||
+          (!strcmp(ext, "OS9")))) {
         open_ruby(full, name, fl_ent(k)->size);
         return;
     }
@@ -4058,6 +4093,12 @@ static void open_file(unsigned k) {
         open_ruby(full, name, fl_ent(k)->size);
         return;
     } // SG BASIC（ファームに組み込み、2026-10-31。rbrun.c が sgbasic へ渡す）   // SGX = 外部実行ファイル（2026-10-24、docs/sgx_abi.md）
+    if ((!strcmp(ext, "CSH"))) {
+        char a[264 + 262];
+        cwd_abs(name, a, sizeof a);
+        open_shell_script(a, name);
+        return;
+    } // シェルスクリプトを sgsh で（2026-12-17）
 #endif
     if ((!strcmp(ext, "PY"))) {
         open_python_file(full, name, fl_ent(k)->size);

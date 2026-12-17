@@ -1,0 +1,22 @@
+DATE(1)                     sgnano User Commands                     DATE(1)
+
+NAME
+    date - print the system date and time
+
+SYNOPSIS
+    date [-u] [+FORMAT]
+
+DESCRIPTION
+    Displays the current date and time in JST (UTC+9) or UTC (-u).
+
+OPTIONS
+    -u          Print UTC time instead of JST
+    +FORMAT     Format string (%Y %m %d %H %M %S %a %s %%)
+
+EXAMPLES
+    date
+    date +%Y-%m-%d
+    date -u +%s
+
+SEE ALSO
+    who(1), sleep(1), sgsh(1), man(1)

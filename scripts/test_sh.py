@@ -17,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (名前, 台本, 期待する出力)
 SCENES = [
     ('echo', 'echo hi there\n', 'hi there\n'),
+    ('PATH default', 'echo $PATH\n', 'S:/bin;S:/sbin;A:/bin\n'),
     ('vars', 'set x = (a b c)\necho $x[2] $#x $?x $?nope\n', 'b 3 1 0\n'),
     ('glob dirs only', 'mkdir S:/g\nmkdir S:/g/h\necho > S:/g/m.txt\n'
      'echo S:/g/*/\necho S:/g/*\n', 'S:/g/h/\nS:/g/h S:/g/m.txt\n'),
@@ -26,6 +27,7 @@ SCENES = [
      'x: Subscript out of range.\n'),
     ('var forms', 'set a = 5\necho ${a} $#a $?a $?zz $?\n', '5 1 1 0 0\n'),
     ('history in scripts', 'echo one\necho !!\n', 'one\n!!\n'),
+    ('run .csh directly', 'S:/sub.csh\n', 'direct\n'),
     ('at', '@ n = 3 + 4 * 2\necho $n\n@ n++\n@ n -= 5\n@ n *= 2\n'
      '@ n /= 3\n@ n %= 3\necho $n\n', '11\n1\n'),
     ('at div0', '@ n = 1\n@ n /= 0\necho no\n', 'Divide by 0.\n'),
@@ -77,15 +79,60 @@ SCENES = [
     ('semicolon', 'echo a; echo b\n', 'a\nb\n'),
     ('status', 'nosuchcmd\necho status $status\n',
      'nosuchcmd: Command not found.\nstatus 1\n'),
+    ('comrun usage', 'comrun\n', 'usage: comrun file [args...]\n'),
+    ('cpuguess x86', 'cpuguess S:/bin/x86.com\n', 'x86\n'),
+    ('cpuguess 6502', 'cpuguess S:/bin/6502.com\n', '6502\n'),
+    ('cpuguess z80', 'cpuguess S:/bin/z80.com\n', 'z80\n'),
+    ('cpuguess 68000', 'cpuguess S:/bin/m68k.68k\n', '68000\n'),
+    ('cpuguess many', 'cpuguess S:/bin/x86.com S:/bin/6502.com\n',
+     'S:/bin/x86.com: x86\nS:/bin/6502.com: 6502\n'),
     ('backquote', 'echo `echo inner` x\n', 'inner x\n'),
     ('alias', "alias ll 'echo LL \\!*'\nll x y\n", 'LL x y\n'),
     ('setenv', 'setenv FOO bar\necho $FOO\n', 'bar\n'),
     ('redirect', 'echo foo > S:/b.txt\necho bar >> S:/b.txt\ncat S:/b.txt\n',
      'foo\nbar\n'),
     ('pipe', 'echo p q | cat\n', 'p q\n'),
-    ('ls', 'ls S:/\n', 'a.txt\nbin\nt.csh\n'),
+    ('ls', 'ls S:/\n', 'a.txt\nbin\nsub.csh\nt.csh\n'),
     ('cat', 'cat S:/a.txt\n', 'hello\nworld\n'),
     ('comment and label', '# c\nL2:\necho x\n', 'x\n'),
+    ('umask', 'umask\numask -S\numask 027\numask\numask -S\n',
+     '0022\nu=rwx,g=rx,o=rx\n0027\nu=rwx,g=rx,o=\n'),
+    ('hash', 'hash -r\nhash\n', 'hash: hash table empty\n'),
+    ('kill list', 'kill -l\n',
+     '1) HUP  2) INT  3) QUIT  9) KILL  15) TERM  18) CONT  19) STOP  20) TSTP\n'),
+    ('command', "alias echo 'echo ALIAS'\ncommand echo raw\ncommand -v echo\ncommand -V echo\n",
+     "raw\necho\necho is aliased to `echo ALIAS'\n"),
+    ('read', 'echo alpha beta gamma > S:/r.txt\nread a b < S:/r.txt\necho "$a:$b"\n',
+     'alpha:beta gamma\n'),
+    ('test and bracket',
+     'test -f S:/a.txt && echo f\n'
+     'test -d S:/bin && echo d\n'
+     '[ 10 -gt 2 -a "x" = "x" ] && echo ok\n'
+     '[ ! -z "" ] || echo empty\n',
+     'f\nd\nok\nempty\n'),
+    ('getopts',
+     'set OPTIND = 1\n'
+     'getopts "ab:c" opt -a -b val -c\necho $opt\n'
+     'getopts "ab:c" opt -a -b val -c\necho $opt=$OPTARG\n'
+     'getopts "ab:c" opt -a -b val -c\necho $opt\n'
+     'getopts "ab:c" opt -a -b val -c\necho st=$status\n',
+     'a\nb=val\nc\nst=1\n'),
+    ('posix builtins edge',
+     'test\necho t0=$status\n'
+     '[ 1 -eq 1\necho t1=$status\n'
+     'test abc -eq 1\necho t2=$status\n'
+     'umask 999\necho u1=$status\n'
+     'umask 1000\necho u2=$status\n'
+     'kill -NOPE 1\necho k1=$status\n'
+     'set OPTIND = 1\n'
+     'getopts ":ab:" o -abval -- -a\necho $o\n'
+     'getopts ":ab:" o -abval -- -a\necho $o=$OPTARG\n'
+     'getopts ":ab:" o -abval -- -a\necho end=$status\n',
+     't0=1\n[: missing \']\'\nt1=2\ntest: integer expression expected\nt2=2\n'
+     'umask: invalid octal mode: 999\nu1=1\n'
+     'umask: mode out of range: 1000\nu2=1\n'
+     'kill: unknown signal: NOPE\nk1=1\n'
+     'a\nb=val\nend=1\n'),
 ]
 
 
@@ -122,6 +169,7 @@ def build(work):
     exe = os.path.join(work, 'shhost')
     srcs = [os.path.join(ROOT, 'scripts/host_sh/main.c'),
             os.path.join(ROOT, 'src/ipc/ipc.c'),
+            os.path.join(ROOT, 'src/sgx/cpu_guess.c'),
             os.path.join(ROOT, 'scripts/host_ipc/ipc_port_host.c')]
     srcs += sorted(os.path.join(ROOT, 'src/shell', f)
                    for f in os.listdir(os.path.join(ROOT, 'src/shell'))
@@ -166,6 +214,21 @@ def run(exe, work, script):
     os.makedirs(os.path.join(root, 'S', 'bin'))
     with open(os.path.join(root, 'S', 'a.txt'), 'w') as f:
         f.write('hello\nworld\n')
+    with open(os.path.join(root, 'S', 'bin', 'x86.com'), 'wb') as f:
+        # mov dx,offset msg; mov ah,9; int 21h; mov ax,4c00h; int 21h; msg: "hi$"
+        f.write(bytes.fromhex('ba0e01b409cd21b8004ccd2124686924'))
+    with open(os.path.join(root, 'S', 'bin', '6502.com'), 'wb') as f:
+        # LDX #0; loop: LDA $0214,X; BEQ done; JSR $FFD2; INX; BNE loop; done: RTS
+        # CP/M-65 .COM (header: zp=0, 1 page, reloc at 0x21, 4C 00 00) + 6502 hello
+        f.write(bytes.fromhex('000121004c0000a911a200a0092004006048656c6c6f2c20776f726c64210d0a00f0f0'))
+    with open(os.path.join(root, 'S', 'bin', 'z80.com'), 'wb') as f:
+        # CP/M-80 sgcc-like: JP 0x0123, 32-byte work area, SBC HL,DE; RET
+        f.write(bytes.fromhex('c32301' + '00' * 32 + 'ed52c9'))
+    with open(os.path.join(root, 'S', 'bin', 'm68k.68k'), 'wb') as f:
+        # CP/M-68K: 601A header, text=2 bytes (RTS), start=0x500, no relocation
+        f.write(bytes.fromhex('601a000000020000000000000000000000000000000000000500ffff4e75'))
+    with open(os.path.join(root, 'S', 'sub.csh'), 'w') as f:
+        f.write('echo direct\n')
     with open(os.path.join(root, 'S', 't.csh'), 'w') as f:
         f.write(script)
     run_file = os.path.join(root, 'run.csh')

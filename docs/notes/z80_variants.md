@@ -169,3 +169,17 @@ V30 系の CPU に、V30 の 8080 モードを Z80 の命令に広げた互換�
 - floooh/chips の U880 の実装（OUTI のキャリーの式）
 - redcode の Z80-XCF-Flavor の実機の結果の表
 - 「The Undocumented Z80 Documented」（Sean Young）と MEMPTR の資料
+
+
+## 2026-12-15 実装状況（追記）
+
+ユーザーの指示で、このノートの系統差のうち **U880 / Z180・HD64180 / R800 /
+NEC μPD9002** を `apps/lib/cpu/cpu_z80.c` にモデルとして入れた。
+Z280 / Z380 / eZ80 は今回の対象外。実装した内容・制限・確かめた数字は
+`docs/notes/cpu_z80.md` の「2026-12-15 系統差の追加」にまとめた。
+
+- 既定は Zilog NMOS のまま。`CPU_Z80_MODEL_CMOS` / `U880` / `Z180` /
+  `R800` / `UPD9002` を切り替える。
+- Z180 は非公式命令を 0 番地トラップにし、`trapped` / `trap_len` を持つ。
+- μPD9002 は Z80 互換モードの命令・フラグ（R1〜R19）だけで、ネイティブ V30
+  モードとモード遷移はまだ `cpu8086.c` 側に接続していない。

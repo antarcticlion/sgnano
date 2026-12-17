@@ -1,0 +1,20 @@
+PYTHON(1)                   sgnano User Commands                   PYTHON(1)
+
+NAME
+    python, python3 - MicroPython 1.29.0 interpreter
+
+SYNOPSIS
+    python [-c code] [file.py] [args...]
+
+DESCRIPTION
+    Runs MicroPython 1.29.0 scripts with double-precision floating point
+    (RP2350 DCP) and sgnano hardware modules (machine, sound, fft, socket,
+    json, hashlib, ipc, archive). Up to 4 instances may run concurrently
+    under sgsh.
+
+EXAMPLES
+    python -c "import machine; print(machine.ms())"
+    python demo.py
+
+SEE ALSO
+    ruby(1), sgbasic(1), jobs(1), sgsh(1)

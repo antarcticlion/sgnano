@@ -1,0 +1,21 @@
+CHGRP(1)                    sgnano User Commands                    CHGRP(1)
+
+NAME
+    chgrp - change group ownership (stub on FAT/exFAT)
+
+SYNOPSIS
+    chgrp GROUP FILE...
+
+DESCRIPTION
+    Stub command for POSIX script compatibility. FAT/exFAT filesystems do not
+    store Unix group ownership; returns exit status 0 without modification.
+    Reserved for future UFS/ext4 filesystem support.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    chgrp 0 file.txt
+
+SEE ALSO
+    chmod(1), chown(1), umask(1), man(1)

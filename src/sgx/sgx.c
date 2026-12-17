@@ -5,6 +5,7 @@
 // フラッシュに置く（Ruby の VM と同じく、走っている間は FB の取得の間 core1 を待たせる: render_park_on）
 #include "gfx/gfx_sys.h"
 #include "sgx/sgx.h"
+#include "sgx/cpu_guess.h"
 #include "sgx/sgx_file_select.h"
 #include "sgx/sgx_char_select.h"
 #include "ipc/ipc.h"
@@ -239,6 +240,7 @@ _Static_assert(((sizeof(struct sgx_mutex) <= 32u) &&
 struct sgx_socket {
     netsock_t *tcp;
     tlsclient_t *tls;
+    sgx_prog_t *owner;
     bool used;
 }; // どちらか一方だけ（TLS は TCP を持つ）
 typedef struct {
@@ -508,7 +510,8 @@ static const char *fixup_image(sgx_prog_t *g, const sgx_header_t *h0) {
         (const uint32_t *)(const void *)(g->mem + h.image_size);
     for (uint32_t i = 0; (i < h.reloc_count); (i++)) {
         const uint32_t off = rel[i];
-        if ((((off + 4u) > h.image_size) || (off & 3u)))
+        if ((((off > h.image_size) || ((h.image_size - off) < 4u)) ||
+             (off & 3u)))
             return "bad relocation";
         uint32_t *w = (uint32_t *)(void *)(g->mem + off);
         *w += delta;
@@ -2282,17 +2285,23 @@ static void pcm_app_time(void) {
     if (pcm_req_open) {
         if ((!snd_is_open()))
             snd_open();
-        S->pcm_port = ((snd_port_count() - 1u));
-        if (((stream_owner[S->pcm_port] != NULL) ||
-             audio_stream_active_voice(S->pcm_port))) {
+        const unsigned nports = snd_port_count();
+        if ((nports == 0u)) {
             S->pcm_open = false;
             pcm_req_open = false;
         } else {
-            sndseq_reserve(S->pcm_port, true); // BGM に使わせない
-            snd_set_mode(S->pcm_port, SND_MODE_STREAM);
-            audio_stream_start_voice(S->pcm_port, S->pcm_rate);
-            S->pcm_open = true;
-            pcm_req_open = false;
+            S->pcm_port = ((nports - 1u));
+            if (((stream_owner[S->pcm_port] != NULL) ||
+                 audio_stream_active_voice(S->pcm_port))) {
+                S->pcm_open = false;
+                pcm_req_open = false;
+            } else {
+                sndseq_reserve(S->pcm_port, true); // BGM に使わせない
+                snd_set_mode(S->pcm_port, SND_MODE_STREAM);
+                audio_stream_start_voice(S->pcm_port, S->pcm_rate);
+                S->pcm_open = true;
+                pcm_req_open = false;
+            }
         }
     }
     if ((pcm_req_close || ((!S->active) && S->pcm_open))) {
@@ -3112,13 +3121,16 @@ static void pb_put(unsigned x, unsigned y, const char *s, unsigned w,
                 ? c
                 : (uint32_t)(c & ((nb == 2u) ? 0x1Fu
                                              : ((nb == 3u) ? 0x0Fu : 0x07u)))));
-        for (unsigned k = 1; ((k < nb) && s[k]); (k++))
+        unsigned actual = 1u;
+        for (unsigned k = 1; ((k < nb) && s[k]); (k++)) {
             cp = (((cp << 6) | ((uint8_t)s[k] & 0x3Fu)));
+            actual++;
+        }
         const unsigned cw = (((cp < 0x80u) ? 1u : text_cell_width(cp)));
         if (((used + cw) > w))
             break;
-        used += rbterm_put_at((x + used), y, s, nb, a);
-        s += nb;
+        used += rbterm_put_at((x + used), y, s, actual, a);
+        s += actual;
     }
 }
 static void pb_frame_add(unsigned x, unsigned y, uint32_t bit) {
@@ -3687,23 +3699,27 @@ static void slab_give(void *p) {
     }
 }
 static void *obj_new(uint8_t kind, uint32_t bytes) {
+    const bool small = ((bytes <= SLAB_SLOT));
+    usb_lock();
     unsigned slot = MAX_OBJS;
     for (unsigned i = 0; (i < MAX_OBJS); (i++))
         if ((!S->obj[i].p)) {
             slot = i;
             break;
         }
-    if ((slot == MAX_OBJS))
+    if ((slot == MAX_OBJS)) {
+        usb_unlock();
         return NULL;
-    const bool small = ((bytes <= SLAB_SLOT));
-    usb_lock();
+    }
     void *p = ((small ? slab_take()
                       : vmem_alloc(bytes, 8, VMEM_PLANE_HIGH, "sgx sync")));
-    usb_unlock();
-    if ((!p))
+    if ((!p)) {
+        usb_unlock();
         return NULL;
+    }
     memset(p, 0, (small ? SLAB_SLOT : bytes));
     S->obj[slot] = (obj_t){kind, small, p, P};
+    usb_unlock();
     return p;
 }
 static void obj_free(void *p) {
@@ -3831,6 +3847,7 @@ static void sock_err_set(const char *why) {
                  (why ? why : "socket error"));
 }
 static struct sgx_socket *sock_alloc(void) {
+    usb_lock();
     unsigned slot = MAX_SOCKETS;
     for (unsigned i = 0; (i < MAX_SOCKETS); (i++))
         if ((!S->sock[i])) {
@@ -3838,19 +3855,21 @@ static struct sgx_socket *sock_alloc(void) {
             break;
         }
     if ((slot == MAX_SOCKETS)) {
+        usb_unlock();
         sock_err_set("too many sockets");
         return NULL;
     }
-    usb_lock();
     struct sgx_socket *s = pmem_alloc(sizeof *s, 8, VMEM_PLANE, "sgx socket");
-    usb_unlock();
     if ((!s)) {
+        usb_unlock();
         sock_err_set("no PSRAM for the socket");
         return NULL;
     }
     memset(s, 0, sizeof *s);
+    s->owner = P;
     s->used = true;
     S->sock[slot] = s;
+    usb_unlock();
     return s;
 }
 static void sock_free(struct sgx_socket *s) {
@@ -4103,6 +4122,9 @@ static void prog_cleanup(sgx_prog_t *g) {
     gfx_sys_release_owner(
         g->id); // 描画の画像を返し、FB・ビットマップの描画の状態を既定へ（ABI 5.3）
     ipc_close_owner(g); // 開いた IPC の口を閉じ、持っていたミューテックスを返す（ABI 5.42）
+    for (unsigned i = 0; (i < MAX_SOCKETS); (i++))
+        if ((S->sock[i] && (S->sock[i]->owner == g)))
+            sock_free(S->sock[i]);
     if (g->ovl) {
         sgx_ovl_fw_free(g->ovl);
         g->ovl = NULL;
@@ -4727,10 +4749,10 @@ static void *a_share_get(const char *name) {
     return NULL;
 }
 static void *a_fsel_alloc(uint32_t bytes) {
-    return pmem_alloc(bytes, 8u, VMEM_HEAP_HIGH, "file_select");
+    return a_psram_alloc(bytes, 8u);
 }
 static void a_fsel_free(void *ptr) {
-    pmem_free(ptr);
+    a_psram_free(ptr);
 }
 static int a_file_select(const char *title, const char *start_dir,
                          const char *exts, uint32_t flags, char *out_path,
@@ -4808,6 +4830,57 @@ static int a_ipc_list(sgx_ipc_info_t *out, unsigned max) {
     return ipc_list((ipc_info_t *)(void *)out, max);
 }
 
+// ---- ABI 5.43（2026-12-14）: 標準入力・端末判定・アリーナ詳細走査 ----
+extern uint32_t sh_mem_walk(sgx_mem_block_t *out, uint32_t max,
+                            uint32_t *base_out, uint32_t *limit_out);
+static int a_stdin_read(void *buf, uint32_t max) {
+    if ((!rbterm_sink_has_in()))
+        return -1;
+    if (((!buf) || (!max)))
+        return 0;
+    return rbterm_sink_read((unsigned char *)buf, (unsigned)max);
+}
+static bool a_stdout_is_tty(void) {
+    return (!rbterm_sink_active());
+}
+static uint32_t a_mem_walk(uint32_t arena, sgx_mem_block_t *out, uint32_t max,
+                           uint32_t *base_out, uint32_t *limit_out) {
+    if (base_out)
+        *base_out = 0;
+    if (limit_out)
+        *limit_out = 0;
+    switch (arena) {
+    case SGX_MEM_ARENA_SRAM:
+        return vmem_walk((vmem_walk_entry_t *)(void *)out, max, base_out,
+                         limit_out);
+    case SGX_MEM_ARENA_PSRAM:
+        return pmem_walk((vmem_walk_entry_t *)(void *)out, max, base_out,
+                         limit_out);
+    case SGX_MEM_ARENA_APP:
+        return app_mem_walk((vmem_walk_entry_t *)(void *)out, max);
+    case SGX_MEM_ARENA_SHELL:
+        return sh_mem_walk(out, max, base_out, limit_out);
+    default:
+        return 0;
+    }
+}
+
+// ---- ABI 5.44（2026-12-14）: ドライブの容量・空き容量・FS 種別 ----
+_Static_assert(sizeof(sgx_drive_stat_t) == sizeof(rbfs_drive_stat_t),
+               "sgx_drive_stat_t size mismatch");
+static int a_drive_stat(char letter, sgx_drive_stat_t *out) {
+    if (!out)
+        return -SGX_EINVAL;
+    const rbfs_err_t e =
+        rbfs_drive_stat(letter, (rbfs_drive_stat_t *)(void *)out);
+    return (e == RBFS_OK) ? 0 : -(int)e;
+}
+
+// ---- ABI 5.45（2026-12-15）: プログラムバイナリの CPU 判別 ----
+static int a_cpu_guess(const void *data, uint32_t len) {
+    return cpu_guess_binary((const uint8_t *)data, len);
+}
+
 static unsigned a_gfx_font_ivs(int t, uint32_t cp, uint32_t *vs,
                                unsigned max) {
     const gfx_ttf_t *ttf = gfx_sys_ttf(t);
@@ -4826,7 +4899,7 @@ static uint32_t cs_pup_list(uint32_t *out, uint32_t max) {
     return gfx_ttf_cmap_list(fb, 0x100000u, 0x10FFFDu, out, max);
 }
 static void *cs_alloc(uint32_t bytes) {
-    return pmem_alloc(bytes, 8u, VMEM_HEAP_HIGH, "char_select");
+    return a_psram_alloc(bytes, 8u);
 }
 static int a_char_select(const char *title, uint32_t cp, uint32_t flags,
                          char *out, uint32_t out_size) {
@@ -5245,6 +5318,10 @@ static const sgx_api_t api = {
     .ipc_close = ipc_close,
     .ipc_unlink = ipc_unlink,
     .ipc_list = a_ipc_list,
+    .stdin_read = a_stdin_read,
+    .stdout_is_tty = a_stdout_is_tty,
+    .mem_walk = a_mem_walk,
+    .drive_stat = a_drive_stat,
     // ABI 5.19（2026-11-24）: Core 0 サブタスク起動・コア識別・サブタスク稼働率
     .task_create_core0 = a_task_create_core0,
     .core_id = a_core_id,
@@ -5293,6 +5370,7 @@ static const sgx_api_t api = {
     .gfx_image_exif = a_gfx_image_exif,
     .gfx_image_xform = a_gfx_image_xform,
     .file_select = a_file_select, // 5.37
+    .cpu_guess = a_cpu_guess, // 5.45
 };
 
 // ---- 走らせる・後片づけ（アプリのタスクから。rbrun.c）----
@@ -5500,6 +5578,10 @@ int sgx_spawn_image(const uint8_t *img, uint32_t n, const char *title,
                     const rbterm_sink_t *sink) {
     if (((((!S) || (!S->active)) || (!img)) || (!n)))
         return -SGX_ENODEV;
+    // シェルの台本を読んだあとなどは exFAT・NTFS の 2MB キャッシュが PSRAM の空きを
+    // 2 つに割っている。comrun の子（2.3MB）を載せる前に返す（2026-12-17。`.CSH` →
+    // RUN.CSH → comrun が PSRAM 不足で起動しなかった）
+    fs_cache_release();
     sgx_prog_t *g = prog_new(title, dir, argc, argv);
     if ((g && sink)) {
         g->sink = (*sink);

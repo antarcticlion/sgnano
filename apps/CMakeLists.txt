@@ -13,10 +13,119 @@ sgx_add_program(jumps NAME "JUMPS" SOURCES ${CMAKE_CURRENT_LIST_DIR}/jumps/jumps
 sgx_add_program(jumps_vgm NAME "JUMPS VGM" SOURCES ${CMAKE_CURRENT_LIST_DIR}/jumps/jumps.c
     DEFINES JUMPS_BGM_VGM=1)
 
-# sgsh のコマンド（2026-11-02、ユーザー指示で全部 SGX）。mem / ps は S:/sbin、more は S:/bin
-sgx_add_program(mem NAME "mem" SOURCES ${CMAKE_CURRENT_LIST_DIR}/mem/mem.c)
+# sgsh のコマンド（2026-11-02、ユーザー指示で全部 SGX）。mem / ps は S:/sbin、more / less / man は S:/bin
+sgx_add_program(mem NAME "mem" SOURCES ${CMAKE_CURRENT_LIST_DIR}/mem/mem.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
 sgx_add_program(ps NAME "ps" SOURCES ${CMAKE_CURRENT_LIST_DIR}/ps/ps.c)
-sgx_add_program(more NAME "more" SOURCES ${CMAKE_CURRENT_LIST_DIR}/more/more.c)
+sgx_add_program(more NAME "more" SOURCES ${CMAKE_CURRENT_LIST_DIR}/more/more.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(less NAME "less" SOURCES ${CMAKE_CURRENT_LIST_DIR}/less/less.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(man NAME "man" SOURCES ${CMAKE_CURRENT_LIST_DIR}/man/man.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(sed NAME "sed" SOURCES ${CMAKE_CURRENT_LIST_DIR}/sed/sed.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(awk NAME "awk" SOURCES ${CMAKE_CURRENT_LIST_DIR}/awk/awk.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(diff NAME "diff" SOURCES ${CMAKE_CURRENT_LIST_DIR}/diff/diff.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(df NAME "df" SOURCES ${CMAKE_CURRENT_LIST_DIR}/df/df.c
+    OPTIONS -DSGX_APP_ABI_MINOR=44)
+sgx_add_program(find NAME "find" SOURCES ${CMAKE_CURRENT_LIST_DIR}/find/find.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(grep NAME "grep" SOURCES ${CMAKE_CURRENT_LIST_DIR}/grep/grep.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(uuencode NAME "uuencode" SOURCES ${CMAKE_CURRENT_LIST_DIR}/uuencode/uuencode.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+sgx_add_program(uudecode NAME "uudecode" SOURCES ${CMAKE_CURRENT_LIST_DIR}/uudecode/uudecode.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+
+# POSIX シェルユーティリティ群 54 本（2026-12-14、S:/bin/*.sgx）
+set(SHUTILS_TARGETS "")
+foreach(_c basename dirname realpath cat cp mkdir mv rm rmdir touch ls du)
+    string(TOUPPER "${_c}" _u)
+    sgx_add_program(${_c} NAME "${_c}" SOURCES ${CMAKE_CURRENT_LIST_DIR}/shutils/u_fs.c
+        DEFINES CMD_${_u}=1 OPTIONS -DSGX_APP_ABI_MINOR=43)
+    list(APPEND SHUTILS_TARGETS ${_c})
+endforeach()
+foreach(_c head tail tee wc sort uniq cut paste fold tr)
+    string(TOUPPER "${_c}" _u)
+    sgx_add_program(${_c} NAME "${_c}" SOURCES ${CMAKE_CURRENT_LIST_DIR}/shutils/u_text1.c
+        DEFINES CMD_${_u}=1 OPTIONS -DSGX_APP_ABI_MINOR=43)
+    list(APPEND SHUTILS_TARGETS ${_c})
+endforeach()
+foreach(_c expand unexpand comm cmp cksum od dd split expr)
+    string(TOUPPER "${_c}" _u)
+    sgx_add_program(${_c} NAME "${_c}" SOURCES ${CMAKE_CURRENT_LIST_DIR}/shutils/u_text2.c
+        DEFINES CMD_${_u}=1 OPTIONS -DSGX_APP_ABI_MINOR=43)
+    list(APPEND SHUTILS_TARGETS ${_c})
+endforeach()
+foreach(_c date sleep uname id logname who tty logger env timeout xargs sh)
+    string(TOUPPER "${_c}" _u)
+    sgx_add_program(${_c} NAME "${_c}" SOURCES ${CMAKE_CURRENT_LIST_DIR}/shutils/u_sys.c
+        DEFINES CMD_${_u}=1 OPTIONS -DSGX_APP_ABI_MINOR=43)
+    list(APPEND SHUTILS_TARGETS ${_c})
+endforeach()
+foreach(_c chgrp chmod chown ln mkfifo readlink mesg nice nohup renice stty)
+    string(TOUPPER "${_c}" _u)
+    sgx_add_program(${_c} NAME "${_c}" SOURCES ${CMAKE_CURRENT_LIST_DIR}/shutils/u_stub.c
+        DEFINES CMD_${_u}=1 OPTIONS -DSGX_APP_ABI_MINOR=43)
+    list(APPEND SHUTILS_TARGETS ${_c})
+endforeach()
+add_custom_target(shutils_all DEPENDS ${SHUTILS_TARGETS})
+
+# sgcurses（sgnano 拡張 ncurses 互換ライブラリ、2026-12-14）のデモ & セルフテスト
+sgx_add_program(cursesdemo NAME "cursesdemo"
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/cursesdemo/cursesdemo.c ${CMAKE_SOURCE_DIR}/sdk/sgx/sgx_curses.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+# btop（sgnano ネイティブ・リアルタイムシステムモニター、sgcurses 製、2026-12-14）
+sgx_add_program(btop NAME "btop"
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/btop/btop.c ${CMAKE_SOURCE_DIR}/sdk/sgx/sgx_curses.c
+    OPTIONS -DSGX_APP_ABI_MINOR=44)
+# bat（シンタックスハイライト & sgcurses 内蔵ページャ付き cat、2026-12-14）
+sgx_add_program(bat NAME "bat"
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/bat/bat.c ${CMAKE_SOURCE_DIR}/sdk/sgx/sgx_curses.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+# vdiff（左右 2 ペイン差分ビューア、sgcurses 製、2026-12-14）
+sgx_add_program(vdiff NAME "vdiff"
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/vdiff/vdiff.c ${CMAKE_SOURCE_DIR}/sdk/sgx/sgx_curses.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+# sgcc（sgnano 自前 C99 コンパイラ、Phase 1、ターゲット口 + Cortex-M33 Thumb-2 バックエンド、2026-12-14）
+sgx_add_program(sgcc NAME "sgcc" STACK 65536
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_main.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_pp.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_lex.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_type.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_soft.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_parse.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_target.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_link.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/target_m33.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/target_x86.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/target_6502.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/target_z80.c
+            ${CMAKE_CURRENT_LIST_DIR}/sgcc/target_68000.c
+            ${CMAKE_CURRENT_LIST_DIR}/../src/filer/fdisasm.c
+    INCLUDES ${CMAKE_CURRENT_LIST_DIR}/../src
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+# comrun（拡張子 .com の CPU エミュレーションハーネス、2026-12-15）
+sgx_add_program(comrun NAME "comrun" STACK 32768
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/comrun/comrun.c
+            ${CMAKE_CURRENT_LIST_DIR}/comrun/m68krun.c
+            ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu6502.c
+            ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu386.c
+            ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu_z80.c
+            ${CMAKE_CURRENT_LIST_DIR}/lib/cpu/cpu68000.c
+    INCLUDES ${CMAKE_CURRENT_LIST_DIR}/lib/cpu
+    OPTIONS -DSGX_APP_ABI_MINOR=47)
+# make（POSIX make 互換ビルドツール、MIT、2026-12-14）
+sgx_add_program(make NAME "make" STACK 32768
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/make/make.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
+# sgas（ARMv8-M Cortex-M33 Thumb-2 / FPv5-SP / RP2350 DCP アセンブラ、MIT、2026-12-14）
+sgx_add_program(sgas NAME "sgas" STACK 32768
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/sgas/sgas.c ${CMAKE_CURRENT_LIST_DIR}/sgas/x86asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/m6502asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/z80asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/m68kasm.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
 
 # ディスクのデフラグ／エンフラグ（2026-11-03、SGX。ABI 3.2 の sysdisk_*）。
 # 同じソースを ENFRAG=1 で組む。画面モード 7 の地図を 1 step ごとに描き直す

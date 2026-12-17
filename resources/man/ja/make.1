@@ -1,0 +1,34 @@
+MAKE(1)                   sgnano ユーザーコマンド                    MAKE(1)
+
+名前
+    make - sgnano 向け Makefile ビルド自動化ツール
+
+書式
+    make [-f FILE] [-C DIR] [-n] [-s] [-k] [-B] [VAR=VAL ...] [TARGET ...]
+
+説明
+    make は Makefile（既定: GNUmakefile, makefile, Makefile）を読み込み、
+    ファイルの更新時刻を比較して必要なターゲットだけを SGX サブタスクで
+    ビルドします。既定の CC 変数は sgcc に設定されています。
+
+オプション
+    -f FILE    指定したファイルを Makefile として読み込む
+    -C DIR     指定ディレクトリへ移動してから実行する
+    -n         ドライラン（コマンドを表示するだけで実行しない）
+    -s         サイレント（実行コマンドのエコーを抑制）
+    -k         エラーが出ても他のターゲットのビルドを続行
+    -B         更新時刻に関わらず全ターゲットを強制再ビルド
+    -h         ヘルプを表示
+
+対応機能
+    変数:          =, :=, ?=, +=, コマンドライン VAR=VAL 上書き
+    自動変数:      $@, $<, $^, $+, $*
+    関数:          $(subst ...), $(patsubst ...), $(notdir ...),
+                   $(dir ...), $(basename ...)
+    ルール:        明示ルール, パターンルール (%.sgx: %.c), .PHONY
+    条件分岐:      ifeq, ifneq, ifdef, ifndef, else, endif
+    ディレクティブ: include, -include
+    レシピ修飾子:  @ (エコー抑制), - (エラー無視), + (-n でも実行)
+
+関連項目
+    sgcc(1), vdiff(1), man(1)

@@ -1,0 +1,38 @@
+AWK(1)                      sgnano User Commands                      AWK(1)
+
+NAME
+    awk - pattern scanning and processing language
+
+SYNOPSIS
+    awk [-F fs] [-v var=val] [-f progfile] 'program' [FILE...]
+
+DESCRIPTION
+    awk reads input lines (records) from FILEs or standard input, splits each
+    line into fields ($1..$NF, with $0 as the whole line), and executes
+    pattern { action } rules. Supports BEGIN and END blocks, associative
+    arrays, control flow, regular expressions (ERE), and math/string builtins.
+
+OPTIONS
+    -F fs       Set the input field separator FS (default: whitespace)
+    -v var=val  Assign variable var before executing BEGIN
+    -f file     Read the awk program from file instead of command line
+
+BUILTIN VARIABLES
+    NR          Total record (line) number read so far
+    FNR         Record number within the current input file
+    NF          Number of fields in the current record
+    FS, OFS     Input / output field separator (default: space)
+    RS, ORS     Input / output record separator (default: newline)
+    FILENAME    Name of the current input file
+
+BUILTINS
+    print, printf, sprintf, length, substr, index, split, sub, gsub,
+    tolower, toupper, int, sqrt, sin, cos, log, exp, rand, srand
+
+EXAMPLES
+    awk '{ sum += $1 } END { print sum, sum / NR }' numbers.txt
+    awk -F, '{ print $2, $1 }' data.csv
+    ls -l | awk '/sgx$/ { c++ } END { print c }'
+
+SEE ALSO
+    sed(1), grep(1), sgsh(1), man(1)

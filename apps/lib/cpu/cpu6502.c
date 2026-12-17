@@ -246,6 +246,163 @@ static inline void take_vector(cpu6502_t *c, uint16_t vector) {
     c->cycles += 7;
 }
 
+// 65C02 で増えた公式命令（is_65c02 のときだけ）。NMOS の非公開命令と同じ番号を使うので、
+// 本体の switch へ入る前にここで拾う。拾ったら true と命令のサイクル数を返す。
+static inline uint16_t ind_zp(cpu6502_t *c) {
+    const uint8_t z = (uint8_t)FETCH();
+    return (uint16_t)(RD(z) | (RD((uint8_t)(z + 1)) << 8));
+}
+static bool step_65c02(cpu6502_t *c, uint8_t op, uint32_t *cyc_out) {
+    uint32_t cyc = 0;
+    bool cross = false;
+    uint16_t a;
+    uint8_t v;
+    switch (op) {
+    case 0x12: // ORA (zp)
+        c->a = (uint8_t)(c->a | RD(ind_zp(c)));
+        nz(c, c->a);
+        cyc = 5;
+        break;
+    case 0x32: // AND (zp)
+        c->a = (uint8_t)(c->a & RD(ind_zp(c)));
+        nz(c, c->a);
+        cyc = 5;
+        break;
+    case 0x52: // EOR (zp)
+        c->a = (uint8_t)(c->a ^ RD(ind_zp(c)));
+        nz(c, c->a);
+        cyc = 5;
+        break;
+    case 0x72: // ADC (zp)
+        adc(c, RD(ind_zp(c)));
+        cyc = 5;
+        break;
+    case 0x92: // STA (zp)
+        WR(ind_zp(c), c->a);
+        cyc = 5;
+        break;
+    case 0xB2: // LDA (zp)
+        c->a = RD(ind_zp(c));
+        nz(c, c->a);
+        cyc = 5;
+        break;
+    case 0xD2: { // CMP (zp)
+        const uint8_t m = RD(ind_zp(c));
+        cmp_(c, c->a, m);
+        cyc = 5;
+    } break;
+    case 0xF2: // SBC (zp)
+        sbc(c, RD(ind_zp(c)));
+        cyc = 5;
+        break;
+    case 0x04: // TSB zp
+        a = zp(c);
+        v = RD(a);
+        c->p = (uint8_t)((c->p & (~P_Z)) | (((c->a & v) == 0) ? P_Z : 0));
+        WR(a, (uint8_t)(v | c->a));
+        cyc = 5;
+        break;
+    case 0x0C: // TSB abs
+        a = abs_(c);
+        v = RD(a);
+        c->p = (uint8_t)((c->p & (~P_Z)) | (((c->a & v) == 0) ? P_Z : 0));
+        WR(a, (uint8_t)(v | c->a));
+        cyc = 6;
+        break;
+    case 0x14: // TRB zp
+        a = zp(c);
+        v = RD(a);
+        c->p = (uint8_t)((c->p & (~P_Z)) | (((c->a & v) == 0) ? P_Z : 0));
+        WR(a, (uint8_t)(v & (~c->a)));
+        cyc = 5;
+        break;
+    case 0x1C: // TRB abs
+        a = abs_(c);
+        v = RD(a);
+        c->p = (uint8_t)((c->p & (~P_Z)) | (((c->a & v) == 0) ? P_Z : 0));
+        WR(a, (uint8_t)(v & (~c->a)));
+        cyc = 6;
+        break;
+    case 0x1A: // INC A
+        c->a++;
+        nz(c, c->a);
+        cyc = 2;
+        break;
+    case 0x3A: // DEC A
+        c->a--;
+        nz(c, c->a);
+        cyc = 2;
+        break;
+    case 0x34: // BIT zp,x
+        v = RD(zpx(c));
+        c->p = (uint8_t)((c->p & (~(P_N | P_V | P_Z))) | (v & (P_N | P_V)) |
+                         (((c->a & v) == 0) ? P_Z : 0));
+        cyc = 4;
+        break;
+    case 0x3C: // BIT abs,x
+        a = absx(c, (&cross));
+        v = RD(a);
+        c->p = (uint8_t)((c->p & (~(P_N | P_V | P_Z))) | (v & (P_N | P_V)) |
+                         (((c->a & v) == 0) ? P_Z : 0));
+        cyc = (uint32_t)(4 + (cross ? 1 : 0));
+        break;
+    case 0x89: // BIT #imm（N・V は変えない）
+        v = (uint8_t)FETCH();
+        c->p = (uint8_t)((c->p & (~P_Z)) | (((c->a & v) == 0) ? P_Z : 0));
+        cyc = 2;
+        break;
+    case 0x5A: // PHY
+        push(c, c->y);
+        cyc = 3;
+        break;
+    case 0x7A: // PLY
+        c->y = pull(c);
+        nz(c, c->y);
+        cyc = 4;
+        break;
+    case 0xDA: // PHX
+        push(c, c->x);
+        cyc = 3;
+        break;
+    case 0xFA: // PLX
+        c->x = pull(c);
+        nz(c, c->x);
+        cyc = 4;
+        break;
+    case 0x64: // STZ zp
+        WR(zp(c), 0);
+        cyc = 3;
+        break;
+    case 0x74: // STZ zp,x
+        WR(zpx(c), 0);
+        cyc = 4;
+        break;
+    case 0x9C: // STZ abs
+        WR(abs_(c), 0);
+        cyc = 4;
+        break;
+    case 0x9E: // STZ abs,x
+        a = absx(c, (&cross));
+        WR(a, 0);
+        cyc = 5;
+        break;
+    case 0x80: // BRA
+        branch(c, true);
+        cyc = 2;
+        break;
+    case 0x7C: { // JMP (abs,x)
+        const uint16_t base = abs_(c);
+        const uint16_t p = (uint16_t)(base + c->x);
+        c->pc = (uint16_t)(RD(p) | (RD((uint8_t)(p + 1)) << 8));
+        cyc = 6;
+    } break;
+    default:
+        return false;
+    }
+    *cyc_out = cyc;
+    return true;
+}
+
 uint32_t cpu6502_run(cpu6502_t *c, uint32_t max_cycles) {
     const uint64_t start = c->cycles;
     while (((uint32_t)(c->cycles - start) < max_cycles)) {
@@ -262,6 +419,14 @@ uint32_t cpu6502_run(cpu6502_t *c, uint32_t max_cycles) {
         const uint8_t op = FETCH();
         bool cross = false;
         uint16_t a;
+
+        if (c->is_65c02) {
+            uint32_t cyc65 = 0;
+            if (step_65c02(c, op, (&cyc65))) {
+                c->cycles += cyc65;
+                continue;
+            }
+        }
 
         switch (op) {
         // ---- LDA ----

@@ -1,0 +1,29 @@
+IPC(1)                     sgnano ユーザーコマンド                    IPC(1)
+
+名前
+    ipcs, ipcrm, shm, mq, sem - POSIX 風 IPC コマンド
+
+書式
+    ipcs
+    ipcrm [-a | -m NAME | -q NAME | -s NAME]
+    shm create NAME SIZE | write NAME OFF TEXT... | read NAME [OFF [LEN]] |
+        dump NAME [OFF [LEN]] | info | rm NAME
+    mq create NAME [MAXMSG [MSGSIZE]] | send [-p PRIO] NAME TEXT... |
+       recv [-t SEC] NAME | rm NAME
+    sem create NAME [VAL] | post NAME | wait [-t SEC] NAME | value NAME |
+        rm NAME
+
+説明
+    名前付き共有メモリ（最大 2 MB）、優先度付きメッセージキュー（優先度 0〜31、
+    最大 256 KB）、名前付きセマフォ、ミューテックスを提供します（ABI 5.42）。
+    sgsh・mruby・MicroPython・SG BASIC・SGX のすべてから相互に利用できます。
+
+例
+    shm create /demo 4096
+    shm write /demo 0 "hello ipc"
+    shm read /demo 0 9
+    ipcs
+    ipcrm -a
+
+関連項目
+    sgsh(1), jobs(1)

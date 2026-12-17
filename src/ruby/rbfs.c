@@ -147,7 +147,8 @@ static bool wait_idle(bool (*busy)(void)) {
 // ループを 1 周回す）にファイラーのタスクが一覧を始め、頼んだときには usbfat が塞がっていた（[fatwr] busy で FileTypes.cfg が 0 件）。
 // ここを抜けてから下回りへ頼むまでの間には 1 周回す所が無い
 static bool usb_any_busy(void) {
-    return (((usbfat_busy() || isofs_busy()) || usbpart_busy()));
+    return ((((usbfat_busy() || isofs_busy()) || usbpart_busy()) ||
+             sysdisk_busy()));
 }
 static bool wait_usb_idle(void) {
     return wait_idle(usb_any_busy);
@@ -335,7 +336,7 @@ static bool name_eq(const char *a, unsigned al,
 
 static rbfs_err_t rbfs_list_impl(const char *abs, rbfs_entry_fn fn,
                                  void *user) {
-    usbfat_list_t lst;
+    static usbfat_list_t lst; // タイムアウト時の遅延完了によるスタック破壊を防ぐ（rbfs は usb_lock で直列）
     if ((!list_alloc((&lst))))
         return RBFS_ENOMEM;
     rbfs_err_t e = list_raw(abs, (&lst));
@@ -351,7 +352,7 @@ static rbfs_err_t rbfs_list_impl(const char *abs, rbfs_entry_fn fn,
 
 static rbfs_err_t rbfs_list_ex_impl(const char *abs, rbfs_entry_ex_fn fn,
                                     void *user, bool *truncated) {
-    usbfat_list_t lst;
+    static usbfat_list_t lst; // 同上
     if (truncated)
         *truncated = false;
     if ((!list_alloc((&lst))))
@@ -403,7 +404,7 @@ static rbfs_err_t rbfs_stat_ex_impl(const char *abs, rbfs_st_t *st) {
     char parent[NAME_MAX];
     rb_path_parent(abs, parent, sizeof parent);
     const char *base = rb_path_base(abs);
-    usbfat_list_t lst;
+    static usbfat_list_t lst; // タイムアウト時の遅延完了によるスタック破壊を防ぐ
     if ((!list_alloc((&lst)))) {
         printf("[rbfs] stat %s: no memory for the list\n", abs);
         return RBFS_ENOMEM;
@@ -678,21 +679,23 @@ static rbfs_err_t rbfs_rename_impl(const char *abs_old, const char *abs_new) {
     const uint32_t size = st.size;
     bool d2;
     uint32_t s2;
+    bool dst_exists = false;
     if ((rbfs_stat(abs_new, (&d2), (&s2)) ==
-         RBFS_OK)) { // CRuby は置き換えるが、下回りは断るので先に消す（ファイルどうしだけ）
+         RBFS_OK)) { // CRuby は置き換えるが、下回りは断るので消す（ファイルどうしだけ）
         if ((dir || d2))
             return RBFS_EEXIST;
-        if ((!name_eq(abs_old, (unsigned)strlen(abs_old), abs_new))) {
-            e = rbfs_delete(abs_new);
-            if (e)
-                return e;
-        }
+        dst_exists = (!name_eq(abs_old, (unsigned)strlen(abs_old), abs_new));
     }
     static char p1[NAME_MAX],
         p2[NAME_MAX]; // 静的に（遠隔コマンドの 4KB のスタックから呼ばれる。rbfs は 1 度に 1 つ。2026-10-23）
     rb_path_parent(abs_old, p1, sizeof p1);
     rb_path_parent(abs_new, p2, sizeof p2);
     if (name_eq(p1, (unsigned)strlen(p1), p2)) {
+        if (dst_exists) {
+            e = rbfs_delete(abs_new);
+            if (e)
+                return e;
+        }
         be_t b;
         if ((e = pick(abs_old, (&b))))
             return e;
@@ -721,6 +724,8 @@ static rbfs_err_t rbfs_rename_impl(const char *abs_old, const char *abs_new) {
         return RBFS_ENOMEM;
     uint32_t got = 0;
     e = rbfs_read(abs_old, buf, size, (&got));
+    if (((!e) && dst_exists))
+        e = rbfs_delete(abs_new); // 読み込み成功後にのみ既存の上書き先を削除（失敗時に宛先を失わない）
     if ((!e))
         e = rbfs_write(abs_new, buf, got);
     pmem_free(buf);
@@ -735,8 +740,10 @@ static rbfs_err_t rbfs_rename_impl(const char *abs_old, const char *abs_new) {
 
 // ---- 好きな位置から読む（2026-10-24）----
 static uint8_t *ra_chunk_alloc(rbfs_ra_t *h) {
-    // SRAM の最大空きがチャンク未満なら PSRAM に逃がす（フル構成の SRAM 圧迫。2026-11-05）
-    if ((h->psram || (vmem_free_largest() < RBFS_RA_CHUNK))) {
+    // SRAM の最大空きに動的音源モジュール（ymfm.opl/opn・codec.mp3、約 22KB）ぶんの
+    // 余裕（+24KB）が無いときは PSRAM へ逃がす（2026-12-14: DOOM 等の WAD 常時オープンが
+    // SRAM を奪って ymfm.opl が FLASH fallback に落ちるのを防ぐ）。
+    if ((h->psram || (vmem_free_largest() < (RBFS_RA_CHUNK + 24576u)))) {
         h->chunk_psram = true;
         return (uint8_t *)pmem_alloc(RBFS_RA_CHUNK, 4, VMEM_PLANE,
                                      "file read chunk psram");
@@ -1212,6 +1219,84 @@ rbfs_err_t rbfs_rename(const char *abs_old, const char *abs_new) {
     op_lock();
     usb_lock();
     const rbfs_err_t r = rbfs_rename_impl(abs_old, abs_new);
+    usb_unlock();
+    op_unlock();
+    return r;
+}
+
+static rbfs_err_t rbfs_drive_stat_impl(char letter, rbfs_drive_stat_t *out) {
+    if (!out)
+        return RBFS_EINVAL;
+    memset(out, 0, sizeof *out);
+    if (letter >= 'a' && letter <= 'z')
+        letter = (char)(letter - 'a' + 'A');
+    if (letter < 'A' || letter > 'Z')
+        return RBFS_EINVAL;
+    filer_drive_t d;
+    if (!filer_drive_lookup(letter, &d))
+        return RBFS_ENODEV;
+    out->letter = letter;
+    out->type = d.type;
+    out->ready = d.ready;
+    if (!d.ready)
+        return RBFS_OK;
+    if (d.type == FDRV_FAT_MSC && d.msc == USBFAT_SYS) {
+        out->writable = true;
+        out->total_bytes = (uint64_t)sysdisk_clusters() * 4096ULL;
+        out->free_bytes = sysdisk_free_bytes();
+        snprintf(out->fs_name, sizeof out->fs_name, "FAT12");
+        snprintf(out->label, sizeof out->label, "SYSDISK");
+        return RBFS_OK;
+    }
+    if (d.type == FDRV_ISO) {
+        out->writable = false;
+        snprintf(out->fs_name, sizeof out->fs_name, "ISO9660");
+        return RBFS_OK;
+    }
+    char root[4] = {letter, ':', '/', '\0'};
+    be_t b;
+    rbfs_err_t e = pick(root, &b);
+    if (e != RBFS_OK)
+        return e;
+    io_reset(NULL, 0);
+    if (b.v) {
+        out->writable = fs_writable(b.v);
+        snprintf(out->fs_name, sizeof out->fs_name, "%s",
+                 (d.type == FDRV_EXFAT) ? "exFAT" : "NTFS");
+        const char *lb = fs_label(b.v);
+        if (lb && lb[0])
+            snprintf(out->label, sizeof out->label, "%.39s", lb);
+        out->total_bytes = fs_total_bytes(b.v);
+        if (!fs_free(b.v, rbfs_io_done))
+            return RBFS_EIO;
+        if (!wait_io_ms(30000u))
+            return RBFS_EIO;
+        if (!rbfs_io.ok)
+            return map_why(rbfs_io.why);
+        out->free_bytes = fs_free_result(b.v);
+        return RBFS_OK;
+    }
+    out->writable = true;
+    if (!usbfat_free(rbfs_io_done))
+        return RBFS_EIO;
+    if (!wait_io_ms(30000u))
+        return RBFS_EIO;
+    if (!rbfs_io.ok)
+        return map_why(rbfs_io.why);
+    out->total_bytes = usbfat_total_result();
+    out->free_bytes = usbfat_free_result();
+    const uint8_t fb = usbfat_fat_bits();
+    if (fb == 12u || fb == 16u || fb == 32u)
+        snprintf(out->fs_name, sizeof out->fs_name, "FAT%u", (unsigned)fb);
+    else
+        snprintf(out->fs_name, sizeof out->fs_name, "FAT");
+    return RBFS_OK;
+}
+
+rbfs_err_t rbfs_drive_stat(char letter, rbfs_drive_stat_t *out) {
+    op_lock();
+    usb_lock();
+    const rbfs_err_t r = rbfs_drive_stat_impl(letter, out);
     usb_unlock();
     op_unlock();
     return r;

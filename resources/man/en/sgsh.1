@@ -1,0 +1,57 @@
+SGSH(1)                     sgnano User Commands                     SGSH(1)
+
+NAME
+    sgsh - csh subset shell for sgnano
+
+SYNOPSIS
+    sgsh (launched from filer via F6, H, or Shift+F6)
+
+DESCRIPTION
+    sgsh is the built-in interactive shell of sgnano. It provides a csh-like
+    command language, pipelines, redirection, command history, tab completion,
+    unified job control, and multi-instance execution of mruby, MicroPython,
+    SG BASIC, and SGX external programs.
+
+BUILT-IN COMMANDS
+    Navigation & Files:
+        cd, pwd, ls, cat, head, tail, grep, wc, sort, uniq, tee, cp, mv, rm,
+        mkdir, rmdir, touch, chmod, find, stat, df, mount, umount, hexdump,
+        cpuguess
+    Shell & Scripting:
+        echo, printf, set, unset, setenv, unsetenv, alias, unalias, source,
+        history, which, where, true, false, date, sleep, clear, help, exit
+    Job Control:
+        jobs, fg, bg, resume, suspend, stop, ends, wait, start, detach
+    IPC & Archives:
+        ipcs, ipcrm, shm, mq, sem, zip, unzip, 7z, tar, gzip, bzip2, xz, lzma
+    CPU Guessing:
+        cpuguess [file...]   Guess CPU of a program binary (x86 DOS COM /
+                             6502 CP/M-65 COM).  Prints just the CPU name for
+                             one file, or "file: CPU" for several files
+    External Commands (S:/bin, S:/sbin):
+        more, less, man, mem, ps, defrag, enfrag, mplay, vgmplay, sidplay,
+        fumit, pdfview, pcemu, pc98emu
+
+PIPELINES & REDIRECTION
+    cmd1 | cmd2         Connect stdout of cmd1 to stdin of cmd2
+    cmd1 |& cmd2        Connect stdout and stderr of cmd1 to stdin of cmd2
+    cmd > file          Redirect stdout (overwrite)
+    cmd >> file         Redirect stdout (append)
+    cmd < file          Redirect stdin from file
+
+KEYS
+    Tab                 Filename / command completion (twice: list)
+    Up / Down           Search command history
+    Ctrl-A / Ctrl-E     Beginning / end of line
+    Ctrl-C / Ctrl-Z     Interrupt / suspend foreground job
+    Ctrl-D / exit       Return to the filer
+    PgUp / PgDn         Scroll terminal backlog (256 KB)
+
+EXAMPLES
+    ls -la | less
+    mem | more
+    man ls
+    cpuguess A:/TEST.COM
+
+SEE ALSO
+    ls(1), more(1), less(1), man(1), mem(8), jobs(1), ipc(1), filer(1)

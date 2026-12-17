@@ -1,0 +1,37 @@
+JOBS(1)                    sgnano ユーザーコマンド                   JOBS(1)
+
+名前
+    jobs, fg, bg, suspend, ends, wait, start, detach - sgsh のジョブ制御
+
+書式
+    cmd &
+    start [/f | /b] [/s] cmd [args...]
+    detach cmd [args...]
+    jobs
+    fg [id | %id]
+    bg [id | %id]
+    suspend [id | %id]
+    ends [-9 | -f] id | %id
+    wait [id | %id]
+
+説明
+    sgsh は最大 8 ジョブの統一ジョブ制御と、複数インスタンス同時実行
+    （mruby 最大 4・MicroPython 最大 4・SG BASIC / SGX 最大 7）に対応します。
+
+コマンド
+    cmd &               バックグラウンドで起動
+    start /b cmd        OS/2 風バックグラウンド起動（/f 前面、/s 停止状態）
+    detach cmd          切り離してバックグラウンド起動
+    jobs                バックグラウンド・一時停止中ジョブの一覧
+    fg [id]             ジョブを前面へ戻す
+    bg [id] / resume    一時停止中ジョブを背景で再開
+    suspend [id] / stop 実行中ジョブを一時停止
+    ends [-9] id        ジョブを終了（-9 / -f で強制終了）
+    wait [id]           バックグラウンドジョブの終了を待つ
+
+キー操作
+    Ctrl-Z              前面ジョブを一時停止
+    Ctrl-C              前面ジョブを中断
+
+関連項目
+    sgsh(1), ps(1), ipc(1)

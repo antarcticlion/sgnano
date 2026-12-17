@@ -2656,3 +2656,22 @@ addr=14 214B:7250 hub               hub 13-2
   ポートの作り直しの予約 `reset_force`）を消した。生存確認の返事は 2 秒 -> 6 秒待つ（TinyUSB マスターが制御転送を 5 秒で
   自分で打ち切るまで待つ。2 秒ではまだ待っている間に「返らなかった」と数えていた）。実機: 起動で 5 台・host_restart 0、
   `test_device` 20/20（通し 2 回のうち 1 回は起動直後の `help_pages` が時間の揺れで FAIL、単独 3/3 PASS）。
+
+## 2026-12-14 2 台 HDD 接続時のルートハブポート 3・4 非列挙と `0411:00A8` 切り分け・クロスコピー確認
+
+- **ルートハブ（`hub 12: 1A40:0101`）ポート 3・4 非列挙の対策（`src/input/usbfix.c`）**:
+  - 2 台の USB HDD（`152D:0578` 80 GB + `0411:00A8` 320 GB）を接続した構成で、port 1・2 列挙後に port 3（`046D:C216` F310）・port 4（`04F3:0103` キーボード）が `CONNECTED && !ENABLED` のままハブの割り込み EP から通知されず取り残される現象を確認。
+  - `usbfix_hub_rearm_poll()` から呼ぶ `hub_sweep_poll()` を追加。接続の静穏 2.5 秒後から 400 ms 間隔でハブのポート 1〜4 を `hub_port_get_status()` で巡回し、`CONNECTED && !ENABLED` を検出したら `hub_port_reset()` + `HCD_EVENT_DEVICE_ATTACH` を自動発報する（各ポート最大 2 回、3 秒ビジータイムアウト付き）。
+- **マウント済みジオメトリの再 `READ_CAPACITY` 省略と `ERROR_DATA_SEQ` 有効化（`src/input/usbpart.c`・`src/input/usbhost.c`）**:
+  - `usbpart_poll()` で既に正常なジオメトリ（`block_count > 0` かつ `msc512_factor(block_size) > 0`）がマウント時に得られている場合は不要な再 `READ_CAPACITY`（`STEP_CAP`）を省略して直接 `STEP_MBR` を読むようにした。また `cap_done()` で異常な `bsize` を受け取った場合にマウント時の正常ジオメトリを壊さないガードを追加。
+  - `usbhost.c` の旧 TinyUSB 0.18 向け回避策 `disable_seq_error_panic()` を解除し、TinyUSB master の `hcd_rp2040_irq()` に組み込まれた `ERROR_DATA_SEQ` 自動再送回復（USB 2.0 §8.6.4）が動くようにした（`poll_seq_error()` も割り込み有効時は横取りクリアしない）。
+- **`0411:00A8` が `0 blocks` になっていた件の切り分け**:
+  - `hub 12 port 2` に `0411:00A8` を繋いでいたとき、マウント時の `625,142,448 x 512 B = 305,245 MB` は毎回成功するが、最初の `READ(10)` LBA 0（512 B）で毎回 7 パケット（448 B）受信後の 8 パケット目で `EP0_SEQ` (`DATA_SEQ_ERROR`) → `csw=2 res=64 ready=0` になり、直後に EP0 制御転送も無応答になることを確認（`HUBPOWER 12 2` でも 100% 再現）。
+  - ユーザーによる port 1（`152D:0578`）と port 2（`0411:00A8`）の物理入れ替え後は、`addr=1 (0411:00A8)`・`addr=2 (152D:0578)`・`addr=3 (046D:C216)`・`addr=4 (04F3:0103)` の全 4 ポートが一発でエラーなく認識（`A:` = 320 GB exFAT `ready=1`、`B:`〜`G:` = 80 GB 6 区画 `ready=1`）。
+- **2 台 HDD 間 4.2 MB クロスコピー実機確認（RP2350B、`fcopy.c` Rev01.175 の直列化確認）**:
+  - `A:/DoomFiles/DOOM1.WAD`（4,234,124 B）を 3 パターンコピー＋`STAT` サイズ一致確認＋`DEL` 削除：
+    - `A: (0411 exFAT) -> B: (152D FAT32)`: **8.02 s（515.6 KB/s）**、追加 1 回 **7.92 s（522.1 KB/s）**
+    - `A: (0411 exFAT) -> D: (152D exFAT)`: **11.63 s（355.6 KB/s）**
+    - `B: (152D FAT32) -> A: (0411 exFAT)`: **8.82 s（468.7 KB/s）**
+  - 完了後の `USBINFO ALL`: `devices=4`, `host_restart=0`, `wedged=0`, `reinit=0`, `hub_rearm=0`, `seq_err=0`, `enum_stall=0`, `irqs=546947`, `sm_state=00000100`。
+  - 未確認: バイト単位の CRC32 照合（サイズ一致は確認済み、CRC32 単独検証は未実施）。

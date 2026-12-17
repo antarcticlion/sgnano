@@ -1,0 +1,21 @@
+CHOWN(1)                  sgnano ユーザーコマンド                   CHOWN(1)
+
+名前
+    chown - ファイルの所有者を変更する（FAT/exFAT ではスタブ）
+
+書式
+    chown OWNER[:GROUP] FILE...
+
+説明
+    POSIX スクリプト互換のためのスタブです。FAT/exFAT 系では所有者情報を持たない
+    ため何も変更せず終了ステータス 0 を返します。将来の UFS/ext4 サポート時に
+    本実装予定。
+
+オプション
+    (なし)
+
+例
+    chown 0:0 file.txt
+
+関連項目
+    chmod(1), chgrp(1), id(1), man(1)

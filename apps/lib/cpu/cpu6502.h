@@ -25,6 +25,7 @@ typedef struct cpu6502 {
     uint64_t cycles;
 
     bool jam; // KIL に当たった
+    bool is_65c02; // true なら 65C02 の追加命令も実行する（既定 false = NMOS 6502）
     bool stop_pc_en;
     uint16_t stop_pc;
 

@@ -89,9 +89,8 @@ void *app_alloc_high(size_t b, size_t a, const char *n) { return app_alloc(b, a,
 bool app_sram_reclaim(void) { return false; }   // ホストでは返すものが無い（2026-10-31）
 size_t app_sram_largest(void) { return (size_t)-1; }   // ホストでは SRAM の制限が無い（2026-11-05）
 bool app_free_psram(void *p) { return app_free(p); }
-void *vmem_alloc(size_t b, size_t a, int life, const char *n) { (void)life; return app_alloc(b, a, n); }
+void *vmem_alloc(size_t b, size_t a, vmem_life_t life, const char *n) { (void)life; return app_alloc(b, a, n); }
 bool vmem_free(void *p) { return app_free(p); }
-#define VMEM_PLANE 0
 static bool fb_vis;
 static bool vga_fb_visible(void) { return fb_vis; }
 static void vga_set_fb_visible(bool v) { fb_vis = v; }

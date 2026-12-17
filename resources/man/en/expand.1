@@ -1,0 +1,20 @@
+EXPAND(1)                   sgnano User Commands                   EXPAND(1)
+
+NAME
+    expand - convert tabs to spaces
+
+SYNOPSIS
+    expand [-t N] [FILE]
+
+DESCRIPTION
+    Converts tab characters in FILE or standard input to spaces using tab
+    stops every N columns (default 8).
+
+OPTIONS
+    -t N    Set tab stops every N columns (default 8)
+
+EXAMPLES
+    expand -t 4 src.c
+
+SEE ALSO
+    unexpand(1), fold(1), tr(1), man(1)

@@ -1,0 +1,20 @@
+REALPATH(1)                 sgnano User Commands                 REALPATH(1)
+
+NAME
+    realpath - print the normalized path resolving '.' and '..'
+
+SYNOPSIS
+    realpath PATH...
+
+DESCRIPTION
+    Normalizes each PATH by collapsing redundant slashes, '.', and '..'
+    components while preserving drive letters (e.g. A:/).
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    realpath A:/dir/../sub/./file.txt
+
+SEE ALSO
+    readlink(1), dirname(1), basename(1), man(1)

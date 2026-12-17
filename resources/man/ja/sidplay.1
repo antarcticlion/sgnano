@@ -1,0 +1,50 @@
+SIDPLAY(1)                sgnano ユーザーコマンド                  SIDPLAY(1)
+
+名前
+    sidplay - Commodore 64 SID プレイヤーと WAV / MP3 書き出し
+
+書式
+    sidplay [-wav|-mp3|-info] [オプション] <song.sid> [出力]
+
+説明
+    sidplay は Commodore 64 の SID チップ（6581/8580）と 6510 CPU を
+    エミュレーションして .sid ファイルを再生します。操作しながらの再生、
+    WAV 書き出し、S:/bin/wav2mp3.sgx を使った MP3 書き出しができます。
+    曲の長さは HVSC の Songlengths.md5 があれば参照します。
+
+    WAV / MP3 の書き出し先に S: は使えません。外部のドライブを指定して
+    ください。
+
+オプション
+    -wav                WAV を書き出す（既定 96 kHz / 24 bit）
+    -mp3                MP3 を書き出す（元は 44.1 kHz / 16 bit、320 kbps）
+    -info               情報を表示して終了
+    -s N                サブソング N を選ぶ（0 は既定）
+    -a                  全サブソングを連番のファイルに書き出す
+    -t 秒               再生の長さ（既定 180 秒）
+    --fade 秒           フェードアウトの長さ（既定 3 秒）
+    --no-silence        無音での早期終了をしない
+    -m 6581|8580        SID の型（既定はファイルの印）
+    -c pal|ntsc         クロック（既定はファイルの印）
+    --rate Hz           標本化周波数（8000〜192000）
+    --bits 16|24        WAV のビット数
+    --bitrate KBPS      MP3 のビットレート（既定 320）
+    --mute 1,2,3        ボイス 1・2・3 を消す
+    -h, --help          使い方を表示
+
+キー（再生時）
+    Space               一時停止 / 再開
+    ← / →               前 / 次のサブソング
+    1 2 3               ボイス 1 / 2 / 3 を消す
+    + / -               音量を下げる / 上げる
+    m                   SID の型（6581 / 8580）を切り替え
+    Esc / q             終了
+    書き出し中の Esc    中断して途中のファイルを消す
+
+例
+    sidplay A:/music/tune.sid
+    sidplay -wav -a --rate 96000 --bits 24 A:/music/tune.sid
+    sidplay -mp3 -s 1 --bitrate 320 A:/music/tune.sid A:/music/tune.mp3
+
+関連
+    wav2mp3(1), mplay(1), sgsh(1)

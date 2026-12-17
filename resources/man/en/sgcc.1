@@ -1,0 +1,60 @@
+SGCC(1)                     sgnano User Commands                     SGCC(1)
+
+NAME
+    sgcc - self-contained C99 compiler for sgnano and retro CPUs
+
+SYNOPSIS
+    sgcc [OPTIONS] <file.c>
+
+DESCRIPTION
+    sgcc compiles C99 source directly into an executable without an
+    external assembler or linker.  The default target is m33-sgx (ARM
+    Cortex-M33 Thumb-2 -> .sgx).  Other targets emit DOS .COM (x86),
+    CP/M-65 relocatable .COM (6502/65C02), CP/M-80 .COM (Z80), and
+    Motorola 68000 images (flat, Human68k .X, CP/M-68K .68K, OS-9/68K
+    module).
+
+    The compiler has a target-independent front end (C99 preprocessor,
+    lexer, parser, type checker) and 24 built-in C99 standard headers plus
+    <gfx.h> for the sgnano comrun graphics bridge.  For m33-sgx it emits
+    kernel-independent .sgx executables with a built-in runtime; for the
+    retro targets it emits .COM or executable files with built-in runtime
+    helpers.  See docs/sgcc_manual.md for the full manual.
+
+OPTIONS
+    -o <file>             Output file (default: a.sgx / a.com / a.bin)
+    --target=<name>       Target: m33-sgx (default), x86, 6502, z80,
+                          68000, 68000-human, 68000-cpm, 68000-os9
+    --cpu=<name>          x86: 8086 (default), 186, 286
+                          6502: 6502 (default), 65c02
+                          z80: z80; 68000: 68000
+    --fpu=<name>          x86 only: none (default), 8087, 287
+    -T <script>           GNU ld style linker script (flat outputs only)
+    --linker-script <script>
+    --list-targets        List target backends
+    -I<dir>               Add include search directory
+    -D<NAME>[=<VAL>]      Define a preprocessor macro
+    -E                    Preprocess only and print to stdout
+    --version             Show version
+    -h, --help            Show usage summary
+
+TARGETS
+    m33-sgx      ARM Cortex-M33 Thumb-2 / FPv5-SP / RP2350 DCP -> .sgx
+    x86          Intel 8086/186/286 (+8087/287) -> 16-bit DOS .COM
+    6502         MOS 6502/65C02 -> CP/M-65 relocatable .COM (aliases cpm65)
+    z80          Zilog Z80 -> CP/M-80 .COM (aliases cpm80)
+    68000        Motorola 68000 -> flat image with vector table (.bin)
+    68000-human  Human68k .X (aliases human68k / x68000)
+    68000-cpm    CP/M-68K .68K (aliases cpm68k / cpm-68k)
+    68000-os9    OS-9/68K program module (aliases os9)
+
+LIMITS
+    x86 emits .COM only (no MZ/NE/PE; 8086/186/286 only).  Z80, 6502 and
+    68000 targets do not yet implement floating point, long long, variadic
+    functions, passing/returning structs by value, malloc, printf or file
+    I/O.  x86 supports x87 float/double with --fpu; its printf has integer
+    and string conversions but not %f/%g, and malloc/file I/O are stubs.
+    Outputs are limited to the target's address space and format.
+
+SEE ALSO
+    sgas(1), comrun(1), make(1), man(1)

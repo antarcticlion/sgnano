@@ -2785,3 +2785,532 @@ TODO.txt の「調べる」5 件を 1 つずつ見た（実機は alpha4-dev の
 - ホストの台 `scripts/host_ipc/sgxshim.c` に `task_create` / `task_join` / `us` / `sleep_us`（pthread）を足した
   （`ipcabuse invert` をホストでも走らせるため。優先度はホストでは効かない）。
 
+
+## 2026-12-14 シェル強化: `more`・`less`・`mem` 詳細表示・多言語 `man`（SGX ABI 5.43）
+
+ユーザー指示（次のパッチ向け、`alpha4` ブランチ）。
+
+- **SGX ABI 5.43**（`sdk/sgx/include/sgx_api.h`・`src/sgx/sgx.c`・`docs/sgx_abi.md`・`CLAUDE.md`）:
+  - 末尾に 3 関数を追加（前方互換維持）: `stdin_read`（パイプ・リダイレクト標準入力の非破壊読み出し）、`stdout_is_tty`（標準出力が TTY かパイプ/ファイルかの判定）、`mem_walk`（各メモリアリーナのブロック列挙）。
+  - `src/mem/vmem.c`（`vmem_walk`・`pmem_walk`）、`src/mem/appmem.c`（`app_mem_walk`）、`src/shell/sh_mem.c`（`sh_mem_walk`）を追加。
+  - `src/shell/sh_child.c`: フォアグラウンドの SGX でもパイプ・リダイレクトの標準入力を受け取れるよう `run_sgx` / `wait_prog` を拡張（TTY 出力時は画面へ直接描画、パイプ/ファイル出力時はストリーム書き出し）。
+  - `src/shell/sh_term.c`: `term_alt_enter` / `term_alt_leave` を追加。
+  - `src/shell/sh_cmds.c`: `ls` のディレクトリ表示色を `\x1b[1;34m`（青・背景色に埋もれる）から `\x1b[1;36m`（水色）へ変更。
+- **新規・刷新 SGX アプリ（`apps/`、0 警告・`cppcheck` 警告 0）**:
+  - `S:/bin/more.sgx`（6,216 B、イメージ 6,064 B）: パイプ標準入力（`ls | more` 等）・複数ファイル・非 TTY 素通し・UTF-8 幅/ANSI CSI 折り返し・`-N`・`+NUM`・前後スクロール・`/検索`・`n`・`=`・`q` に対応。
+  - `S:/bin/less.sgx`（9,136 B、イメージ 8,896 B）: テキスト面直接描画のフルスクリーンページャ（終了時に元のシェル画面を復元）。パイプ・複数ファイル（`:n`/`:p`）・非 TTY 素通し・`-N`・`-S`（横スクロール）・`-i`・`+NUM`・SGR 色・`/`/`?` 検索と強調・`n`/`N`・`Ng`/`NG`・`=`・`h` ヘルプ・`q`/`ESC`/`Ctrl-C`。
+  - `S:/sbin/mem.sgx`（5,528 B、イメージ 5,320 B）: サマリに加え SRAM（`vmem`）・PSRAM（`pmem`）・`appmem`・`sgsh` ヒープの全ブロック（番地範囲・バイト/KB・種別・整列・タグ名・断片数・ガード状態）を詳細表示。`-q`/`-s`/`-p`/`-a`/`-g`/`-h`。
+  - `S:/bin/man.sgx`（8,292 B、イメージ 8,032 B）: 外部ストレージ（`A:`〜`Z:` 優先、`S:` 最後）の `<drive>:/man/<lang>/man.7z` または平文 `<drive>:/man/<lang>/<topic>.<sec>` を自動探索。言語は `-L LANG` または `S:/SystemSettings/SystemSettings.cfg` の `lang=`（未見時は `en` → 直下へフォールバック）。見出し強調・検索付き内蔵ページャ、`-l` 一覧、`-k` 検索、非 TTY 素通しに対応。
+- **マニュアル本体（外部ストレージ配置・多言語前提）**:
+  - `resources/man/en/`・`resources/man/ja/` に各 16 ページ（`archive.1`, `filer.1`, `ipc.1`, `jobs.1`, `less.1`, `ls.1`, `man.1`, `mem.8`, `more.1`, `pc98emu.1`, `pcemu.1`, `ps.1`, `python.1`, `ruby.1`, `sgbasic.1`, `sgsh.1`）。
+  - `scripts/make_man_7z.py` で言語別アーカイブを生成（`build/man/en/man.7z` 6,654 B、`build/man/ja/man.7z` 7,178 B）。
+- **確かめた結果**:
+  - ホスト: `python3 scripts/test_sh.py` → 52 場面・0 NG（ASan/UBSan）。
+  - ビルド: `ninja -C build sgnano more less mem man` → 警告 0・エラー 0、`SRAM_FREE_BYTES=185407`、`[sramfn] OK`。
+  - 静的解析: `cppcheck` 4 アプリとも警告 0。
+  - 実機（RP2350B、`alpha4-dev`、SWD 書き込み `Verified OK`、`check_cores.sh ok`、`S:/bin/{more,less,man}.sgx`・`S:/sbin/mem.sgx`・`A:/man/{en,ja}/man.7z` 配置）:
+    - `mem -s`: SRAM アリーナ全 59 ブロックの詳細一覧を表示。
+    - `mem | less`: パイプ経由でフルスクリーンページャ表示、`q` で元のシェル画面へ復帰。
+    - `seq 1 50 | more`: 26 行表示後に `--More--(52%)` で一時停止、`q` で正常終了。
+    - `man -l`: `A:/man/ja/man.7z`（`lang=ja`）を自動検出し 16 ページ一覧表示。
+    - `man mem`: 日本語版 `MEM(8)` を内蔵ページャで表示、`q` で終了コード 0 復帰。
+    - `man -L en ls | head -n 5`: 英語版 `LS(1)` 先頭 5 行をパイプ素通し出力、終了コード 0。
+
+## 2026-12-14 `mem`/`ps` ファイラー起動対応・仮想ドライブ実機確認（`mount_cd` STKOF 修正）・DOOM 速度低下修正
+
+1. **`S:/sbin/mem.sgx`・`ps.sgx` のファイラー起動対応**（`apps/mem/mem.c`・`apps/ps/ps.c`）:
+   - `api->run_context() == SGX_RUN_FILER` のとき、`mem.sgx`（6,848 B）は出力を PSRAM に受けてテキスト面スクロールビューワ（Up/Down/PgUp/PgDn/Space/Home/End/`q`/`ESC`）で表示、`ps.sgx`（1,292 B）は一覧末尾に `-- press any key to return --` を出してキー待ちする形にした（シェル起動時は従来どおり標準出力へ直送）。
+   - `cppcheck` 2 ファイル 0 警告。実機（RP2350B）で `RBRUN S:/sbin/mem.sgx`（全 358 行・Space で次ページ・`q` 復帰）と `RBRUN S:/sbin/ps.sgx`（9 タスク表示・キー復帰）を確認。
+2. **仮想ドライブマウント（`vimg`）の実機確認と `mount_cd` STKOF 修正**（`src/storage/vimg.c`）:
+   - 実機で ISO イメージ（`test_cd.iso`）を `MOUNT` した際に `task app: UsageFault / STKOF`（`pc=1044b9c6` `mount_cd`）が発生。原因は `mount_cd()` が `rbfs_ra_t ra;`（エクステント表を含む数 KB の構造体）を `app` タスクの 4KB スタック上に置いていたこと。`app_alloc_psram(sizeof(rbfs_ra_t), 4u, "vimg cd ra")` へ移して修正。
+   - ホスト: `python3 scripts/test_vimg_fmt.py` → 42 pass, 0 fail。
+   - 実機（RP2350B）: PC-98 2HD（1024B/sec、25 項目）・PC 1.44MB（512B/sec、5 項目）・テスト用 FAT12 VFD＋ISO9660 VCD の同時マウント・Joliet サブディレクトリ読み出し・VCD への `MKDIR` 拒否（`ERR 7 Read-only file system`）・VFD への `MKDIR` → `UMOUNT` 書き戻し → 再 `MOUNT` での永続化・一時ファイル削除を確認（補足: VCD→VFD 直接 `COPY` のみ `fatrd could not start a read at LBA 0` で失敗する課題あり）。
+3. **DOOM（`DOOM.SGX`）の速度低下の原因特定と修正**（`src/net/ecm.c`・`src/ruby/rbfs.c`）:
+   - 症状: 実機 `A:/DoomFiles/doom.sgx` + `DOOM1.WAD` で `fps=1.2〜2.5`（曲が止まると `27.0 FPS`）。
+   - 原因: `ymfm.opl`（18,872 B）が SRAM に連続確保できず FLASH fallback に落ち、`music` タスク（優先度 9）が `produce max 20,195 us / feed max 29,130 us` で Core 1 を占有して DOOM（優先度 20）を飢えさせていた。SRAM の `MEM` ダンプから、(a) `ecm.c` の `lan rx`/`lan tx`（10.3 KB）が起動バナーのテキスト行直下に `app_alloc_high` で刺さり SGX 実行時に空きを中央分断していたこと、(b) `rbfs.c` の `ra_chunk_alloc()` が空き 16 KB 以上あれば無条件で SRAM から `file read chunk`（16.4 KB）を奪っていたこと、の 2 点を特定。
+   - 対策: `ecm.c` の `get_bufs()` を PSRAM キャッシュ窓（`lan_psram`）優先に変更し、`rbfs.c` の `ra_chunk_alloc()` に動的音源モジュール用 24 KB の余白判定（`RBFS_RA_CHUNK + 24576u`）を追加。
+   - 実機結果（`alpha4-dev`、SWD 書き込み `Verified OK`、`check_cores.sh ok`）: `[sgmod] ymfm.opl loaded in SRAM (20066420, 18872 B)`、`produce max 7,238 us`、DOOM **`fps=11.9〜12.8`** へ回復（`sgnano_doomgeneric` 側の修正は不要）。
+
+## 2026-12-14 VCD→VFD 直接コピー修正・S: `sysdisk_busy` 修正・実機確認（SGCALC / TinyUSB / IME `learn.log` / 2 台 HDD）
+
+1. **VCD → VFD 直接 `COPY` の修正**（`src/storage/vimg.c`）:
+   - 原因: VFD（PSRAM 配列 `memcpy`）と VCD（ディスク直読み）が単一の `g_io` を共有していたため、VCD ストリーム読み出し中に `vimg_fat_io()` が `g_io.state != VIO_IDLE` で失敗していた。
+   - 対策: VFD 用の `g_fat_io` と VCD 用の `g_io` に分離。
+   - 実機（RP2350B）: `COPY D:/hello.txt C:/copied.txt` → `@SG OK COPY C:/copied.txt`（CRC32 `9578e87e`）→ `UMOUNT C:` 書き戻し → 再マウントで `copied.txt` (37 B) の永続化を確認。
+2. **S: 更新インストーラ直後の `Input/output error` 修正**（`src/ruby/rbfs.c`）:
+   - 原因: `usb_any_busy()` が `sysdisk_busy()` を見ておらず、S: の書き溜めフラッシュ中（`blk_dirty` / `rq.on`）に次の操作を発行して競合していた。
+   - 対策: `usb_any_busy()` に `sysdisk_busy()` を追加。
+3. **実機確認**:
+   - **SGCALC**: `F12` 起動・カーソル移動 8 回・メニュー巡回・終了復帰とも `underrun=0`・`fifo_stall=+0`・`min_ready=16`（肉眼でのちらつき最終確認はユーザー側）。
+   - **TinyUSB マスター移行の残り 2 点**: `A:/DoomFiles/DOOM1.WAD`（4.2MB）の exFAT 同一ドライブ `COPY` で **`282 KB/s`**（CRC32 `505fb740`、16.56 秒、旧 0.18.0 同等以上）、`USBINFO` で **`hub_rearm=0`・`host_restart=0`・`wedged=0`** を確認。
+   - **IME 学習（`learn.log` R01.039）**: エディタで `koushi` を変換（1 位 `講師` / 2 位 `甲子`）→ 2 位 `甲子` 確定 → 再変換で 1 位 `甲子` へ昇格を確認（`S:/SystemSettings/SgnanoIME/learn.log` 163,840 B 固定リング）。
+   - **2 台目 HDD（`152D:0578` JMS578）とのクロスドライブコピーで新不具合を発見**: `A: (msc=0)` → `B: (msc=1)` の `same=0` 同時コピーで `msc512` が競合し、書き込み側（`msc=1`）が `issued 0` のまま 60 秒タイムアウト→USB ホスト再起動へ連鎖。`TODO.txt` へ新規登録。
+
+## 2026-12-14 2 台の物理 USB MSC 間コピーの直列化修正（ファイラー Rev01.175）
+
+- `src/filer/fcopy.c`・`src/filer/fchrome.h`（`FILER_REV_MINOR` 174 → 175）:
+  - 原因: `msc512` は全物理 USB MSC 機器で共有の 1 転送エンジンのため、`same_msc` を同一機器（`v0->msc == dst->idx`）に限ると別機器（`msc=0` ↔ `msc=1`）で同時読み書きが発生し、60 秒タイムアウト→USB ホスト再起動へ連鎖していた。
+  - 対策: 読み出し元・書き込み先とも物理 USB MSC（S: と仮想ドライブを除く）なら別機器でも `same_msc = true`（PSRAM に収まるサイズは `staged`、収まらない大ファイルは 1MB `chunked` 交互転送）とした。
+  - ビルド＆実機書き込み: `ninja -C build sgnano`（警告 0、`SRAM_FREE_BYTES=185399`、`[sramfn] OK`）、SWD `Verified OK`、`check_cores.sh ok`。
+  - 未確認: 書き込み後の起動および `USBRESTART` で 2 台目側（`msc=1`, `0411:00A8`）が `0 blocks`（未準備）のまま止まったため、2 台の HDD が同時に `ready=1` の状態でのクロスコピー実機確認は未完了（`0411:00A8` の `0 blocks` 問題およびルートハブポート 3/4 非列挙とあわせて切り分け予定）。
+
+## 2026-12-14 POSIX IPC 段 A7（VGM・MP3 再生中、USB 電源サイクル中の 4 言語取り合い）
+
+- 実機（RP2350B、`alpha4-dev` `ded98b7f`、`0411:00A8` 320 GB + `152D:0578` 80 GB + F310 + キーボード、`sgsh` から 4 言語 × 2 本 = 8 本で 800 通送受）:
+  - **A7-1（VGM 再生中）**: `A:/MUSICS/YM2151/Out_Run_(Arcade)/01 Magical Sound Shower.vgz`（`ymfm.opm` SRAM `20056C20`、44100 Hz、`load=65%`）再生中に 800 通送受。`tot=800 ends=4`、全 4 受け手 `out of order 0 / IPC RECV OK`、`ipcs` 空、音 `underruns` 増加 `+0`（開始後 `1 -> 1`）。
+  - **A7-2（MP3 再生中）**: `A:/w2m_test.mp3`（`codec.mp3` SRAM `2005B440`、44100 Hz、`load=15%`、`produce max 5,647 us`）再生中に 800 通送受。`tot=800 ends=4`、全 4 受け手 `out of order 0 / IPC RECV OK`、`ipcs` 空、音 `underruns` 増加 `+0`（開始後 `1 -> 1`）。
+  - **A7-3（USB 電源サイクル中）**: 8 本取り合い 800 通の実行中に `HUBPOWER 12 2` で 2 台目 HDD（`152D:0578`）を電源断→再接続→再列挙（`devices=3 -> 4`、`156,301,488 blocks` 復帰）。再起動 0、`tot=800 ends=4`、全 4 受け手 `out of order 0 / IPC RECV OK`、`ipcs` 空。
+  - **映像 `COUNTS`**: 前後とも `underrun=0 fifo_stall=57 (+0) recover=0 late_lines=0 min_ready=16`。一時ファイル `A:/_ipc_a7/` は試験後に削除済み。
+  - 残り: A8（2 時間連続、計画書 `docs/TEST_PLAN_ipc_2026-12-12.md`）。
+
+## 2026-12-14 ソースコード監査による潜在不具合の一括修正（29 件）
+
+`cppcheck`・パターン検査・主要サブシステム精読監査で見つかった潜在不具合を 4 バッチに分けて修正。
+
+1. **USB・入力系（6 ファイル）**:
+   - `src/input/usbfix.c`: `__wrap_hcd_event_handler()` でブロック内ローカル変数 `hcd_event_t ok` のアドレスをスコープ外へ渡していた `invalidLifetime`（`cppcheck` 検出）を、関数先頭スコープ宣言へ修正。
+   - `src/input/msc512.c`: `m5_done()` で次チャンクの `tuh_msc_write10()` / `m5_step()` 失敗時に直前チャンクの成功 `cbd` をそのまま返していたのを、`csw.status = 1` のエラー CSW で完了通知するよう修正。
+   - `src/input/usbata.c`: stage enum で `S_SHORT` が `S_RESET` より後にあり `A.stage >= S_RESET` に吸われていたのを、`S_RESET` より前へ移動。
+   - `src/input/usbmsc.c`: `tuh_msc_umount_cb()` でベンチ実行中のドライブが抜かれたら `bench_finish()` で 16 KB SRAM を解放。
+   - `src/input/usbpart.c`: `cap_done()` で `last == 0xFFFFFFFFu` の `last + 1u` ラップ（0 ブロック化）をクランプ。
+   - `src/input/usbhost.c`: `tuh_hid_umount_cb()` で `usbhost_hid_daddr[instance] == dev_addr` を確認してからクリアする防御ガードを追加。
+2. **ストレージ・FS・コピー系（6 ファイル）**:
+   - `src/filer/fcopy.c`・`src/filer/fchrome.h`（ファイラー Rev01.176）: `st_map()` で `C.map_done = false` をビジーチェック後に移動（キャンセル不能ハング解消）、`fs_open(1, ...)` 失敗時の `cp` 解放漏れ修正、`size + MARGIN` の 64bit 比較化。
+   - `src/storage/sysdisk.c`: `wq.on` / `wq.done` を `volatile` 化し `work_write()` で `wq.done = false; __dmb(); wq.on = true;` の順へ修正、`df_work_open()` の 2 つ目確保失敗時に 1 つ目の `df_fat` を解放。
+   - `src/storage/vimg_fmt.c`: FDI / D88 / NFD(R1) パーサの全境界チェックをラップアラウンド不能な `range_ok()` へ統一。
+   - `src/storage/vimg.c`: CD 読み出しに世代タグ `io_gen` を追加してタイムアウト後の遅延コールバックを無効化、`vimg_umount()` 個別呼び出し時の `writeback_fdd()` 失敗でダーティなスロットを破棄しないよう保護。
+   - `src/ruby/rbfs.c`: `rbfs_list_impl` / `rbfs_list_ex_impl` / `rbfs_stat_ex_impl` の `usbfat_list_t` を静的化してタイムアウト時のスタック破壊を防止、ディレクトリ跨ぎ `rename` で読み込み成功後にのみ既存宛先を削除するよう修正。
+3. **SGX・IPC 系（2 ファイル）**:
+   - `src/sgx/sgx.c`: リロケーション境界チェックの 32bit ラップ修正、`snd_port_count() == 0` ガード、`a_fsel_alloc` / `cs_alloc` を `a_psram_alloc` / `a_psram_free` 経由にして強制終了時の PSRAM リーク解消、`struct sgx_socket` へ `owner` を追加し `prog_cleanup()` でサブタスク終了時に解放、`obj_new()` / `sock_alloc()` のスロット検索・確保を `usb_lock()` 内で原子化、`pb_put()` の不正 UTF-8 NUL 越え読み出し防止。
+   - `src/ipc/ipc.c`: `ipc_mutex_lock()` のハンドル検証と `owner` 取得を単一 `ipc_port_lock()` 内で原子化、`ipc_close_owner()` に `ipc_port_task_ok()` ガード追加。
+4. **シェル・新規 SGX アプリ・SG BASIC 系（6 ファイル）**:
+   - `apps/less/less.c`: `apply_sgr()` で非数字・非 `;` バイト（`:` や `?` 等）を読み飛ばして無限ループを解消、`read_stdin_all()` に `cap < LESS_MAX` 追加。
+   - `apps/more/more.c`: `read_stdin_all()` に `cap < MORE_MAX` 追加。
+   - `src/shell/sh_cmds.c`: `str_cols()` の不正 UTF-8 NUL 越え読み出し防止、`ls_dir()` エラー時の `ents_free()` 呼び出し追加。
+   - `src/shell/sh_term.c`: `term_alt_enter()` の属性初期化を `DEF_ATTR` へ修正。
+   - `src/shell/sh_main.c`: `ar_op()` のシフトマスクを `(sizeof(long) * 8u) - 1u` へ修正。
+   - `src/basic/src/vm/print.c`: `input_file()` の 4,096 B ローカル配列をヒープ確保へ移しスタック圧迫を解消。
+- **ホスト試験**: `test_vimg_fmt.py` 42/42 PASS、`test_ipc.py`（ASan+UBSan+TSan+ipcabuse）全 PASS、`test_part.py` PASS、`test_sysdisk.py` PASS、`cppcheck` 修正ファイル 0 件。
+
+## 2026-12-14 シェル用 SGX ユーティリティ 8 本追加と SGX ABI 5.44 (`drive_stat`)
+
+ユーザー指示により、`sgsh` 向けの外部コマンド 8 本を SGX（`S:/bin/*.sgx`）として実装し、英語・日本語の manpage（計 16 ページ）を追加した。
+
+- **SGX ABI 5.44 (`drive_stat`)**:
+  - `src/input/usbfat.{h,c}` / `usbfat_write.inc` に `usbfat_total_result()` / `usbfat_fat_bits()`、`src/fs/fsvol.h` / `fscore.c` に `fs_total_bytes()`、`src/ruby/rbfs.{h,c}` に `rbfs_drive_stat()`、`sdk/sgx/include/sgx_api.h`（隣リポ 2 箇所も同期）と `src/sgx/sgx.c` に `drive_stat(char letter, sgx_drive_stat_t *out)` を追加。後方互換（5.43 以前の `.sgx` はそのまま動作）。
+- **組み込み `grep` の SGX 移行**:
+  - `src/shell/sh_cmds.c` から組み込み `grep`（約 214 行）を削除し、`S:/bin/grep.sgx`（ERE・グループ `(...)`/`|`・`-r/-R`・`-w/-o/-q/-m/-A/-B/-C/-e/-f` 対応）へ移行。
+- **新規 SGX アプリ（`apps/CMakeLists.txt` 登録、合計約 96.5 KB）**:
+  - `apps/awk/awk.c` → `awk.sgx`（57 KB、image 56,680 B）
+  - `apps/sed/sed.c` → `sed.sgx`（9.1 KB、image 8,824 B）
+  - `apps/grep/grep.c` → `grep.sgx`（8.4 KB、image 8,568 B）
+  - `apps/diff/diff.c` → `diff.sgx`（6.6 KB、image 6,496 B、Myers O((N+M)D)）
+  - `apps/find/find.c` → `find.sgx`（6.5 KB、image 6,592 B）
+  - `apps/df/df.c` → `df.sgx`（3.5 KB、image 3,368 B）
+  - `apps/uudecode/uudecode.c` → `uudecode.sgx`（3.2 KB、image 3,232 B）
+  - `apps/uuencode/uuencode.c` → `uuencode.sgx`（2.2 KB、image 2,252 B）
+- **マニュアルページ（英語・日本語 16 ページ）**:
+  - `resources/man/{en,ja}/{awk,sed,diff,df,find,grep,uuencode,uudecode}.1` を追加し、`scripts/make_man_7z.py` で生成（`en/man.7z`: 24 pages / 10,075 B、`ja/man.7z`: 24 pages / 10,661 B）、実機 `A:/man/{en,ja}/man.7z` へ配備。
+- **ホスト試験・静的解析**:
+  - `scripts/test_sed_awk.py`（ASan + UBSan）: **53 OK, 0 NG**
+  - `scripts/test_shell_utils.py`（ASan + UBSan）: **46 OK, 0 NG**
+  - `scripts/test_sh.py`: **52 scenes, 0 NG**
+  - `cppcheck --enable=warning,performance,portability`: 8 ファイルとも警告・エラー **0 件**
+- **実機確認（RP2350B、`sgsh`）**:
+  - `df -h -T`: A:(exFAT 298G HD-CSU2), B:(FAT32 3.0G), C:(FAT16 3.0G), D:(exFAT 3.0G), F:(NTFS 62G 95%), G:(FAT32 3.0G), S:(FAT12 4.0M 62% SYSDISK) の表示を確認（E: は not available）。
+  - `sed`: `echo 'foo bar foo' | sed 's/foo/FOO/g'` → `FOO bar FOO`（code 0）。
+  - `awk`: `ls -1 S:/bin | awk '/sgx$/{c++} END{print "sgx_count=", c}'` → `sgx_count= 20`（code 0）。
+  - `grep`: `ls -1 S:/bin | grep -n -E '^(awk|sed|diff|df|find|grep|uu)'` → 8 件一致（code 0）。
+  - `find`: `find S:/bin -maxdepth 1 -name '*.sgx'` → 20 件列挙（code 0）。
+  - `diff`: `diff -u A:/_t1.txt A:/_t2.txt` → Unified diff 出力（code 1）、一時ファイル削除済み。
+  - `uuencode` / `uudecode`: `echo 'hello sgnano' | uuencode -m test.txt | uudecode -p` → `hello sgnano`（code 0）。
+  - `man`: `man awk | head -n 5`（日本語）および `man -L en df | head -n 5`（英語）の表示を確認（code 0）。
+
+## 2026-12-14 POSIX ビルトイン 7 本追加・シェル改行改善・POSIX SGX ユーティリティ 54 本追加
+
+- **シェル改行改善・`df` オプション順自由化（`2bade447`）**:
+  - `src/shell/sh_edit.c`: `edit_line()` で Enter / Ctrl-C / Ctrl-D 確定直後に `term_flush()` を呼び、コマンド実行前に画面上で即座に改行するよう修正。
+  - `apps/df/df.c`: `df a: -h` / `df -h a:` の両対応（`test_shell_utils` 48 OK / 0 NG）。
+- **POSIX シェルビルトイン 7 本追加（`5d3406d6`）**:
+  - `src/shell/sh_posix.c` に `command`、`getopts`、`hash`（テーブルは PSRAM ヒープ `sh_alloc` 確保で SRAM 消費ゼロ、`sh_posix_reset()` で初期化）、`kill`、`read`、`test` / `[`、`umask`（FAT 系では no-op、将来 UFS/ext4 対応時に `sh_umask()` を参照）を実装。
+  - `src/shell/sh_main.c`: 単独の `[` を文字クラスグロブとして展開しないよう修正（閉じ `]` がある場合のみグロブ）。
+  - `scripts/test_sh.py`: 59 scenes, 0 NG（ASan + UBSan）。
+- **POSIX SGX ユーティリティ 54 本追加・ビルトイン 18 本の SGX 移行**:
+  - `apps/shutils/{shutil.h,u_fs.c,u_text1.c,u_text2.c,u_sys.c,u_stub.c}` を新設し、`apps/CMakeLists.txt` で全 54 ターゲット（`shutils_all`）を一括生成。既存の 6 本（`awk`, `df`, `diff`, `find`, `grep`, `sed`）と合わせて要求 60 コマンドをすべて `S:/bin/*.sgx` で網羅。
+  - 既存ビルトイン 18 本（`basename`, `cat`, `cp`, `date`, `dirname`, `head`, `ls`, `mkdir`, `mv`, `rm`, `rmdir`, `sleep`, `sort`, `tail`, `tee`, `touch`, `uniq`, `wc`）は実機ファームの組み込みテーブルから外し（`#ifdef SGNANO_HOST_TEST` のみ残置してホスト試験を維持）、`S:/bin/*.sgx` を実行するよう移行。
+  - Unix 系 FS 独自コマンド 11 本（`chgrp`, `chmod`, `chown`, `ln`, `mkfifo`, `readlink`, `mesg`, `nice`, `nohup`, `renice`, `stty`）は FAT 系向けのスタブ（`readlink -f`・`stty size`・`nice`/`nohup` のコマンド実行等に対応）として実装。
+  - 54 ファイルの生サイズ計 148.2 KB（FAT12 4KB クラスタ 71 個 = 284 KB）。S: 全体の使用量は 2.8 MB / 4.0 MB（空き 1.2 MB、69%）。
+  - **ホスト試験**: `scripts/test_shutils_54.py`（全 54 コマンド `-Wall -Wextra -Werror -fsanitize=address,undefined` ビルド＋57 ケース）**57 OK, 0 NG**。
+  - **実機確認（RP2350B / `sgsh`）**: `ls -1 S:/bin | wc -l`、`df S: -h`、`uname -a`、`id`、`echo hello | tr a-z A-Z | cksum`（`3242264537 6`）、`expr 12 + 30`（`42`）、`echo 'a,b,c' | cut -d , -f 1,3`（`a,c`）、`umask -S`（`u=rwx,g=rx,o=rx`）、`[ 5 -gt 2 ] && echo test_ok`、`stty size`（`30 80`）、`ln a b`（スタブメッセージ + code 1）を確認。`exit 0` でファイラー復帰確認済み。
+- **マニュアルページ追加（英語・日本語 120 ページ、計 168 ページ）**:
+  - `resources/man/{en,ja}/` に新規ビルトイン 7 本 + SGX コマンド 53 本（計 60 コマンド × 2 言語 = 120 ファイル）を追加。
+  - `scripts/make_man_7z.py` で生成（`en/man.7z`: 84 pages / 19,785 B、`ja/man.7z`: 84 pages / 20,622 B）、実機 `A:/man/{en,ja}/man.7z` へ配備し、`man cksum | head -n 5`（日本語）および `man -L en umask | head -n 5`（英語）の表示を確認（code 0）。
+- **意地悪テストによるバグ洗い出しと修正（`scripts/test_fuzz_cmds.py`、ASan + UBSan）**:
+  - 全 62 コマンドに対する 123 ケース（＋ビルトイン境界ケースを `scripts/test_sh.py` へ追加）を実行し、5 件のバグを検出・修正:
+    1. `apps/awk/awk.c`: 閉じ `}` / `]` / `)` 欠落時に `lex_t.err` を立てずに rc=0 となっていた不具合を構文エラー（rc=1）へ修正。
+    2. `apps/uudecode/uudecode.c`: `begin 644`（ファイル名なし）を `-p` 時に rc=0 で通していた不具合をエラー（rc=1）へ修正。
+    3. `apps/shutils/u_fs.c`（`basename`）: `/`・`///` が空行になっていた不具合を POSIX 準拠の `/` 出力へ修正。
+    4. `apps/shutils/u_text2.c`（`expr`）: 64bit 符号付き加減乗オーバーフローおよび `LLONG_MIN / -1` / `% -1` の未定義動作（UBSan 検出）を `__builtin_*_overflow` と境界チェックで安全化（`expr: arithmetic overflow`、rc=2）。
+    5. `apps/shutils/u_text2.c`（`split`）: `-l 0` / `-b 0` 指定時に空ファイルを大量生成していた不具合を引数エラー（rc=1）へ修正。
+  - **再試験結果**: `test_fuzz_cmds.py` **123 OK, 0 NG**、`test_sh.py` **60 scenes, 0 NG**。修正 5 本を実機 `S:/bin/` へ配備し、`sgsh` 上ですべての修正挙動を確認済み。
+
+
+## 2026-12-14 sgcurses（sgnano 拡張 ncurses 互換ライブラリ）
+
+- **概要**: SGX SDK (`sdk/sgx/`) 内に MIT ライセンスの軽量 ncurses 互換ライブラリ `sgcurses` を新規実装（`sdk/sgx/include/curses.h`, `sdk/sgx/include/ncurses.h`, `sdk/sgx/sgx_curses.c`）。ファームウェアの ABI 変更不要（既存 ABI 5.9+ の `text_put` / `key` / `mouse` / `pad` / `ime_*` / `snd_*` を利用）。
+- **設計・機能**:
+  - 仮想画面 (`g_newscr`) と物理画面 (`g_phys`) の 2 面差分比較による `doupdate()` で、変化セルのみ `sgx->text_put()` へ直接書き込み（ちらつきなし・80×30 / 80×25 対応）。
+  - 標準 API: `initscr` / `endwin` / `newwin` / `mvwin` / `delwin` / `refresh` / `wnoutrefresh` / `doupdate` / `start_color` / `init_pair` (64 ペア、PC-98 16 色パレット) / `waddch` / `waddnstr` / `wprintw` / `box` / `wborder` / `hline` / `vline` / `scrollok` / `wscrl` / `wgetch` / `ungetch` / `wgetnstr` / `mousemask` / `getmouse` / `beep` / `flash` / `napms`。
+  - **sgnano 独自拡張**:
+    1. ハードウェアテキスト属性: `A_SG_DH`, `A_SG_DW`, `A_SG_DOUBLE`, `A_SG_ROT90/180/270`, `A_SG_OVERLINE`, `A_SG_STRIKE`, `A_SG_LEFTLINE`, `A_SG_RIGHTLINE`, `A_SG_FG_TRANS`, `A_SG_BG_TRANS`。
+    2. `sg_box_lines(WINDOW *)`: 文字セルを消費せず 1px セル属性線（上線・下線・左線・右線）で枠描画。
+    3. `sg_set_transparent(WINDOW *, bool)`: 裏の FB / ローレゾ面を透過表示する背景透過モード。
+    4. UTF-8 全角文字幅計算 + 内蔵 IME 統合入力 `sg_getstr_ime()` / `sg_ime_state()`。
+    5. 統合入力: キーボード (`KEY_*`)・マウス (`KEY_MOUSE` + `getmouse()`)・ゲームパッド (`KEY_PAD_*`、`sg_pad_enable(true)`)。
+    6. 音源連携: `sg_beep_tone(midi_note, duration_ms)`（PT8211 音源）。
+- **デモ & セルフテスト (`apps/cursesdemo/cursesdemo.c` → `build/sgx/cursesdemo.sgx`)**:
+  - バイナリサイズ: 20,104 bytes（261 relocations、BSS 43,392 bytes は PSRAM 配置）。
+  - 対話デモ（倍角タイトル・回転文字・16色パレット・`box()` と `sg_box_lines()` 比較・UTF-8 日本語・`i` キー IME 入力・`b` キー音階ビープ・`t` キー透過切替・マウス/パッド表示）と非対話 `--selftest` モードを実装。
+- **検証結果**:
+  - ホスト試験 (`scripts/test_curses.py`、ASan + UBSan + `-Wall -Wextra -Werror`): **62 OK, 0 NG**。`scripts/test_all.sh` に追加済み。
+  - `cppcheck --enable=warning,performance,portability`: 指摘 0 件。
+  - 兄弟リポジトリ 3 か所（`../sgnano_doomgeneric/sdk/sgx`, `../sgnano_wav2mp3/sdk/sgx`, `../sgnano_unixbench/sdk/sgx`）へ SDK ファイルを同期済み。
+  - **実機確認（RP2350B / `alpha3-2026.12+g5d3406d6-dirty`, ABI 5.44）**: `S:/bin/cursesdemo.sgx` を配備し、`sgsh` 上で `cursesdemo --selftest` を実行 → `cursesdemo: selftest OK`・終了コード 0 を確認、`exit 0` でファイラーへ正常復帰。対話モードでの目視確認（IME 入力・透過背景・マウス/パッド・音階ビープ）は未確認（実機での対話操作待ち）。
+
+
+## 2026-12-14 btop.sgx と bat.sgx の新規実装（MIT、sgcurses 製）
+
+- **ライセンス方針**: 本家コード（`btop++` Apache-2.0、`bat` MIT/Apache-2.0）は持ち込まず、どちらもフルスクラッチの独自 C 実装（MIT ライセンス）として本体リポジトリ `apps/btop/`・`apps/bat/` に実装。
+- **`btop.sgx` (`apps/btop/btop.c`, 24,216 bytes / 263 relocations, ABI 5.44)**:
+  - `sgcurses` と `sg_box_lines()` の 1px セル属性枠を使い、80×30 画面に 4 パネル構成のリアルタイム・システムモニターを実装。
+  - **CPU パネル**: `core_stat` / `core_stat_wait` / `adc_temperature_mc` / `sys_info` を直結し、Core 0 稼働率の 44 列×5 行スパークライン履歴グラフ（`U+2581..U+2588`）、Core 0/1 稼働率・FB 待ち割合バー、ペア描画統計、RP2350 温度・稼働時間を表示。
+  - **MEMORY パネル**: `mem_info` により SRAM / PSRAM / `sgsh` ヒープの使用率バー・最大連続空き・アプリ確保量を表示。
+  - **DISKS パネル**: `drives` / `drive_stat` でマウント中ドライブの FS 種別・使用率バー・空き容量を表示。
+  - **TASKS パネル**: `task_info` の全タスクをコア・状態・優先度・スタック残量・CPU%（`run_us` デルタ算出）・切替回数付きで表示。キーボード・マウス（クリック/ホイール）・ゲームパッドによる選択、ソート切替 (`s`: CPU%/STACK/SW/NAME)・逆順 (`r`)・更新間隔調整 (`+`/`-`, 200..2000ms)・一時停止 (`p`) に対応。
+- **`bat.sgx` (`apps/bat/bat.c`, 32,480 bytes / 573 relocations, ABI 5.43)**:
+  - 多言語シンタックスハイライト（C/C++, Python, Ruby, SG BASIC, Shell, JSON, Markdown, Make/CMake, INI/CFG。C 複数行コメント・Python 三重クォートの行またぎ状態追跡対応）＋行番号ガター＋罫線ヘッダ＋`sgcurses` による内蔵ページャを実装。
+  - オプション: `-n`/`--number`, `-p`/`--plain` (`-pp`), `-l`/`--language`, `-r`/`--line-range M:N`, `--paging=auto|always|never`, `--color=auto|always|never`, `-h`/`--help`。実機パイプ標準入力は `sgx->stdin_read` で読み込み。
+- **マニュアルページ**: `resources/man/{en,ja}/{btop,bat}.1` を追加し、`man.7z` を再生成（各 86 ページ、`en`: 20,816 B / `ja`: 21,725 B）。
+- **検証結果**:
+  - ホスト試験 (`scripts/test_btop_bat.py`、ASan + UBSan + `-Wall -Wextra -Werror`、`scripts/test_all.sh` へ追加): **17 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 指摘 **0 件**（`bat.c` ページャ比率計算の `zerodivcond` 警告を修正済み）。
+  - **実機確認（RP2350B / `alpha3-2026.12+g5d3406d6-dirty`, ABI 5.44）**: `S:/bin/{btop,bat}.sgx` および `A:/man/{en,ja}/man.7z` を配備し、`sgsh` 上で以下を確認（すべて code 0、`exit 0` でファイラー復帰確認済み）:
+    - `btop --selftest` → `btop: selftest OK`
+    - `echo 'int main(void) { return 42; }' | bat -l c --paging=never` → `<STDIN> (C/C++, 1 lines)` + ハイライト出力
+    - `bat -n -r 1:5 S:/SystemSettings/SystemSettings.cfg` → 1〜5 行目の行番号付き出力
+    - `man btop | head -n 5`（日本語）・`man -L en bat | head -n 5`（英語）
+  - **未確認事項**: 実機での対話モード（`btop` のライブ更新画面目視、`bat` の内蔵ページャ画面目視操作）は未確認。
+
+
+## 2026-12-14 vdiff.sgx（左右 2 ペイン差分ビューア）の新規実装と bat.sgx 画面出力修正
+
+- **`bat.sgx` 画面出力修正（`2cdb9987`）**:
+  - `sdk/sgx/sgx_libc.c` の `printf`/`fputs`/`fwrite(stdout)` は UART コンソール（`sgx->log`）のみに出力されるため、`apps/bat/bat.c` のストリーム出力・エラー出力をすべて `sgx->term_write()` / `sgx->term_write_err()` 経由（1KB バッファ付き）へ変更（28,808 bytes）。ページャの行番号・コメント色もシアンへ調整。
+  - 実機 `sgsh` 上で `bat -n -r 1:5 S:/SystemSettings/SystemSettings.cfg`、`echo 'int main(void) { return 42; }' | bat -l c --paging=never`、51 行ファイルでの自動ページャ起動→`q` 終了のすべてが code 0 で端末表示されることを確認。
+- **`vdiff.sgx` (`apps/vdiff/vdiff.c`, 25,424 bytes / 253 relocations, ABI 5.43, MIT)**:
+  - `sgcurses` と `sg_box_lines()` の 1px セル属性枠により 80×30 画面を左右 40 桁ずつの 2 ペインに分割して差分比較する対話型ビューア。
+  - 厳密 DP LCS（前後共通行トリミング＋400×400 超はウィンドウ付き貪欲照合へフォールバック）＋連続 DEL/ADD の MOD ペアリング＋MOD 行内の変更文字範囲の反転ハイライト。
+  - 同期縦横スクロール (`j`/`k`/`h`/`l`/マウスホイール/パッド)、次・前ハンクジャンプ (`n`/`p`)、差分のみ表示トグル (`d`)、大文字小文字無視 (`i`) / 空白無視 (`w`) のリアルタイム切替、非対話 `-u`（Unified 出力）、`--selftest` モードに対応。
+  - マニュアルページ: `resources/man/{en,ja}/vdiff.1` を追加し、`man.7z` を再生成（各 87 ページ）。
+  - **検証結果**:
+    - ホスト試験 (`scripts/test_vdiff.py`, ASan + UBSan + `-Wall -Wextra -Werror`, `scripts/test_all.sh` へ追加): **10 OK, 0 NG**。
+    - `cppcheck --enable=warning,performance,portability`: 指摘 **0 件**。
+    - 実機転送・実機実行はユーザーが `sgsh` 使用中のため未実施（ファイラー復帰後に実施予定）。
+
+
+## 2026-12-14 自前 C99 コンパイラ sgcc（Phase 1: ターゲット抽象化口 + Cortex-M33 Thumb-2 → .sgx 直出力）
+
+- **仕様**: `SPEC_sgcc.md` を新設（MIT ライセンス、Phase 1〜6 で C99 完全対応を目指すロードマップ）。
+- **構成 (`apps/sgcc/`)**:
+  - `sgcc.h`: 共通型・AST・診断・**マルチターゲット差し替え口 (`sgcc_target_t`)**（`ptr_size`, `long_size`, `char_is_unsigned`, `predef_macros`, `emit_file`, `emit_asm`）。フロントエンドは特定 CPU に依存しない。
+  - `sgcc_target.c`: ターゲットレジストリ（`--target=<name>`, `--list-targets`）。初期登録は `m33-sgx`。
+  - `sgcc_pp.c`: プリプロセッサ基盤（`#define`, `#undef`, `#ifdef`/`#ifndef`/`#else`/`#endif`, `#include`, `-I`, `-D`, `-E`, 定義済みマクロ `__STDC_VERSION__=199901L`・ターゲット固有マクロ）。
+  - `sgcc_lex.c` / `sgcc_type.c` / `sgcc_parse.c`: C99 字句解析・型システム・再帰下降パーサ（整数・ポインタ・配列・関数・プロトタイプ・混合宣言・`for (int ...)`・全算術/ビット/シフト/比較/論理/複合代入/三項/単項/`sizeof`・ポインタ加減算スケーリング・隣接文字列連結）。
+  - `target_m33.c`: ARM Cortex-M33 (ARMv8-M Mainline Thumb-2) 機械語エンコーダ + 関数末尾リテラルプール + `sgx_header_t` (84B) / スタートアップ / 最小内蔵ランタイム (`puts`, `putchar`, `putint`, `__sgx_api`) + 32-bit 再配置表による **`.sgx` 直出力**。
+  - `sgcc_main.c`: CLI ドライバ（実機 `sgx->term_write` / ホスト `stdout` 両対応）。
+- **検証結果**:
+  - ホスト試験 (`scripts/test_sgcc.py`、ASan + UBSan + `-Wall -Wextra -Werror` + SGX ヘッダ・再配置検査 + `arm-none-eabi-objdump` Thumb-2 逆アセンブル検査、`scripts/test_all.sh` へ追加): **15 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 全 7 ファイル指摘 **0 件**。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **45,480 bytes**（440 relocations, BSS 4,624 B）。
+  - 実機検証: ユーザーが `sgsh` 使用中のため未実施（ファイラー復帰後に `S:/bin/sgcc.sgx` を配備し、実機上でのコンパイル＆生成 `.sgx` 実行を確認予定）。
+
+
+## 2026-12-14 make.sgx（POSIX make 互換ビルドツール、MIT）の新規実装と sgcc/make マニュアル追加
+
+- **`make.sgx` (`apps/make/make.c`, 24,760 bytes / 217 relocations, ABI 5.43, MIT)**:
+  - コピーレフト回避のためフルスクラッチの MIT C 実装として本体リポジトリへ収録。既定の `CC` は `sgcc`。
+  - **対応機能**: 変数（`=`, `:=`, `?=`, `+=`, コマンドライン `VAR=VAL` 上書き）、自動変数（`$@`, `$<`, `$^`, `$+`, `$*`）、関数（`subst`, `patsubst`, `notdir`, `dir`, `basename`）、明示ルール＋パターンルール（`%.sgx: %.c`）、`.PHONY`、条件分岐（`ifeq`/`ifneq`/`ifdef`/`ifndef`/`else`/`endif`）、`include`/`-include`、レシピ修飾子（`@`, `-`, `+`）、タイムスタンプ比較（`sgx->stat`）・循環依存検出、オプション（`-f`, `-C`, `-n`, `-s`, `-k`, `-B`, `-h`）。
+  - 実機のレシピ実行は `sgx->spawn` + `sgx->program_wait`（100ms 刻みで `stop_requested()` 確認、120 秒上限）＋組み込み `echo`、PATH 探索は `S:/bin/*.sgx`・`S:/sbin/*.sgx`。
+- **マニュアルページ**: `resources/man/{en,ja}/{make,sgcc}.1` を追加し、`man.7z` を再生成（各 89 ページ）。
+- **検証結果**:
+  - ホスト試験 (`scripts/test_make.py`、`make` から `sgcc` を呼び出す統合ビルド試験含む、ASan + UBSan + `-Wall -Wextra -Werror`、`scripts/test_all.sh` へ追加): **10 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 指摘 **0 件**。
+  - 実機検証: ファイラー復帰後に `vdiff.sgx`・`sgcc.sgx`・`make.sgx`・`man.7z` を一括配備して実機セルフビルド確認予定。
+
+
+## 2026-12-14 実機セルフビルド達成（vdiff・sgcc・make 実機検証と 3 件のバグ修正）
+
+- **実機テストで見つけて修正した 3 件の不具合**:
+  1. `apps/make/make.c`: `sgx->spawn()` 起動のサブタスクは実行ファイルの親フォルダ（`S:/bin`）が `program_dir` になるため、相対パス引数を `make` 自身の作業ディレクトリ（`ctx->workdir` / `sgx->program_dir()`）基準の絶対パスへ解決して渡すよう修正。
+  2. `apps/sgcc/sgcc_parse.c` / `sgcc_type.c`: `ND_CALL` 生成時に `call->ty` を先行設定していたため `sgcc_add_type()` が早期 return して引数式に型付けされず `ND_VAR` のロードが欠落する不具合を修正。
+  3. `apps/sgcc/target_m33.c`: (a) `emit_cmp_set()` で 16-bit `MOVS r0, #0` が直前の `CMP` フラグを上書きしていた問題を 32-bit フラグ不変 `MOV.W r0, #0` (`0xF04F 0x0000`) へ修正、(b) `sgx_header_t.entry` 自体を再配置テーブル（`offsetof(sgx_header_t, entry)`）へ登録していなかったためロード時にベース加算されず ROM 番地へ飛んでいた問題を修正。
+- **RP2350B 実機確認結果（すべて code 0、`exit 0` でファイラー復帰、一時フォルダ `A:/_sgcctest` 削除済み）**:
+  - `vdiff --selftest S:/SystemSettings/SystemSettings.cfg S:/SystemSettings/ContextMenu.cfg` → `vdiff: selftest OK (same=0 mod=5 add=63 del=0)`
+  - `sgcc --list-targets` → `m33-sgx  ARM Cortex-M33 (ARMv8-M Mainline Thumb-2) -> sgnano .sgx`
+  - `cd A:/_sgcctest && make -B` → `make.sgx` が `sgcc.sgx` を `spawn` し、`hello.c`（`#define`・再帰 `fib(10)`・5 引数スタック渡し `sum5`・`puts`/`putint`/`putchar`）から `hello.sgx` を生成（code 0）
+  - `A:/_sgcctest/hello.sgx` → **`Hello from sgcc on RP2350B!`** / **`55 15`** を端末表示して code 0 終了！
+  - `make clean` → `rm.sgx` を `spawn` して `hello.sgx` を削除（code 0）
+  - `man sgcc` / `man make` / `man vdiff` → すべて日本語マニュアル表示（code 0）
+- **ホスト再試験**: `test_sgcc`: **15 OK, 0 NG**、`test_make`: **10 OK, 0 NG**。
+
+
+## 2026-12-14 sgcc の c-testsuite (220 本) ベースライン評価 & 実機 10/10 PASS
+
+- **評価基盤**: `https://github.com/c-testsuite/c-testsuite`（全 220 本）を `build_tools/c-testsuite/`（コミット対象外）へ取得し、`scripts/eval_c_testsuite.py` を作成。
+- **Phase 1 ベースライン（ホスト ASan + UBSan）**:
+  - **COMPILED**: **73 / 220 (33.2%)**
+  - **ERROR**: 147 / 220（内訳: `cannot open include file`: 63、`expected top-level identifier` (`struct`/`enum`/`typedef`): 32、`expected expression` (キャスト/初期化子等): 20、`expected '...'` (`switch`/`goto`等): 15、`undeclared identifier`: 9、`non-constant global initializer`: 6、`expected variable name`: 2）
+  - **CRASH / UB**: **0 / 220**
+- **RP2350B 実機実行テスト**: コンパイル通過した先頭 10 本（`00001.c`〜`00009.c`, `00011.c`）を `A:/_ct` へ転送し、実機上で `sgcc.sgx` によりコンパイル→生成 `.sgx` を実行 → **10 / 10 PASS（全件 code 0）**、`A:/_ct` 削除・ファイラー復帰確認済み。
+
+
+## 2026-12-14 sgcc Phase 2 完了（struct/union/enum/typedef/switch/goto/cast/関数ポインタ・c-testsuite 121/220）
+
+- **追加実装 (`apps/sgcc/{sgcc.h,sgcc_type.c,sgcc_parse.c,target_m33.c}`)**:
+  - `struct` / `union`（タグスコープ・前方宣言・ネスト・`.`/`->` メンバアクセス・構造体丸ごと代入）、`enum`（定数式初期値・自動インクリメント）、`typedef`（スコープ管理・複数宣言子）。
+  - `switch` / `case` / `default`（`break`・フォールスルー・ループ内 `continue` 透過）、`goto` / ラベル（前方・後方パッチ）。
+  - 明示キャスト `(T)expr`（`_Bool` 正規化・`SXTB`/`UXTB`/`SXTH`/`UXTH`）、関数ポインタ宣言・呼び出し（`BLX r4`＋Thumb ビット自動付与）、多次元配列・長さ省略配列、ローカル/グローバル配列・構造体・文字列ポインタ初期化子（`init_relocs` 再配置付き）、コンパイル時定数式評価器、ブロック内関数プロトタイプ宣言対応。
+- **検証結果**:
+  - `scripts/test_sgcc.py`（ASan + UBSan + `-Wall -Wextra -Werror` + Thumb-2 逆アセンブル）: **25 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 全 7 ファイル指摘 **0 件**。
+  - **`c-testsuite` (220 本)**: **COMPILED 121 / 220 (55.0%, Phase 1 比 +48 本)**、**CRASH/UB 0 / 220**（`#include <stdio.h>` 等の外部ヘッダ依存 63 本を除いた独立テスト 157 本中 121 本 = **77.1%** が通過）。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **55,008 bytes**（525 relocations）。
+  - **RP2350B 実機確認**: 新規通過 10 本（`00010.c`, `00017.c`, `00018.c`, `00019.c`, `00022.c`, `00024.c`, `00042.c`, `00051.c`, `00078.c`, `00087.c`）を実機上で `sgcc.sgx` によりコンパイル＆ネイティブ実行 → **10 / 10 PASS（全件 code 0）**（`00078.c` で検出したブロック内関数プロトタイプ宣言バグを修正済み、`A:/_ct2` 削除・ファイラー復帰確認済み）。
+
+
+## 2026-12-14 sgcc Phase 3 完了（C99 プリプロセッサ・内蔵標準ヘッダ 10 本・printf/stdlib/string ランタイム・c-testsuite 183/220）
+
+- **プリプロセッサ強化 (`apps/sgcc/sgcc_pp.c`)**:
+  - 翻訳フェーズ 2 の行継続 (`\` + 改行)、関数形式マクロ、可変引数マクロ (`...` / `__VA_ARGS__`)、文字列化 (`#`)、トークン連結 (`##`)、`#if` / `#elif` 用の再帰下降定数式評価器（`defined()`・全演算子・三項・文字リテラル）、`__LINE__` / `__FILE__` / `__DATE__` / `__TIME__`、`#error` を実装。
+  - 組み込み仮想標準ヘッダ 10 本（`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdint.h>`, `<stdbool.h>`, `<stddef.h>`, `<limits.h>`, `<ctype.h>`, `<assert.h>`, `<stdarg.h>`）を内蔵（`-I` やローカルファイルがあればそちらが優先）。
+- **Thumb-2 内蔵ランタイム拡充 (`apps/sgcc/target_m33.c`)**:
+  - `printf`（AAPCS `va_list` 構築 → `sgx->vsnprintf` → `sgx->term_write`）、`malloc` / `calloc` / `free`（`sgx->psram_alloc` / `psram_free`）、`exit` / `abort`（`sgx->exit`）、`strlen` / `strcmp` / `strcpy` / `memcpy` / `memset` / `memcmp` を内蔵。
+- **検証結果**:
+  - `scripts/test_sgcc.py`（ASan + UBSan + `-Wall -Wextra -Werror` + Thumb-2 逆アセンブル）: **35 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 全 7 ファイル指摘 **0 件**。
+  - **`c-testsuite` (220 本)**: **COMPILED 183 / 220 (83.2%, Phase 2 比 +62 本)**、**CRASH/UB 0 / 220**。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **69,168 bytes**（591 relocations）。
+  - **RP2350B 実機確認**: `phase3.c`（`<stdio.h>` `printf` 5 引数・`<stdlib.h>` `malloc`/`free`・`<string.h>` `strlen`/`strcmp`・関数マクロ `#`/`##`・`#if`/`#elif`）を実機上でコンパイル＆ネイティブ実行 → **`ver=3 val=42 s=hello_macro len=11`**、終了コード 0 を確認（`A:/_ct3` 削除・ファイラー復帰確認済み）。
+
+
+## 2026-12-14 sgcc Phase 4 完了（FPv5-SP FPU・複合リテラル・指定初期化・匿名 struct/union・c-testsuite 208/220 = 94.5%）
+
+- **追加実装 (`apps/sgcc/{sgcc.h,sgcc_lex.c,sgcc_pp.c,sgcc_type.c,sgcc_parse.c,target_m33.c}`)**:
+  - **浮動小数点 (`float` / `double`) & Cortex-M33 FPv5-SP ハードウェア FPU**: `softfp` ABI 互換（32-bit IEEE-754 ビット列を `r0..r3` で授受し、`VMOV`/`VADD.F32`/`VSUB.F32`/`VMUL.F32`/`VDIV.F32`/`VNEG.F32`/`VCMP.F32`+`VMRS APSR_nzcv, FPSCR`（NaN 安全な `MI`/`LS` 条件分岐）/`VCVT.F32.{S32,U32}`/`VCVT.{S32,U32}.F32`/`VABS.F32` を生成）。代入・二項演算・`return`・条件式での暗黙 int↔float 変換、`fabs`/`fabsf` ランタイム内蔵。
+  - **C99 構文拡張**: 入れ子対応の匿名 `struct`/`union` フラット展開、複合リテラル `(T){ ... }`（ローカル・グローバル双方）、配列指定初期化 `[idx] = val`、GCC 文式 `({ ... })`、8 進エスケープ (`\1`〜`\377`)、ワイド文字/文字列プレフィックス (`L'...'`/`L"..."`)、`#line` 指令、配列修飾子 (`[const/static/volatile/restrict/*]`)、カンマ区切り関数プロトタイプ (`int f(int), g(int), a;`)。
+  - **内蔵ヘッダ・ランタイム拡充**: `<math.h>`・`<wchar.h>` 追加、`sprintf`（`sgx->vsnprintf` 経由）・`strncpy`・`fabs`・`__builtin_expect` を Thumb-2 ランタイムへ内蔵。
+- **検証結果**:
+  - `scripts/test_sgcc.py`（ASan + UBSan + `-Wall -Wextra -Werror` + `arm-none-eabi-objdump` FPU 8 命令逆アセンブル検証）: **53 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 全 7 ファイル指摘 **0 件**。
+  - **`c-testsuite` (220 本)**: **COMPILED 208 / 220 (94.5%, Phase 3 比 +25 本)**、**CRASH/UB 0 / 220**（残り 12 本は `sin`/`fopen`/`fprintf`/`strcat` 等の標準ライブラリ関数や VLA 等）。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **91,192 bytes**（723 relocations）。
+  - **RP2350B 実機確認**: `S:/bin/sgcc.sgx` を更新し、`phase4.c`（FPv5-SP FPU 演算 `fcalc(4.0, 1.5f)` + 匿名 union + 複合リテラル + 指定初期化 + 文式 + `sprintf`/`strncpy`/`fabs` + `__builtin_expect`）を実機上でコンパイル＆実行 → **`P4_PASS d=-9 buf=ok=42`（code 0）**。さらに新規通過した `c-testsuite` 11 本（`00046.c`, `00050.c`, `00092.c`, `00113.c`, `00119.c`, `00121.c`, `00147.c`, `00150.c`, `00162.c`, `00177.c`, `00214.c`）を実機コンパイル＆ネイティブ実行 → **全件 code 0**（`00115.c` は実機コンパイル code 0 確認、実行は未確認）。テスト用 `A:/sgcc_p4` 削除・ファイラー復帰 (`view=0 ftask=1`) 確認済み。
+
+
+## 2026-12-14 sgcc Phase 5 完了（c-testsuite 220 / 220 = 100.0% 完全制覇 & RP2350B 実機 11 / 11 PASS）
+
+- **追加実装 (`apps/sgcc/{sgcc_lex.c,sgcc_pp.c,sgcc_parse.c,target_m33.c}`)**:
+  - **字句・プリプロセッサ**: GCC `__attribute__((...))` スキップ、C99 準拠の関数マクロ展開後再スキャン（`CAT(A,B)(x)` → `AB(x)`）、空引数 `##` 連結時の演算子誤結合防止（`60 Q(+,) 3` → `60 + + 3`）。
+  - **構文・型拡張**: C11 `_Generic(ctrl, type: expr, ..., default: expr)`、関数ポインタを返す関数定義（`int (*f1(int a, int b))(int c, int b) { ... }`）、C99 VLA ローカル配列宣言、括弧付き複合リテラル `((T){...})`、ブレース省略フラット初期化、GCC 範囲指定 `[lo ... hi] = val`、連鎖メンバ指定 `.a.j = val`、匿名 struct 展開後の `{{6,5}}`/`{{.b=7,.a=8}}` 初期化子、`wchar_t[] = L"..."` 配列初期化、フレキシブル配列メンバ初期化。
+  - **libc / libm ランタイム拡充**:
+    - `target_m33.c`: `fprintf`、`stdin`/`stdout`/`stderr`、薄型ファイル I/O ブリッジ `__sgx_read_file` / `__sgx_write_file`（`sgx->read_file` / `sgx->write_file` 呼び出し）、`gen_addr` 拡張（`ND_COMMA`・構造体値 `ND_CALL`/`ND_COND`/`ND_STMT_EXPR`）。
+    - 内蔵ヘッダ: `<stdio.h>` に実ファイル I/O（`fopen`/`fclose`/`fread`/`fwrite`/`fgetc`/`getc`/`fgets`）、`<string.h>` に `strcat`/`strncmp`/`strchr`/`strrchr`、`<math.h>` にレンジリダクション付き 7 次多項式 `sin`/`cos` を実装。
+- **検証結果**:
+  - **`c-testsuite` (全 220 本)**: **COMPILED 220 / 220 (100.0%)**、**ERROR 0 / 220**、**CRASH/UB 0 / 220**（推移: Phase 1: 73 → Phase 2: 121 → Phase 3: 183 → Phase 4: 208 → **Phase 5: 220**）。
+  - `scripts/test_sgcc.py`（ASan + UBSan + `-Wall -Wextra -Werror` + Thumb-2/FPU 逆アセンブル）: **63 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 全 7 ファイル指摘 **0 件**。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **98,224 bytes**（752 relocations）、`S:/bin/sgcc.sgx` 配備済み。
+  - **RP2350B 実機確認**: `phase5.c`（`P5_PASS xy=42 s=sgnano g=20`, code 0）および新規通過 `c-testsuite` 10 本（`00124`, `00174`, `00179`, `00187` [実機 A: ドライブ `fred.txt` の `fopen`/`fwrite`/`fread`/`fgetc`/`getc`/`fgets`/`fclose`], `00189` [`&fprintf` 関数ポインタ], `00201`, `00202`, `00207`, `00210`, `00219`）を実機上でセルフコンパイル＆ネイティブ実行 → **11 / 11 PASS（全件 code 0）**。`A:/sgcc_p5` 削除・ファイラー復帰 (`view=0 ftask=1`) 確認済み。
+
+
+## 2026-12-14 sgcc C99 標準ヘッダ 19/24 本拡充 & 実機 setjmp/longjmp/VSQRT 検証
+
+- **新規標準ヘッダ 7 本 (`apps/sgcc/sgcc_pp.c`, 合計 19 / 24 本)**:
+  - `<errno.h>`（`.bss` `errno` + 標準エラー定数）、`<float.h>`（FPv5-SP IEEE-754 定数）、`<inttypes.h>`（`PRId*`/`PRIu*`/`PRIx*`）、`<time.h>`（`clock()` via `sgx->ms()`/`time()`/`difftime()`/`struct tm`）、`<signal.h>`（ハンドラ表付き `signal()`/`raise()`）、`<setjmp.h>`（Thumb-2 本実装 `setjmp`/`longjmp`）、`<iso646.h>`（全 11 代替演算子マクロ）。
+- **既存ヘッダ & ランタイム拡充 (`apps/sgcc/{sgcc_pp.c,target_m33.c}`)**:
+  - `<stdio.h>`: `snprintf`（`sgx->vsnprintf` 経由）、`fputs`/`fputc`/`putc`/`fflush`/`fseek`/`ftell`/`rewind`/`feof`/`ferror`/`clearerr`/`remove`/`rename`（`sgx->remove`/`rename`）。
+  - `<stdlib.h>`: 8B サイズヘッダ付き `malloc`/`free`/`realloc`、`qsort`（非再帰シェルソート）、`bsearch`、`strtol`/`strtoul`/`atoi`/`atol`/`rand`/`srand`/`labs`/`getenv`。
+  - `<string.h>`: `memmove`/`memchr`/`strncat`/`strstr`/`strspn`/`strcspn`/`strpbrk`/`strdup`/`strerror`。
+  - `<math.h>`: Cortex-M33 ハードウェア命令 `VSQRT.F32` による `sqrt`/`sqrtf`、`floor`/`ceil`/`fmod`/`tan`/`exp`/`log`/`pow`/`atan`/`atan2`/`asin`/`acos`/`M_PI`/`M_E`/`HUGE_VAL`。
+  - `<ctype.h>`（`isxdigit`/`ispunct`/`isprint`/`iscntrl`/`isgraph`/`isblank`）、`<limits.h>`（`CHAR_MIN`/`MAX`, `LLONG_*`）、`<assert.h>`（`NDEBUG` 対応）、`<stdarg.h>`（`va_copy`）。
+- **実機テストで見つかった不具合修正 (`apps/sgcc/target_m33.c`)**:
+  - `ND_ASSIGN` が左辺アドレスをスタックに `PUSH` してから右辺を評価していたため、`int jr = setjmp(g_jb);` の後に `jump_back()` を呼ぶと退避済み左辺アドレスがスタック上書きされ、`longjmp` 復帰時に破損する問題を発見。`ND_ASSIGN` を右辺先評価へ変更し、`setjmp` 呼び出し時の 8B スタック整列維持と完全解決を達成。
+- **検証結果**:
+  - `scripts/test_sgcc.py`（ASan + UBSan + `-Wall -Wextra -Werror` + `vsqrt.f32` 逆アセンブル検証）: **74 OK, 0 NG**。
+  - `c-testsuite` (220 本): **220 / 220 (100.0%)**、CRASH/UB 0。
+  - `cppcheck`: 全 7 ファイル指摘 **0 件**。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **112,224 bytes**（782 relocations）、`S:/bin/sgcc.sgx` 配備済み。
+  - **RP2350B 実機確認**: 全 19 標準ヘッダをインクルードした総合テスト `stdhdr.c` を実機上でセルフコンパイル＆実行 → **`STDHDR_PASS jr=77 sq=5 t=35321`（code 0）**。`A:/sgcc_hdr` 削除・ファイラー復帰確認済み。
+
+
+## 2026-12-14 sgcc C99 標準ヘッダ 24/24 本コンプリート & UTF-8 Unicode 識別子対応
+
+- **残る C99 標準ヘッダ 5 本 + `<wchar.h>` 拡充 (`apps/sgcc/{sgcc_pp.c,target_m33.c}`)**:
+  - `<locale.h>`: `LC_*`, `struct lconv`, `setlocale()`, `localeconv()`。
+  - `<fenv.h>`: Cortex-M33 FPv5-SP ハードウェアレジスタ `FPSCR` へ直接アクセスする `__sgcc_get_fpscr` (`VMRS r0, FPSCR`) / `__sgcc_set_fpscr` (`VMSR FPSCR, r0`) をランタイム内蔵し、`feclearexcept`/`fetestexcept`/`feraiseexcept`/`fegetround`/`fesetround`/`fegetenv`/`fesetenv`/`feholdexcept`/`feupdateenv` を実装。
+  - `<wchar.h>` / `<wctype.h>`: `wcslen`/`wcscmp`/`wcsncmp`/`wcscpy`/`wcsncpy`/`wcscat`/`wcschr`/`wcsrchr`/`wmemcpy`/`wmemmove`/`wmemset`/`wmemcmp`/`btowc`/`wctob`、UTF-8 ⇔ Unicode 変換（`mbrtowc`/`wcrtomb`）、ワイド文字分類・変換（`isw*`/`towlower`/`towupper`/`wctype`/`iswctype`/`wctrans`/`towctrans`）。
+  - `<complex.h>`（`CMPLX`/`creal`/`cimag`/`conj`/`cabs`/`carg`/`cadd`/`csub`/`cmul`/`cexp`）および `<tgmath.h>`（C11 `_Generic` 型総称マクロ）。
+- **C99 UTF-8 Unicode 識別子対応 (`apps/sgcc/{sgcc_lex.c,sgcc_pp.c}`)**:
+  - 漢字・ひらがな・カタカナ・ハングル・ギリシャ文字・キリル文字等の UTF-8 マルチバイト文字を変数名・関数名・型名・構造体メンバ名・マクロ名として受理（`utf8_id_len()` で全角空白 `U+3000`・NBSP・BOM・日本語句読点・制御文字は非識別子として拒否）。
+- **検証結果**:
+  - `scripts/test_sgcc.py`（ASan + UBSan + `-Wall -Wextra -Werror` + `vmrs`/`vmsr fpscr` 逆アセンブル + 全角空白拒否テスト）: **97 OK, 0 NG**。
+  - `c-testsuite` (220 本): **220 / 220 (100.0%)**、CRASH/UB 0。
+  - `cppcheck`: 全 7 ファイル指摘 **0 件**。
+  - クロスビルド (`build/sgx/sgcc.sgx`): **121,880 bytes**（796 relocations）、`S:/bin/sgcc.sgx` 配備済み。
+  - **RP2350B 実機確認**: 全 24 C99 ヘッダ総合テスト `all24.c`（`ALL24_PASS wc=0x3042 mag=5`, code 0）および Unicode 識別子テスト `unicode_id.c`（漢字・かな・ハングル・ギリシャ文字 `π` の関数/変数/構造体/マクロ、`UTF8_ID_PASS 42 15`, code 0）を実機上でセルフコンパイル＆実行 → **2 / 2 PASS**。`A:/sgcc_24` 削除・ファイラー復帰確認済み。
+
+
+## 2026-12-14 sgas（ARMv8-M Cortex-M33 Thumb-2 / FPv5-SP / RP2350 DCP アセンブラ）実装 & 実機 DCP 検証
+
+- **実装 (`apps/sgas/sgas.c`, `apps/CMakeLists.txt`, `SPEC_sgas.md`, `resources/man/{en,ja}/sgas.1`)**:
+  - 外部依存ゼロ・MIT ライセンスの自前 2 パス ARMv8-M Mainline (Cortex-M33 Thumb-2) アセンブラ `sgas`（`S:/bin/sgas.sgx`）を実装。`.sgx` 直出力（`puts`/`putchar`/`putint`/`printf`/`__sgx_api` ランタイム＋自動リテラルプール＆再配置表）と `--raw` 生バイナリ出力に対応。
+  - **ARMv8-M コプロセッサ命令 (`cdp`/`cdp2`/`mrc`/`mrc2`/`mcr`/`mcr2`/`mcrr`/`mcrr2`/`mrrc`/`mrrc2`)** および **組み込み RP2350 DCP (CP4) マクロ 95 種**（低レベル 73 種 `INIT`〜`PDDG`＋高レベル 22 種 `dcp_dadd`/`dcp_dsub`/`dcp_dcmp`/`dcp_int2double`/`dcp_double2int`/`dcp_fadd`/`dcp_fsub`/`dcp_fmul` 等、`_m` サフィックス両対応）とユーザー定義 `.macro`/`.endm` を標準搭載。
+- **検証結果**:
+  - `scripts/test_sgas.py`（ASan + UBSan + `-Wall -Wextra -Werror` + **GNU `arm-none-eabi-as` との DCP 41 命令ビット単位完全一致検証** + `.sgx` ヘッダ/再配置検証）: **14 OK, 0 NG**。
+  - `cppcheck --enable=warning,performance,portability`: 指摘 **0 件**。
+  - クロスビルド (`build/sgx/sgas.sgx`): **50,040 bytes**（440 relocations）、`S:/bin/sgas.sgx` へ配備済み。
+  - **RP2350B 実機確認**: `sgas --list-dcp`（code 0）および `dcp_demo.s`（ユーザー `.macro LOAD_PAIR` + `dcp_int2double` + `dcp_dadd` + `dcp_dsub` + `dcp_double2int`）を実機上でアセンブル＆実行 → **`DCP_RP2350_PASS add=42 sub=27`（code 0）**。`A:/sgas_t` 削除・ファイラー復帰確認済み。
+
+
+## 2026-12-15 ビュアーの逆アセンブラモード（M33 / x86 / 6502、Rev01.177）
+
+- **実装 (`src/filer/fdisasm.c`, `src/filer/fdisasm.h`, `src/filer/ftext.c`)**:
+  - 純 C の逆アセンブラ `fdisasm` を追加。CPU は `FDIS_M33`（Thumb / Thumb-2 の整数命令）、`FDIS_X86`（8086/186/286 + 代表的な 8087/287）、`FDIS_6502`（公式 NMOS 6502 151 命令 + 65C02 追加 27 命令の全 178 オペコード）。
+  - 未対応・未定義の命令は M33 が `.word`/`.short`、x86/6502 が `.byte` に落とす（M33 の VFP/DCP は未対応）。x86 は 386 以降の 66/67/64/65 接頭辞と 0F の 386 命令（BSF/BSR など）を扱わない。
+  - ビュアー `ftext.c` に `T.dis` モードを追加（`T.top` は先頭の命令のファイル位置）。F8 で逆アセンブラ（逆アセンブラでは F8 で 16 進へ）、Shift+F8 で CPU を M33 -> x86 -> 6502 と巡回、F9 でテキストへ。F1 ヘルプに 1 行追加、ファンクションキーは通常 `8 DIS`/Shift `8 CPU`、逆アセンブラ中は `8 HEX`/Shift `8 CPU`。
+  - CPU の自動判別: `.sgx`/`.elf` か先頭 `SGX1` = M33、`.com` で CP/M-65 の頭（オフセット 4..6 が `4C 00 00`、再配置表の位置の検査あり）= 6502、その他の `.com` = x86、ほかは M33。入口は `.sgx` はヘッダの大きさ（通常 0x54）、CP/M-65 `.COM` はオフセット 7、x86 `.COM` は 0（表示アドレスは +0x100）。
+  - スクロールは行ではなく命令の数。`j/k`・Space/b・d/u、`g/G`（先頭/末尾）、`/`/`?` 検索、F8/F9/Shift+F9 の切替でファイル位置を保つ。後ろへ戻る境界は 32 個のキャッシュと `fdis_prev_list()`（M33 は先頭ハーフワードの `>= 0xE800` 判定、x86/6502 は入口からの線形走査）で求める。
+  - F8 表示の右の欄は `CH_HEAD_RIGHT`（24 桁）に収まるよう `%08lX/%08lX %s ` にした（最初 `... 6502 DIS` が 24 桁で `... 6502 D` に切れるのを実機で見つけて直した）。モード名は 29 行目の `DIS  q ESC: back  F1: help` に出す。
+  - 新しい画面の日本語文字列は足していない（ロケールは変更なし、`scripts/make_locale.py --strict` は全 394 語で OK）。`FILER_REV_MINOR` を 176 -> **177** に上げ、`docs/sgnano_keys.pdf` と `scripts/make_keysheet.py`（ビュアーの F8/Shift+F8 の説明）を更新、`scripts/test_all.sh` に `test_disasm` を追加した。
+  - ファームの置き場: `src/filer/fdisasm.c` を `CMakeLists.txt` と `ld/placement.cmake` のフラッシュのファイル群に追加（`filer/ftext.c` と同じ扱い、`.rodata` もフラッシュ）。最終ビルドは `.bss` 134,084 B、`SRAM_FREE_BYTES=181533`（逆アセンブラのキャッシュ追加で前回 181,677 から 144 B 減）、`arm-none-eabi-size` は text 4,945,488 B・bss 134,084 B。
+
+- **途中で直したこと（ホストの比較・実機で見つけたもの）**:
+  - x86: `C6/C7`（/0 以外）、`8F`（/0 以外）、`8C/8E`（seg レジスタ 4..7）、`F6/F7` の `/1`、`D0-D3/C0/C1` の `/6` を未定義として `.byte` に落とすようにし、`0F` の未知の 2 バイト目は 1 バイトの `.byte $0F` にした。x87 の `DD /7` は `fnstsw word ptr`、`DE D1` は `fcompp` にしない、`D9 D1..D7 / D8..DF` の誤った `fst`/`fstp` をやめ、正しい `DD D0..DF` の `fst`/`fstp`（と `ffree`/`fucom`/`fucomp`）を追加。mod=10 の 16-bit 変位は符号拡張して表示。
+  - M33: `ubfx` と `sbfx` のビット判定が逆だった（`sgas.sgx` の 51,716 命令を `arm-none-eabi-objdump` と突き合わせて 37 件の `ubfx` が `sbfx` になっていたのを発見）。`m33_rlist()` の空リストで `{` の後ろが未初期化になり余分な `}` が付く不具合、LDM/STM の bit8/7（IA/DB 以外）、LDREX の `h2` bits11..8 != 0xF、TBB/TBH の `h2` が 0xF0xx 以外を `.word` にする検査、CPS の I/F が両方 0 のときの空表記を修正。最後に `r13/r14/r15` を `sp/lr/pc` に置き換えるようにした（`bx lr` など）。
+  - x86 の 16-bit 変位表示、M33 の数値型（`%X` への `unsigned` キャスト）などで GCC `-Wall -Wextra -Werror` と UBSan を通した。
+  - 参考: `build/sgx/sgas.sgx`（124,604 B）の 0x54 からを objdump と比べ、修正前は長さの不一致が 0 件・ニーモニックの差は IT の条件接尾辞・`ldmia`/`pop` などの別名・VFP/DCP・データ領域が主だった（`ubfx`/`sbfx` が実害）。
+
+- **ホストの試験**:
+  - `scripts/test_disasm.py`: **740 OK / 0 NG**（ASan + UBSan + `-Wall -Wextra -Werror`）。6502/65C02 全 178 オペコード、x86 の代表命令・x87・未定義の境界、M33 の IT・分岐・ロード/ストア・ビットフィールド・`ubfx/sbfx`・レジスタ名、`fdis_prev`/`fdis_prev_list` の前後境界、CPU 自動判別・入口・アドレス基準・CPU 巡回。
+  - 追加で 30 万回の乱数バッファで `fdis_decode` / `fdis_prev_list` のメモリ安全（ASan/UBSan）を確認（`fuzz ok`）。
+  - `cppcheck --check-level=exhaustive --enable=warning,style,performance,portability src/filer/fdisasm.c`: 指摘 **0 件**。
+  - `scripts/check_sram_funcs.py build/sgnano.elf`: **OK**（133 関数、フラッシュ参照なし）。`scripts/test_help_layout.py`: `help layout ok (6 pages)`、`scripts/make_keysheet.py`: **158 keys, 0 not reachable**、`scripts/make_locale.py --strict`: OK。
+  - `scripts/test_all.sh`（87 本）: `test_sh_term` が `src/shell/sh_term.c` の `sh_free` 未定義でリンク失敗（今回の変更と無関係）、`test_modes` は初回 `Filer not ready`（前の testapp の Ruby が実行中だった）→ `RSTOP` 後に再実行して **23/23 PASS**、ほかはすべて **OK**（`test_disasm` を含む）。
+
+- **実機の確認（2026-12-15、RP2350B）**:
+  - `build/sgnano.elf`（SHA-256 `eeba80263652492a95083b177918d2ef33a018b0b4ae28d8bc9824a4a31b3f5c`）を `scripts/flash_chunks.sh` で 38 チャンク書き込み（最終書き込みログ: bin 4,939,360 B）、`scripts/check_cores.sh` = **ok**。起動後 45 秒の NTP 失敗時の時刻合わせ窓は ESC で閉じてから試験した（`S:/bin` の属性などは変更なし）。
+  - `A:/dsm_tmp/` にホストと同じ `D6502.COM`（76 B）・`D65C02.COM`（147 B）・`asm_int.com`（23 B）を ZMODEM で置き、ビュアー（`v`）から F8 で開いた。観察した画面:
+    - **D6502.COM**（CP/M-65 頭つき）: 0 行目右 `00000007/0000004C 6502`、29 行目 `DIS  q ESC: back  F1: help`、キー表示 `8 HEX`/Shift `8 CPU`。2 行目 `00000007  A9 35  LDA #$35`、続いて `STA $00`, `LDA ($00),y`, `JSR $0004`, `RTS` など。`j` で `00000009 STA $00`、`k` で戻る、`G` で末尾 `0000001C`（`RTS` まで）、`b` で先頭付近、`g` で入口 `00000007`。F1 ヘルプに `F8 / Shift+F8  Disassemble / CPU (M33, x86, 6502)`。Shift+F8 で `CPU: M33`（`00000006/0000004C M33`）→ `CPU: x86`（`00000106/0000004C x86`）→ `CPU: 6502`（`00000007/0000004C 6502` に戻り `LDA #$35`）。F8 で `HEX`（`00000000/0000004C HEX`）へ、もう一度 F8 で `00000007` の逆アセンブラへ戻る。`q` でファイラーへ。
+    - **D65C02.COM**: 0 行目右 `00000007/00000093 6502`。`STZ $00`（00000007）、`TRB $00`（0F）、`TSB $00`（17）、`PHX`/`PLX`、`INC a`/`DEC a`、`BIT #$0F`、`BRA $0042`（2F）まで表示。
+    - **asm_int.com**: 0 行目右 `00000100/00000017 x86`。`mov dx, 010Ch`、`mov ah, 09h`、`int 21h`、`mov ax, 4C00h`、`int 21h` を表示。
+    - **S:/bin/sgas.sgx**（124,604 B、読み取りのみ）: 0 行目右 `00000054/0001E6BC M33`、`00000054 00 00 movs r0, r0`、`00000058 ldr r3, [pc, #0x14] ; 0x70`、`0000005A ldr r3, [r3]`、`0000005C cbz r3, 0x6C`、`0000006C bx lr`。Space で `0000008C` 先頭へスクロール、`g` で `00000054` に戻る。
+  - 試験後に `A:/dsm_tmp/` の 3 ファイルとフォルダを遠隔コマンドで削除（`@SG OK DEL A:/dsm_tmp`）。最後はファイラーが `S:/` の一覧（`CWD = S:/`、`FSTATE view=0 ftask=1 list=1 busy=0`）に戻っている。
+  - 注: 実機確認用の使い捨てスクリプト（`/tmp/opencode/asmtest/disasm_verify.py`、リポジトリ外）は D65C02 の全長を 0x4C と書いていたため、その 1 項目だけ NG 表示になったが、画面には正しく `00000007/00000093` と上記命令が出ていた（ファームの不具合ではない）。
+  - 残り・未確認: M33 の VFP/DCP、x86 の 386 以降の命令、65816、未定義命令の網羅的な見た目は未対応または未確認。実機での検索（`/`）は逆アセンブラ表示中には試していない（検索処理はテキスト/16 進と同じ道を通る）。
+
+
+## 2026-12-15 ビュアーの逆アセンブラに Z80 を追加（Rev01.178）
+
+ユーザーの指示（ロードマップの「逆アセンブラの Z80 追加」）による。`src/filer/fdisasm.c` に
+Z80 デコーダ `decz80()` を足し、`FDIS_Z80` を追加した。フィラーの版は **Rev01.178**。
+
+- **表示**: ニーモニックは大文字、16 進は `$%02X` / `$%04X`（例 `LD A,$12`, `JP $1234`,
+  `LD A,(IX+$05)`, `BIT 0,(IX+$05)`）。ラベルやヘッダは ASCII だけで、ロケールは増やしていない。
+- **命令**: 基本命令・CB・ED・DD/FD・DDCB/FDCB。非公式の IXH/IXL/IYH/IYL、SLL、
+  DD/FD CB のレジスタ写し形（`RLC (IX+$05),B` / `BIT 0,(IX+$05),B` など）も表示する。
+  相対分岐（JR/DJNZ）は 16 ビットに丸めた飛び先を `$%04X` で出す。
+- **未定義・切れた命令**: 未定義の ED は `DB $ED,$XX`（2 バイト）、DD/FD の意味の無い
+  組み合わせは先頭の `.byte $DD` / `.byte $FD`（1 バイト）にして次のバイトから続ける。
+  オペランドが途中で切れた命令は先頭バイトの `.byte` にする。`prev` / `prevlist` の
+  命令境界は、x86/6502 と同じ入口からの線形走査と、届かないときの後ろ 32 バイトの
+  候補探索を使う。
+- **CPU の判別と位置**: CP/M-65 の `.COM`（オフセット 4..6 が `4C 00 00` と再配置表）は
+  従来どおり 6502。拡張子 `.com` で先頭が `JP`（`C3`）かつ飛び先が 0x0100〜0x0100+長さなら
+  Z80。その他の `.com` は x86。Z80 の `.com` は表示アドレスを +0x100、入口を 0 にする。
+  Shift+F8 の巡回は M33 -> x86 -> 6502 -> Z80 -> M33。
+- **確かめたこと**:
+  - `scripts/test_disasm.py`: **1664 OK / 0 NG**（ASan + UBSan + `-Wall -Wextra -Werror`）。
+    6502/65C02 の既存 178 オペコード、x86・M33 の既存検査に加え。Z80 の基本・CB・ED・
+    DD/FD・DDCB/FDCB の代表、IXH/IXL、SLL、未定義 ED、切れたバイト列、`prev` / `prevlist`、
+    CPU 判別・入口・アドレス基準・巡回を確認し、基本 256・CB 256・ED 256 の全オペコードを
+    ASan/UBSan で安全にデコードできることも確認した。
+  - `scripts/make_locale.py --strict`: 394 語で OK（画面の日本語文字列は増えていない）。
+  - `cppcheck --enable=warning,style src/filer/fdisasm.c`: 指摘 0 件（`--check-level=exhaustive` は
+    この環境で時間がかかったため未実施）。
+  - `ninja -C build sgnano` 成功。`scripts/check_sram_funcs.py build/sgnano.elf`: OK。
+  - `scripts/make_keysheet.py` を更新して `docs/sgnano_keys.pdf` を作り直した
+    （Shift+F8 の説明を `M33 / x86 / 6502 / Z80` に）。
+- **未確認**: 実機 RP2350B での Z80 逆アセンブラ表示・CPU 巡回。今回はホスト試験とファームの
+  ビルドだけを確認した。Z80 の未定義命令の見た目を網羅的に確かめてはいない。
+
+
+## 2026-12-15 ビュアーの逆アセンブラに 68000 を追加（Rev01.179）
+
+ユーザーの指示（ロードマップの「逆アセンブラの 68000 追加」）による。`src/filer/fdisasm.c` に
+68000 デコーダ `dec68()` を足し、`FDIS_68000` を追加した。フィラーの版は **Rev01.179**。
+
+- **表示**: ニーモニックは大文字、16 進は `$` 表記。サイズ接尾辞 `.B`/`.W`/`.L`、即値 `#$12`、
+  EA は `D0`/`A0`/`(A0)`/`(A0)+`/`-(A0)`/`($0004,A0)`/`($04,A0,D1.W)`/`($1234).W`/
+  `($12345678).L`/`($0004,PC)`/`#...` のように表示する。分岐は `.S`/`.W` と 32 ビットの
+  飛び先、MOVEM は `D0-D3/A0` の一覧（プリデクリメントはマスクを反転して表示）、
+  `LINK`/`STOP`/`CCR`/`SR`/`ILLEGAL` も含む。
+- **命令**: 68000 の公式命令（MOVE/MOVEA/MOVEQ/MOVEM/MOVEP、ADD/SUB/AND/OR/EOR/CMP 系、
+  ADDX/SUBX/ABCD/SBCD/NEG/NEGX/CLR/NOT/TST/TAS/NBCD、MULU/MULS/DIVU/DIVS/CHK、
+  シフト・回転、ビット命令、Bcc/DBcc/Scc、JMP/JSR/RTS/RTR/RTE、TRAP/TRAPV/STOP/RESET/NOP/
+  ILLEGAL、LEA/PEA/LINK/UNLK/EXG/SWAP/EXT、MOVE SR/CCR/USP）をデコードする。
+  未定義の命令語や拡張語の途中で切れた命令は `.word $XXXX`（1 バイトしか無ければ
+  `.byte $XX`）に落とす。`prev`/`prevlist` は x86/6502/Z80 と同じ入口からの線形走査。
+- **CPU の判別と位置**: 拡張子 `.68k`/`.m68k`/`.68000` は 68000。ベクタ表の 4 バイト目
+  （32 ビットの PC）が 0x0100〜ファイル長なら入口をその PC にする。表示アドレス基準は 0。
+  Shift+F8 の巡回は M33 -> x86 -> 6502 -> Z80 -> 68000 -> M33。
+- **確かめたこと**:
+  - `scripts/test_disasm.py`: **67,409 OK / 0 NG**（ASan + UBSan + `-Wall -Wextra -Werror`）。
+    68000 の代表命令（公式命令・EA・分岐・DBcc・Scc・未定義・切れた命令）に加え、全 65,536
+    個の命令語を安全にデコードできること、`prev`/`prevlist`、CPU 判別・入口・基準・巡回を
+    確認。既存の 6502/x86/M33/Z80 の試験も維持。
+  - `scripts/make_locale.py --strict`: OK（画面の日本語文字列は増えていない）。
+  - `cppcheck --enable=warning,style src/filer/fdisasm.c`: 指摘 0 件。
+  - `ninja -C build sgnano` 成功、`scripts/check_sram_funcs.py build/sgnano.elf`: OK。
+  - `scripts/make_keysheet.py` を更新して `docs/sgnano_keys.pdf` を作り直した
+    （Shift+F8 の説明を `M33 / x86 / 6502 / Z80 / 68000` に）。
+- **未確認**: 実機 RP2350B での 68000 逆アセンブラ表示・CPU 巡回。今回はホスト試験と
+  ファームのビルドだけを確認した。68010 以降・FPU/MMU・未定義命令の見た目は対象外。
+
+
+## 2026-12-17 ファイラーの `.CSH` 実行・テキスト `.SGX` の終了表示（Rev01.182）
+
+- 2026-12-17 ユーザー指示: `.CSH` はファイラーからシェルスクリプトとして `sgsh` で実行する。
+  `src/filer/filer.c` の `open_file` / `open_shell_script`、`src/ruby/rbrun.c` の
+  `rb_open_shell_ex` / `rb_open_shell_script`、`src/ruby/rbrun.h`、`src/shell/sh_main.c` の
+  `sgsh_builtin_main`（argv[1] がファイルならスクリプトモード、フォルダなら対話）。
+  スクリプトのフォルダを初期フォルダにし、`source` して終了状態を返す。終了後は端末と実行時間を残して
+  「何かキー」で待ち、戻ったあと 29 行目に `RUN.CSH (sgsh) 実行 X.XXX 秒` を残す。
+  シェルからも `A:/.../foo.CSH` を直接実行できる（`shell_script_name`・`find_in_dir` に `.csh`）。
+- 外部 `.SGX` で終了時に画面モードがテキストのままのもの（M33 の crossbench `CROSSM33.SGX` など）は、
+  終了コード 0 でも端末を残して何かキーを待ち、実行時間を出す（`sgx_finish` の `console_sgx`）。
+  画面を変えたアプリ（Doom など）のすぐ戻る動きは変えない。終了画面の名前が同じ 2 つにならないよう重複を省く。
+- `.CSH` の中から `comrun` を呼ぶと、台本を読んだ exFAT・NTFS の 2MB キャッシュが PSRAM の空きを
+  2 つに割り、2.3MB の comrun 子が載らなかった（`[pmem] cannot allocate sgx program ... largest free 1873088 B`）。
+  `sgx_spawn_image` の先頭で `fs_cache_release()` を呼んでから子を載せるように修正（`src/sgx/sgx.c`）。
+  台本からの `RUN.CSH` → `comrun` が動く。
+- 実機確認（build `alpha3-2026.12.2+g032538d4-dirty`・SGX ABI 5.47・FILER Rev01.182、`lang=ja`、
+  `scripts/check_cores.sh` ok）:
+  - `CROSSM33.SGX` をファイラーから Enter → 端末に `RESULT PASS` ほかテキストベンチマーク出力、
+    29 行目 `CROSSM33.SGX  finished (0)  実行 0.049 秒 -- press any key`、キーで戻って 29 行目
+    `CROSSM33.SGX  実行 0.049 秒 ... SGNANO FILER Rev01.182`。
+  - `CROSS86/RUN.CSH` をファイラーから Enter → sgsh が `comrun A:/crossbench/CROSS86/CROSS86.COM` を走らせ、
+    `RESULT PASS`・`RUN CROSS86 done (status 0)`、29 行目
+    `RUN.CSH (sgsh)  finished (0)  実行 2.458 秒 -- press any key`、戻って
+    `RUN.CSH (sgsh)  実行 2.458 秒 ... Rev01.182`。
+  - ホスト: `scripts/test_sh.py` 67 scenes / 0 NG（`.CSH` 直接実行を追加）、
+    `scripts/test_crossbench.py` 75 OK / 0 NG、`scripts/test_sgcc.py` 235 OK / 0 NG。

@@ -21,6 +21,16 @@
 | [`fumit.md`](fumit.md) | 日本語ワープロ Fumit（Scrivener の日本版。エディット/レイアウト、IME、PDF（A4・ベクタ文字・複数頁・行の地図）。【追記 2026-12-04】PDF の予定は済み） |
 | [`pc98emu_core_sharing.md`](pc98emu_core_sharing.md) | PC-98 エミュレータと CPU コアの共有（システム側の記録。Core 0/1 の分担・`CORESTAT` の読み方・共有候補。PC エミュ側の開発メモと突き合わせる） |
 | [`pc98emu_native_display.md`](pc98emu_native_display.md) | pc98emu の sgnano ネイティブ 256色（モード 3）表示の設計。窓 `0xC00000`・ポート `0xE004`・PEGC ドライバからの変更点・必要なもの |
+| [`sgcc_x86.md`](sgcc_x86.md) / [`sgcc_6502.md`](sgcc_6502.md) / [`sgcc_z80.md`](sgcc_z80.md) | sgcc の x86（DOS .COM）・6502/65C02（CP/M-65 .COM）・Z80（CP/M-80 .COM）バックエンド |
+| [`sgcc_68000.md`](sgcc_68000.md) | sgcc の 68000 バックエンド（フラットイメージ＋固定ベクタ表、ビッグエンディアン、TRAP #15 モニター、-T 対応、cpu68000 で実行確認） |
+| [`sgcc_link.md`](sgcc_link.md) | sgcc のリンカースクリプト（`-T`、GNU ld 風サブセット）と `__attribute__((section("...")))`、M33（SGX）・CP/M-80/65・DOS .COM の配置制約、ベアメタル向け共通配置エンジン |
+| [`sgcc_c99.md`](sgcc_c99.md) | sgcc の C99 合致度の調査と直し（c-testsuite・自作の p テスト、見つけた問題の表と申し送り） |
+| [`sgcc_adversarial.md`](sgcc_adversarial.md) | sgcc の意地悪テスト項目案（全 92 項目＋追加、全 CPU で同じ動作を確かめる。レビュー結果反映済み） |
+| [`sgas_x86.md`](sgas_x86.md) / [`sgas_6502.md`](sgas_6502.md) / [`sgas_z80.md`](sgas_z80.md) | sgas の x86（8086/186/286 + x87）・6502/65C02（CP/M-65 .COM、--raw）・Z80（CP/M-80 .COM、--raw）バックエンド |
+| [`sgas_68000.md`](sgas_68000.md) | sgas の 68000 バックエンド（全公式命令・アドレッシング、GNU as と 281 命令一致、cpu68000 で実行確認） |
+| [`comrun.md`](comrun.md) | .COM の CPU エミュレーションハーネス（cpu_guess で x86/6502/65C02/Z80 を判別、標準入出力をタスクへ接続、ファーム組み込み） |
+| [`cpu_z80.md`](cpu_z80.md) | Z80 の共通 CPU 部品（NMOS/CMOS/U880/Z180・HD64180/R800/μPD9002、全命令・非公式フラグ・WZ/Q・割り込み、SingleStepTests/z80 とモデル別ユニットテストの確認） |
+| [`cpu_68000.md`](cpu_68000.md) | 68000 の共通 CPU 部品（全命令・例外・アドレスエラーの枠・STOP/割り込み・トレース、SingleStepTests/m68000 全 317,500 件一致とユニットテストの確認、サイクル数は粗い） |
 
 ## 書き足すとき
 

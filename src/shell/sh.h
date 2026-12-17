@@ -68,6 +68,8 @@ void term_scroll_up_bottom(
     void); // カーソルを最下行に置いて 1 行送る（上の行はバックログへ）
 void term_clear_to_backlog(
     void); // 画面の中身をバックログへ送ってから消す（clear）
+bool term_alt_enter(void); // 代替画面へ入る（現在の画面・カーソルを退避）
+void term_alt_leave(void); // 代替画面から戻る（退避した画面・カーソルを復元）
 void term_view_scroll(
     int lines); // バックログを見る（正で過去へ）。0 に戻すのは term_view_reset
 void term_view_reset(void);

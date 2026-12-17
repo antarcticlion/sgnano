@@ -55,7 +55,7 @@ function(sgnano_apply_linker_placement target)
     # キー・診断・ファイラー・FAT など、アプリ時間か起動時にしか動かないファイル。.text ごとフラッシュへ。
     # filer/filer*.c と ruby/rbrun*.c.o は、ファイルを分割しても新しい .o が同じ扱いになるようにしている。
     set(SGNANO_FLASH_FILES
-        usbdiag.c usbiso.c keys.c keys_usb.c app/diag.c testpattern.c filer/filer*.c filer/ftask.c filer/fchrome.c filer/ftext.c
+        usbdiag.c usbiso.c keys.c keys_usb.c app/diag.c testpattern.c filer/filer*.c filer/ftask.c filer/fchrome.c filer/ftext.c filer/fdisasm.c
         filer/flicense.c filer/fja.c filer/fstr.c sgx/sgx.c sgx/sgx_file_select.c sgx/sgx_char_select.c ipc/ipc.c sgx/sgx_fft.c sgx/sgx_store.c sgx/sgx_ovl_fw.c filer/fata.c filer/fadc.c filer/fclock.c filer/fedit.c filer/fsyntax.c
         filer/ime.c filer/imecand.c filer/imeheap.c filer/fcopy.c filer/ftree.c filer/fjob.c filer/fsmf.c filer/fshot.c filer/fsplit.c filer/fassoc.c filer/fmenu.c filer/fdrvfix.c filer/fstartup.c filer/fzm.c
         filer/zmodem.c filer/sgremote_work.c video/ddc.c video/mcursor.c app/banner.c app/banner_job.c audio/music/vgm_unpack.c app/rtc.c app/rtcsave.c net/ecm.c net/net.c
@@ -195,7 +195,7 @@ function(sgnano_apply_linker_placement target)
         "        *python/pyrun.c.o(.text* .rodata*)   /* sgnano: MicroPython runner (2026-10-30) */\n"
         "        *filer/filer*.c.o(.rodata*)   /* sgnano: filer screen tables (flash code, app time only; 2026-10-10, about 0.5 KB) */\n"
         "        *filer/fzm.c.o(.rodata*) *filer/zmodem.c.o(.rodata*)   /* sgnano: ZMODEM (the FB is hidden while it runs; 2026-10-16) */\n"
-        "        *filer/ftext.c.o(.rodata*) *filer/fchrome.c.o(.rodata*)   /* sgnano: viewer and screen frame tables (app time only; 2026-10-17) */\n"
+        "        *filer/ftext.c.o(.rodata*) *filer/fchrome.c.o(.rodata*) *filer/fdisasm.c.o(.rodata*)   /* sgnano: viewer and screen frame tables (app time only; 2026-10-17, disasm 2026-12-15) */\n"
         "${_rb_hot}"
         "        EXCLUDE_FILE(*sgnano-audio/* *third_party/ymfm/*) *third_party/*.o(.text* .rodata*)   /* sgnano: (not sgnano-audio / ymfm: the ymfm synthesis stays in SRAM, 2026-11-08) mruby/c, the compiler and Prism (SPEC_mruby.md; mode 1, no FB; 2026-10-11) */\n"
         "        *ruby/rbcore.c.o(.text* .rodata*) *ruby/rbrun*.c.o(.text* .rodata*) *ruby/rbterm.c.o(.text* .rodata*) *ruby/rblibc.c.o(.text* .rodata*) *ruby/rbfile.c.o(.text* .rodata*) *ruby/rbfs.c.o(.text* .rodata*) *ruby/rbpath.c.o(.text* .rodata*) *ruby/rbmachine.c.o(.text* .rodata*) *mrb/*.c.o(.text* .rodata*) *ruby/rbfh.c.o(.text* .rodata*) *libmruby.a:*(.text* .rodata*)   /* sgnano: Ruby runner, file I/O and Machine (and the mruby prototype) (rbtick.c and rbfsio.c stay in RAM) */\n"
@@ -205,6 +205,7 @@ function(sgnano_apply_linker_placement target)
         "        *(.rodata.flashcold.*)   /* sgnano: strings of the cold functions (only they use them; 2026-10-09, about 4 KB of SRAM) */\n"
         "        *sgcalc_image.c.o(.rodata*)   /* sgnano: the built-in SGCALC image stays in flash (2026-11-04) */\n"
         "        *tracker_image.c.o(.rodata*)   /* sgnano: the built-in SGNO TRACKER image stays in flash (2026-11-04) */\n"
+        "        *comrun_image.c.o(.rodata*)   /* sgnano: the built-in comrun image stays in flash (2026-12-15) */\n"
         "        *(.rodata.app_banner.str1.4) *(.rodata.edid_lines.str1.4) *(.rodata.edid_name.str1.4) *(.rodata.ddc_report.str1.4) *(.rodata.ddc_init.str1.4) *(.rodata.read_at.constprop.0.str1.4) *keys_usb.c.o(.rodata.storage_keys .rodata.usb_keys)   /* sgnano: boot banner, DDC and test-app key tables (2026-10-10, about 2.4 KB of SRAM) */\n"
         "        *timing.c.o(.rodata*.str1.*) *screen.c.o(.rodata*.str1.*)   /* sgnano: video strings used only at boot / by keys */\n"
         "        ${_cold_sections}  /* sgnano: cold code (keys, diagnostics, FAT) stays in flash */")

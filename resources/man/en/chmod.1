@@ -1,0 +1,21 @@
+CHMOD(1)                    sgnano User Commands                    CHMOD(1)
+
+NAME
+    chmod - change file mode bits (stub on FAT/exFAT)
+
+SYNOPSIS
+    chmod MODE FILE...
+
+DESCRIPTION
+    Stub command for POSIX script compatibility. FAT/exFAT filesystems do not
+    store Unix mode bits; returns exit status 0 without modification.
+    Reserved for future UFS/ext4 filesystem support.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    chmod 644 file.txt
+
+SEE ALSO
+    chown(1), chgrp(1), umask(1), man(1)

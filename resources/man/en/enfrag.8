@@ -1,0 +1,29 @@
+ENFRAG(8)             sgnano System Administration             ENFRAG(8)
+
+NAME
+    enfrag - fragment files on the S: system drive (test tool)
+
+SYNOPSIS
+    enfrag [--auto] [--hold]
+
+DESCRIPTION
+    enfrag is the counterpart of defrag(8).  It spreads multi-cluster
+    files across the S: drive to create fragmentation for testing the
+    defragmenter and filesystem.  It uses the firmware sysdisk API (ABI
+    3.2) and draws the cluster map in mode 7.
+
+KEYS
+    Enter / S   Start
+    R           Redraw
+    Q / Esc     Quit
+
+OPTIONS
+    --auto      Start immediately
+    --hold      Keep the final screen visible for 600 frames
+
+NOTES
+    This program modifies the file layout on S:.  Back up important files
+    first.  S:/sbin/enfrag.rb is the older Ruby implementation.
+
+SEE ALSO
+    defrag(8), sgsh(1)

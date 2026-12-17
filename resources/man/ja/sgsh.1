@@ -1,0 +1,57 @@
+SGSH(1)                    sgnano ユーザーコマンド                   SGSH(1)
+
+名前
+    sgsh - sgnano 用 csh サブセットシェル
+
+書式
+    sgsh（ファイラーから F6 / H / Shift+F6 で起動）
+
+説明
+    sgsh は sgnano に組み込まれた対話シェルです。csh 風のコマンド言語、
+    パイプライン、リダイレクト、コマンド履歴、Tab 補完、統一ジョブ制御、
+    および mruby / MicroPython / SG BASIC / SGX の複数インスタンス同時実行を
+    提供します。
+
+内蔵コマンド
+    移動・ファイル操作:
+        cd, pwd, ls, cat, head, tail, grep, wc, sort, uniq, tee, cp, mv, rm,
+        mkdir, rmdir, touch, chmod, find, stat, df, mount, umount, hexdump,
+        cpuguess
+    シェル・スクリプト:
+        echo, printf, set, unset, setenv, unsetenv, alias, unalias, source,
+        history, which, where, true, false, date, sleep, clear, help, exit
+    ジョブ制御:
+        jobs, fg, bg, resume, suspend, stop, ends, wait, start, detach
+    IPC・書庫:
+        ipcs, ipcrm, shm, mq, sem, zip, unzip, 7z, tar, gzip, bzip2, xz, lzma
+    CPU 判別:
+        cpuguess [file...]   プログラムバイナリの CPU を判別（x86 の DOS COM /
+                             6502 の CP/M-65 COM）。1 ファイルなら CPU 名だけ、
+                             複数なら「ファイル: CPU」を出力
+    外部コマンド（S:/bin, S:/sbin）:
+        more, less, man, mem, ps, defrag, enfrag, mplay, vgmplay, sidplay,
+        fumit, pdfview, pcemu, pc98emu
+
+パイプ・リダイレクト
+    cmd1 | cmd2         cmd1 の標準出力を cmd2 の標準入力へ渡す
+    cmd1 |& cmd2        標準出力と標準エラー出力の両方を次段へ渡す
+    cmd > file          標準出力をファイルへ上書き
+    cmd >> file         標準出力をファイルへ追記
+    cmd < file          ファイルから標準入力を読む
+
+キー操作
+    Tab                 コマンド名・ファイル名補完（2 回で一覧）
+    上 / 下             履歴検索
+    Ctrl-A / Ctrl-E     行頭 / 行末へ移動
+    Ctrl-C / Ctrl-Z     前面ジョブの中断 / 一時停止
+    Ctrl-D / exit       ファイラーへ戻る
+    PgUp / PgDn         バックログ表示（256 KB）
+
+例
+    ls -la | less
+    mem | more
+    man ls
+    cpuguess A:/TEST.COM
+
+関連項目
+    ls(1), more(1), less(1), man(1), mem(8), jobs(1), ipc(1), filer(1)

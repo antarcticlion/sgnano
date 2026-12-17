@@ -1,0 +1,25 @@
+PC98EMU(1)                  sgnano User Commands                  PC98EMU(1)
+
+NAME
+    pc98emu - NEC PC-9801SX emulator (preview)
+
+SYNOPSIS
+    pc98emu [-26k | -86] [config.e98 | fd.img]
+
+DESCRIPTION
+    Preview PC-9801SX compatible emulator (386SX, EGC/GRCG/PEGC graphics,
+    YM2608B/YM2203 FM/SSG/rhythm synthesis derived from NP2kai under MIT
+    license, PC-9801-86 PCM, self-contained HLE BIOS).
+
+    NOTE: Preview build. Intended for DOS (FreeDOS(98), etc.). Windows 3.1 is
+    not yet working properly. OS and disk images are not bundled.
+
+OPTIONS
+    -86         YM2608B (PC-9801-86) sound mode (default)
+    -26k        YM2203 (PC-9801-26K) sound mode
+
+KEYS
+    F12 / RSTOP Exit emulator and return to filer / shell
+
+SEE ALSO
+    pcemu(1), sgsh(1)

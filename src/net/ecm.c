@@ -333,24 +333,23 @@ static bool get_bufs(void) {
         ecm_d.rx_buf = NULL;
         ecm_d.rx_psram = false;
     }
-    // VGM の合成の貸せる区画は借りない（ずっと持つので、借りると曲を鳴らせなくなる。2026-12-05）。
-    // SRAM に入らなければ下の PSRAM へ
+    // 2026-12-14: LAN の送受信フレーム領域（10.3KB）は PSRAM のキャッシュ窓を優先する。
+    // 起動バナーのテキスト行の直下に SRAM で刺さると、SGX 実行時に SRAM を分断して
+    // ymfm.opl（18.9KB）等が FLASH fallback へ落ち、DOOM が極端に遅くなるため。
     vmem_lend_hold(true);
     if ((!ecm_d.rx_buf)) {
-        ecm_d.rx_buf = app_alloc_high(cap, 4, "lan rx");
-        if ((!ecm_d.rx_buf)) {
-            ecm_d.rx_buf = lan_psram(cap, "lan rx");
-            ecm_d.rx_psram = ((ecm_d.rx_buf != NULL));
-        }
+        ecm_d.rx_buf = lan_psram(cap, "lan rx");
+        ecm_d.rx_psram = ((ecm_d.rx_buf != NULL));
+        if ((!ecm_d.rx_buf))
+            ecm_d.rx_buf = app_alloc_high(cap, 4, "lan rx");
         ecm_d.rx_cap = ((ecm_d.rx_buf ? cap : 0u));
     }
     for (unsigned i = 0; (i < ECM_TXQ); (i++))
         if ((!E.txq[i])) {
-            E.txq[i] = app_alloc_high(ECM_FRAME_MAX, 4, "lan tx");
-            if ((!E.txq[i])) {
-                E.txq[i] = lan_psram(ECM_FRAME_MAX, "lan tx");
-                E.txq_psram[i] = ((E.txq[i] != NULL));
-            }
+            E.txq[i] = lan_psram(ECM_FRAME_MAX, "lan tx");
+            E.txq_psram[i] = ((E.txq[i] != NULL));
+            if ((!E.txq[i]))
+                E.txq[i] = app_alloc_high(ECM_FRAME_MAX, 4, "lan tx");
         }
     vmem_lend_hold(false);
     ecm_d.tx_buf = E.txq[0];

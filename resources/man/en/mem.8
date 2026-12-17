@@ -1,0 +1,44 @@
+MEM(8)                   sgnano System Administration                  MEM(8)
+
+NAME
+    mem - display memory summary and detailed arena block maps
+
+SYNOPSIS
+    mem [-q | -s | -p | -a | -g]
+
+DESCRIPTION
+    mem reports SRAM, PSRAM, application allocation (appmem), and sgsh shell
+    heap usage. By default it prints the summary followed by every block in
+    each arena (address range, size, alignment, type, and tag name) along with
+    fragmentation and guard-zone status.
+
+OPTIONS
+    (default)   Print summary and all arena details
+    -q, -b      Print summary only
+    -s          Print SRAM arena (vmem) blocks
+    -p          Print PSRAM arena (pmem) blocks
+    -a          Print appmem allocations
+    -g          Print sgsh shell heap blocks
+    -h, --help  Show usage summary
+
+ARENAS
+    SRAM arena (vmem):
+        RP2350B internal SRAM dynamic arena (~185 KB). Contains 'plane'
+        blocks (video/lowres/text/dynamic modules), 'fixed' blocks (aligned
+        buffers), and '(free)' gaps.
+    PSRAM arena (pmem):
+        8 MB external QSPI PSRAM arena (framebuffer pages, SGX images, heaps,
+        file caches, audio buffers).
+    appmem:
+        Active memory blocks tracked per running application.
+    sgsh heap:
+        Shell pool allocated from PSRAM, plus terminal backlog line count.
+
+EXAMPLES
+    mem | less
+    mem -q
+    mem -s
+    mem -p | more
+
+SEE ALSO
+    ps(1), less(1), more(1), sgsh(1)

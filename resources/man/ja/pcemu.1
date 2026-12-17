@@ -1,0 +1,23 @@
+PCEMU(1)                   sgnano ユーザーコマンド                  PCEMU(1)
+
+名前
+    pcemu - IBM PC/AT（386SX）エミュレータ（プレビュー版）
+
+書式
+    pcemu [config.epc | disk.img]
+    pcemu [-a fd0.img] [-b fd1.img] [-c hd0.img] [-d hd1.img] [-ram KB]
+
+説明
+    IBM PC/AT 互換エミュレータのプレビュー版です（386SX 仮定、自前 HLE BIOS・
+    VGA・PIC/PIT/8042/FDC/IDE・ネットワークドライブ対応）。引数なしで起動すると
+    共通ファイル選択ダイアログを開きます。
+
+    注意: プレビュー版（とりあえず動くだけのもの）です。使えるのは MS-DOS /
+    FreeDOS までで、Windows 3.1 はまだまともに動きません。OS やディスクイメージ
+    は同梱していないため、利用者が用意してください。
+
+キー操作
+    F12         エミュレータを終了してファイラー / シェルへ戻る
+
+関連項目
+    pc98emu(1), sgsh(1)

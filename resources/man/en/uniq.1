@@ -1,0 +1,21 @@
+UNIQ(1)                     sgnano User Commands                     UNIQ(1)
+
+NAME
+    uniq - report or omit repeated adjacent lines
+
+SYNOPSIS
+    uniq [-c] [-d] [-u] [FILE]
+
+DESCRIPTION
+    Filters adjacent matching lines from FILE or standard input.
+
+OPTIONS
+    -c      Prefix lines by the number of occurrences
+    -d      Only print duplicate lines
+    -u      Only print unique lines
+
+EXAMPLES
+    sort names.txt | uniq -c
+
+SEE ALSO
+    sort(1), comm(1), man(1)

@@ -1,0 +1,22 @@
+FOLD(1)                     sgnano User Commands                     FOLD(1)
+
+NAME
+    fold - wrap each input line to fit in specified width
+
+SYNOPSIS
+    fold [-w WIDTH] [-s] [-b] [FILE]
+
+DESCRIPTION
+    Wraps input lines from FILE or standard input to WIDTH columns
+    (default 80).
+
+OPTIONS
+    -w WIDTH    Use WIDTH columns instead of 80
+    -s          Accepted for compatibility
+    -b          Count bytes
+
+EXAMPLES
+    fold -w 40 long.txt
+
+SEE ALSO
+    fmt(1), expand(1), cut(1), man(1)

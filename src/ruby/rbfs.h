@@ -75,6 +75,18 @@ typedef void (*rbfs_entry_ex_fn)(const rbfs_entry_t *ent, void *user);
 rbfs_err_t rbfs_list_ex(const char *abs, rbfs_entry_ex_fn fn, void *user,
                         bool *truncated);
 bool rbfs_writable(const char *abs);
+// ドライブの総容量・空き容量・FS 名（2026-12-14、SGX ABI 5.44 drive_stat 用）
+typedef struct {
+    char letter;
+    uint8_t type;
+    bool ready;
+    bool writable;
+    uint64_t total_bytes;
+    uint64_t free_bytes;
+    char fs_name[12];
+    char label[40];
+} rbfs_drive_stat_t;
+rbfs_err_t rbfs_drive_stat(char letter, rbfs_drive_stat_t *out);
 // 好きな位置から読む（2026-10-24、Doom の WAD のため）。開くとき鎖を 1 度たどって置き場の一覧を作り、読むときはそこから直に読む
 // （SRAM の受け場 16KB で区切り、最後に読んだ所は覚えておく）。いまは FAT（USB ストレージ・フロッピー・S:）だけ。どのタスクからでも
 #include "input/usbfat.h"

@@ -1,0 +1,23 @@
+ID(1)                       sgnano User Commands                       ID(1)
+
+NAME
+    id - print user and group IDs
+
+SYNOPSIS
+    id [-u|-g|-G] [-n]
+
+DESCRIPTION
+    Prints identity information for the single-user sgnano environment
+    (uid=0(sgnano) gid=0(sgnano)).
+
+OPTIONS
+    -u      Print only user ID
+    -g, -G  Print only group ID
+    -n      Print name instead of number (with -u/-g)
+
+EXAMPLES
+    id
+    id -un
+
+SEE ALSO
+    logname(1), who(1), uname(1), man(1)

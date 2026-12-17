@@ -12,6 +12,7 @@
 #include <string.h>
 #include "tusb.h"
 #include "host/hcd.h"
+#include "host/hub.h"
 #include "host/usbh_pvt.h" // usbh_edpt_busy（ハブの見張りの張り直し、2026-10-23）
 #include "class/hid/hid_host.h" // tuh_hid_interface_protocol（STALL した HID の種類を見る。2026-11-05）
 #include "pico/time.h"
@@ -368,6 +369,7 @@ void __wrap_hcd_event_handler(hcd_event_t const *event, bool in_isr) {
     // 失敗のまま渡すと TinyUSB は addr 0 に SET_ADDRESS を出し直し、機器はもう 0 に居ないので
     // 永久に戻らない。SET_ADDRESS の失敗は成功に変え、次の GET_DESCRIPTOR を新しいアドレスへ
     // 出させる。そこでも答えなければ列挙は普通に失敗する（usbh がポートをリセットしてやり直す）。
+    hcd_event_t ok;
     if (((((((((event->event_id == HCD_EVENT_XFER_COMPLETE) &&
                (!event->dev_addr)) &&
               ((event->xfer_complete.ep_addr == 0x80u) ||
@@ -378,7 +380,7 @@ void __wrap_hcd_event_handler(hcd_event_t const *event, bool in_isr) {
           (usbfix_setup_last[1] == 0x05)) &&
          (usbfix_setup_last[0] == 0x00))) {
         const uint8_t new_addr = usbfix_setup_last[2];
-        hcd_event_t ok = (*event);
+        ok = (*event);
         ok.xfer_complete.result = XFER_RESULT_SUCCESS;
         usbfix_setaddr_ignored++;
         // ここは HCD の割り込みの中のことがある（in_isr）。printf（stdio の排他）と sgnano_usb_log（排他なし）は
@@ -569,6 +571,116 @@ void usbfix_config_skip_poll(void) {
 static uint32_t hub_idle_since[CFG_TUH_HUB];
 static uint32_t hub_idle_poll_ms;
 
+// ---- ハブの放置ポート自動救済（2026-12-14）----
+// 1A40:0101 等のハブで、複数ポートの接続変化が重なった際に後続ポート（port 3/4 等）が
+// CONNECTED=1, ENABLED=0, change=0001 のまま割り込み端点で再通知されず放置されることがある。
+// 列挙が落ち着いた後に GET_PORT_STATUS で 1 ポートずつ確認し、CONNECTED && !ENABLED の
+// ポートを自動的にポートリセット + DEVICE_ATTACH で救済する（各ポート最大 2 回まで）。
+#define HUB_SWEEP_PORTS 4u
+#define HUB_SWEEP_MAX_TRIES 2u
+#define HUB_SWEEP_ATTACH_QUIET_MS 2500u
+#define HUB_SWEEP_STEP_MS 400u
+
+static hub_port_status_response_t hub_sweep_buf;
+static bool hub_sweep_busy;
+static uint32_t hub_sweep_busy_ms;
+static uint8_t hub_sweep_hub;
+static uint8_t hub_sweep_port;
+static uint8_t hub_sweep_next_idx;
+static uint8_t hub_sweep_next_port = 1u;
+static uint32_t hub_sweep_at_ms;
+static uint8_t hub_sweep_tries[CFG_TUH_HUB][HUB_SWEEP_PORTS];
+
+static void hub_sweep_reset_done(tuh_xfer_t *xfer) {
+    const uint8_t h = hub_sweep_hub;
+    const uint8_t p = hub_sweep_port;
+    hub_sweep_busy = false;
+    if ((xfer->result != XFER_RESULT_SUCCESS)) {
+        printf("[fix] hub %u port %u: auto-reset failed (%u)\n", h, p,
+               (unsigned)xfer->result);
+        return;
+    }
+    hcd_event_t ev = {
+        .rhport = usbh_get_rhport(xfer->daddr),
+        .event_id = HCD_EVENT_DEVICE_ATTACH,
+        .connection = {.hub_addr = xfer->daddr, .hub_port = p},
+    };
+    printf("[fix] hub %u port %u: auto-reset OK -- submitting DEVICE_ATTACH\n",
+           h, p);
+    hcd_event_handler((&ev), false);
+}
+
+static void hub_sweep_status_done(tuh_xfer_t *xfer) {
+    const uint8_t h = hub_sweep_hub;
+    const uint8_t p = hub_sweep_port;
+    if (((xfer->result != XFER_RESULT_SUCCESS) || (xfer->actual_len < 4u))) {
+        hub_sweep_busy = false;
+        return;
+    }
+    const hub_port_status_response_t st = hub_sweep_buf;
+    if ((((st.status.value & 0x0001u) != 0u) &&
+         ((st.status.value & 0x0002u) == 0u))) {
+        const uint8_t hidx = (uint8_t)(h - (CFG_TUH_DEVICE_MAX + 1u));
+        if (((hidx < CFG_TUH_HUB) && ((p >= 1u) && (p <= HUB_SWEEP_PORTS))) &&
+            (hub_sweep_tries[hidx][(p - 1u)] < HUB_SWEEP_MAX_TRIES)) {
+            hub_sweep_tries[hidx][(p - 1u)]++;
+            printf(
+                "[fix] hub %u port %u: connected but disabled (status=%04x change=%04x) -- auto-resetting (%u/%u)\n",
+                h, p, (unsigned)st.status.value, (unsigned)st.change.value,
+                (unsigned)hub_sweep_tries[hidx][(p - 1u)],
+                (unsigned)HUB_SWEEP_MAX_TRIES);
+            if (hub_port_reset(h, p, hub_sweep_reset_done, 0))
+                return;
+        }
+    }
+    hub_sweep_busy = false;
+}
+
+static void hub_sweep_poll(uint32_t now) {
+    for (uint8_t idx = 0; (idx < CFG_TUH_HUB); (idx++)) {
+        const uint8_t a = (uint8_t)((CFG_TUH_DEVICE_MAX + 1u) + idx);
+        if ((!tuh_mounted(a)))
+            memset(hub_sweep_tries[idx], 0, sizeof hub_sweep_tries[idx]);
+    }
+    if (hub_sweep_busy) {
+        if (((uint32_t)(now - hub_sweep_busy_ms) < 3000u))
+            return;
+        hub_sweep_busy = false;
+    }
+    if ((usblog_attach_ms &&
+         ((uint32_t)(now - usblog_attach_ms) < HUB_SWEEP_ATTACH_QUIET_MS)))
+        return;
+    if (((int32_t)(now - hub_sweep_at_ms) < 0))
+        return;
+
+    for (unsigned step = 0; (step < (CFG_TUH_HUB * HUB_SWEEP_PORTS));
+         (step++)) {
+        const uint8_t idx = hub_sweep_next_idx;
+        const uint8_t port = hub_sweep_next_port;
+        if ((++hub_sweep_next_port > HUB_SWEEP_PORTS)) {
+            hub_sweep_next_port = 1u;
+            if ((++hub_sweep_next_idx >= CFG_TUH_HUB))
+                hub_sweep_next_idx = 0;
+        }
+        const uint8_t a = (uint8_t)((CFG_TUH_DEVICE_MAX + 1u) + idx);
+        if ((!tuh_mounted(a)))
+            continue;
+        if ((hub_sweep_tries[idx][(port - 1u)] >= HUB_SWEEP_MAX_TRIES))
+            continue;
+        hub_sweep_hub = a;
+        hub_sweep_port = port;
+        hub_sweep_busy = true;
+        hub_sweep_busy_ms = now;
+        hub_sweep_at_ms = (now + HUB_SWEEP_STEP_MS);
+        if ((!hub_port_get_status(a, port, (&hub_sweep_buf),
+                                  hub_sweep_status_done, 0))) {
+            hub_sweep_busy = false;
+        }
+        return;
+    }
+    hub_sweep_at_ms = (now + 2000u);
+}
+
 void usbfix_hub_rearm_poll(void) {
     if (setaddr_note) { // 割り込みの中で控えた SET_ADDRESS の救済をここで出す（監査 H2）
         setaddr_note = false;
@@ -620,6 +732,7 @@ void usbfix_hub_rearm_poll(void) {
             }
         }
     }
+    hub_sweep_poll(now);
     if (((int32_t)(now - hub_idle_poll_ms) < 0))
         return;
     hub_idle_poll_ms = ((now + 500u));

@@ -54,6 +54,10 @@ static struct {
     volatile bool
         got; // コマンドの完了が届いた（usbpart_got が立てる。usbpart_poll が処理する）
     volatile bool got_ok;
+#ifdef PICO_ON_DEVICE
+    volatile uint8_t got_status;
+    volatile uint32_t got_residue;
+#endif
     scsi_read_capacity10_resp_t cap;
     uint32_t ms;          // いまのコマンドを出した時刻
     uint32_t retry_at;    // 次の出し直しの時刻（口が塞がっているとき）
@@ -84,6 +88,10 @@ __not_in_flash_func(usbpart_got)(uint8_t daddr,
     if ((!S.active))
         return true;
     S.got_ok = ((cb->csw->status == 0));
+#ifdef PICO_ON_DEVICE
+    S.got_status = cb->csw->status;
+    S.got_residue = cb->csw->data_residue;
+#endif
     S.got = true;
     return true;
 }
@@ -452,13 +460,27 @@ static void cap_done(bool ok) {
     }
     const uint32_t last = tu_ntohl(S.cap.last_lba),
                    bsize = tu_ntohl(S.cap.block_size);
-    usbmsc_set_capacity(S.msc, (last + 1u), bsize);
-    S.k = msc512_factor(
+    const uint8_t k = msc512_factor(
         bsize); // 512・1024・2048 B/セクタ（MO は 2048、2026-10-17）
-    if ((!S.k)) {
-        finish();
-        return;
-    } // ほかの大きさは扱わない（区画 0 個）
+    if ((k && (last > 0u))) {
+        const uint32_t blocks =
+            ((last == 0xFFFFFFFFu) ? 0xFFFFFFFFu : (last + 1u));
+        usbmsc_set_capacity(S.msc, blocks, bsize);
+        S.k = k;
+    } else {
+        // 2026-12-14: 0411:00A8 等が再 READ_CAPACITY で異常値（bsize=0x1F000000 等）を
+        // 返したとき、マウント時の正常なジオメトリを壊さずそのまま使う。
+        const usbmsc_t *m = usbmsc_get(S.msc);
+        const uint8_t mk = ((m && m->block_count) ? msc512_factor(m->block_size) : 0u);
+        if ((!mk)) {
+            finish();
+            return;
+        }
+        printf("[part] msc%u: bad re-cap (last=%08lx bsize=%08lx), keeping %lu x %lu\n",
+               S.msc, (unsigned long)last, (unsigned long)bsize,
+               (unsigned long)m->block_count, (unsigned long)m->block_size);
+        S.k = mk;
+    }
     read_sec(0, STEP_MBR);
 }
 
@@ -474,9 +496,10 @@ static void read_done(bool ok) {
     if ((!ok)) {      // 読めなかった段は少しやり直し、それでも駄目なら飛ばす
 #ifdef PICO_ON_DEVICE // 実機の診断のログ（ホストの試しは出力を読むので出さない）
         printf(
-            "[part] msc%u addr %u: step %u failed (partition %u, retry %u/3)\n",
+            "[part] msc%u addr %u: step %u failed (partition %u, retry %u/3, csw=%u res=%lu)\n",
             (unsigned)S.msc, (unsigned)S.daddr, (unsigned)S.step,
-            (unsigned)S.probe, (unsigned)S.step_retry);
+            (unsigned)S.probe, (unsigned)S.step_retry,
+            (unsigned)S.got_status, (unsigned long)S.got_residue);
 #endif
         if (((S.step_retry < 3u) && (!step_is_capacity(S.step)))) {
             S.step_retry++;
@@ -619,7 +642,16 @@ void usbpart_poll(bool io_idle) {
         D[i].daddr = m->daddr;
         D[i].n = 0;
         D[i].scheme = PSCHEME_NONE;
-        read_cap(STEP_CAP);
+        // 2026-12-14: マウント時に既に正常なジオメトリ（block_count > 0 かつ 512/1024/2048 B）が
+        // 取れている場合は不要な再 READ_CAPACITY を送らず直接 MBR を読む（0411:00A8 等が再 READ_CAPACITY で
+        // BOT 同期ズレを起こして ready=0 / 0 blocks になるのを防ぐ）。
+        const uint8_t mk = (m->block_count ? msc512_factor(m->block_size) : 0u);
+        if (mk) {
+            S.k = mk;
+            read_sec(0, STEP_MBR);
+        } else {
+            read_cap(STEP_CAP);
+        }
         return;
     }
 }

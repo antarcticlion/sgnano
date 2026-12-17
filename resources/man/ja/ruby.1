@@ -1,0 +1,21 @@
+RUBY(1)                    sgnano ユーザーコマンド                   RUBY(1)
+
+名前
+    ruby, mruby, mrbc - mruby 4.0.0 処理系とバイトコードコンパイラ
+
+書式
+    ruby [-e code] [file.rb | file.mrb] [args...]
+    mrbc [-o out.mrb] file.rb
+
+説明
+    sgnano 上で mruby 4.0.0 スクリプトやコンパイル済み .mrb を実行します。
+    Machine・Sound・MIDI・GPIO・PIO2・ADC・File/Dir/IO・Socket・Archive・IPC
+    の各 API を利用でき、sgsh 上で最大 4 本まで同時実行できます。
+
+例
+    ruby -e "puts 1 + 2"
+    ruby hello.rb &
+    mrbc app.rb
+
+関連項目
+    python(1), sgbasic(1), jobs(1), sgsh(1)

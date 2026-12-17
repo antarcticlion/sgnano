@@ -30,11 +30,11 @@ enum {
     S_CLEAR_STATUS,
     S_STATUS_AGAIN,
     S_SENSE,
+    S_SHORT,
     S_DONE,
     S_RESET,
     S_RESET_IN,
-    S_RESET_OUT,
-    S_SHORT
+    S_RESET_OUT
 };
 #define HALT_CHECK_MS                                                          \
     300u // データ段・CSW の待ちがこれを超えたら、bulk IN が止まっていないかを機器に聞く

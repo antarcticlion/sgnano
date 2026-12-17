@@ -1,0 +1,42 @@
+VGMPLAY(1)                sgnano ユーザーコマンド                  VGMPLAY(1)
+
+名前
+    vgmplay - VGM / VGZ プレイヤーと WAV 書き出し
+
+書式
+    vgmplay [-loop] [-text] <file.vgm|.vgz>
+    vgmplay -wav [out.wav] <file.vgm|.vgz>
+    vgmplay -bench <file.vgm|.vgz>
+    vgmplay -test <seconds> <dir>
+
+説明
+    vgmplay はファームの音楽エンジンを使って VGM / VGZ を鳴らします
+    （音源は SGX の音楽 API で鳴り、動的モジュールは必要に応じて SRAM に
+    載ります）。モード 7 のスペクトラムを表示し、-text では文字だけの
+    画面になります。ふだんはファイラーの内蔵 fvgm が VGM / VGZ を鳴らし、
+    vgmplay は WAV 書き出しと計測用に残しています。
+
+オプション
+    -loop       繰り返し再生する
+    -text       文字だけの画面
+    -wav [out.wav] <in>
+                96 kHz / 24 bit の WAV に書き出す（出力名を省くと入力と
+                同じ名前の .wav）
+    -bench <in> 再生の負荷を計測する
+    -test <秒> <フォルダ>
+                <フォルダ>の .vgm/.vgz を <秒> ずつ鳴らして VGMTEST を
+                ログに出す
+    -local      ファームの音楽 API ではなく、このプログラムに内蔵した
+                エンジンで鳴らす
+
+キー（再生時）
+    Space       一時停止 / 再開
+    L           繰り返し再生の切り替え
+    Esc         終了
+
+制限
+    ファームが対応していない音源は unsupported と表示されます。VGM の
+    書き出しには対応していません。
+
+関連
+    mplay(1), smf2vgm(1), sidplay(1), wav2mp3(1), sgsh(1)

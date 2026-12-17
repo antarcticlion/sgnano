@@ -125,6 +125,34 @@ uint32_t sh_mem_free_bytes(void) {
 uint32_t sh_mem_total_bytes(void) {
     return pool_size;
 }
+uint32_t sh_mem_walk(sgx_mem_block_t *out, uint32_t max, uint32_t *base_out,
+                     uint32_t *limit_out) {
+    if (base_out)
+        *base_out = (uint32_t)(uintptr_t)pool;
+    if (limit_out)
+        *limit_out = (uint32_t)(pool ? ((uintptr_t)pool + pool_size) : 0u);
+    if (((!pool) || (!pool_size)))
+        return 0;
+    uint32_t total = 0;
+    uint32_t off = 0;
+    while ((off < pool_size)) {
+        const hdr_t *h = (const hdr_t *)(pool + off);
+        if (((h->size < sizeof(hdr_t)) || ((off + h->size) > pool_size)))
+            break;
+        if ((out && (total < max))) {
+            sgx_mem_block_t *e = (&out[total]);
+            memset(e, 0, sizeof *e);
+            e->addr = (uint32_t)(uintptr_t)(pool + off);
+            e->size = h->size;
+            e->kind = (uint16_t)(h->used ? SGX_MEM_BLK_USED : SGX_MEM_BLK_FREE);
+            snprintf(e->name, sizeof e->name, "%s",
+                     (h->used ? "used" : "(free)"));
+        }
+        total++;
+        off += h->size;
+    }
+    return total;
+}
 
 // ---- 伸びる文字列 ----
 void sb_add(sbuf_t *b, const char *s, uint32_t n) {

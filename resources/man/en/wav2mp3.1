@@ -1,0 +1,34 @@
+WAV2MP3(1)                  sgnano User Commands                  WAV2MP3(1)
+
+NAME
+    wav2mp3 - convert WAV / VGM / VGZ to MP3 with LAME
+
+SYNOPSIS
+    wav2mp3 <in.wav|in.vgm|in.vgz> [out.mp3] [--bitrate kbps] [-q 0..9] [--mono]
+
+DESCRIPTION
+    wav2mp3 encodes PCM WAV or firmware-rendered VGM/VGZ to MP3 using LAME
+    3.100.  If the output name is omitted, the input name with .mp3 is
+    used in the same folder.  Output to S: is not recommended for large
+    files; use an external drive.
+
+    WAV input may be 8/16/24/32-bit PCM or 32-bit float, mono or stereo,
+    at 32 / 44.1 / 48 kHz; 88.2 / 96 / 176.4 / 192 kHz is halved.  VGM/VGZ
+    is rendered once by the firmware at 44.1 kHz / 16 bit stereo.
+
+OPTIONS
+    --bitrate KBPS  CBR bitrate (default 320)
+    -q N            LAME quality, 0 (best) .. 9 (fastest), default 3
+    --mono          Encode mono
+    -h, --help      Show usage
+
+KEYS
+    Esc             Cancel conversion and remove the partial output
+
+EXAMPLES
+    wav2mp3 A:/song.wav A:/song.mp3
+    wav2mp3 A:/music.vgz A:/music.mp3 --bitrate 320
+    wav2mp3 A:/voice.wav --mono -q 5
+
+SEE ALSO
+    mplay(1), sidplay(1), vgmplay(1), sgsh(1)

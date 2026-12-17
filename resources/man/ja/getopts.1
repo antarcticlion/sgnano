@@ -1,0 +1,23 @@
+GETOPTS(1)                sgnano ユーザーコマンド                 GETOPTS(1)
+
+名前
+    getopts - シェルスクリプトでオプション引数を解析する（ビルトイン）
+
+書式
+    getopts OPTSTRING NAME [ARGS...]
+
+説明
+    短いオプションを 1 文字ずつ解析して変数 NAME へ代入し、OPTIND と OPTARG を
+    更新します。OPTSTRING の先頭に ':' を置くとエラー出力を抑止します。
+    ARGS を省略すると $argv を対象にします。
+
+オプション
+    OPTSTRING   オプション文字の並び（引数を取る文字の後ろに ':'）
+    NAME        取得したオプション文字を受け取る変数名（終了/誤りは '?'）
+
+例
+    set OPTIND = 1
+    getopts 'ab:c' opt -a -b val
+
+関連項目
+    sgsh(1), test(1), read(1), man(1)

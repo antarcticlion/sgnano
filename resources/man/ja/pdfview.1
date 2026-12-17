@@ -1,0 +1,42 @@
+PDFVIEW(1)                sgnano ユーザーコマンド                 PDFVIEW(1)
+
+名前
+    pdfview - sgnano ネイティブの PDF ビュアー
+
+書式
+    pdfview <file.pdf>
+
+説明
+    pdfview は PDF の頁を 640x480 の RGB555 フレームバッファへ描き、
+    アナログ RGB 出力に表示します。空の利用者パスワードの暗号化 PDF
+    （R2〜R4、RC4/AES-128）、埋め込み TrueType・CFF・CID フォント、
+    JPEG・生画像、Flate/LZW/ASCII85/ASCIIHex/RLE の圧縮、アンチ
+    エイリアス付きの図形描画に対応します。ファイラーからは
+    FileTypes.cfg の pdf = S:/bin/pdfview.sgx %f で .pdf を開けます。
+
+    頁は必要なときに読み込むので、大きな文書もすぐに開けます。描画中に
+    キーを押すと描くのを止められます。
+
+キー
+    PgDn / Space        次の頁
+    PgUp / BS           前の頁
+    Home / End          最初 / 最後の頁
+    ↑ / ↓               上下スクロール（48 px）
+    ← / →               左右スクロール（48 px）
+    + / ;               拡大（頁全体 -> 幅に合わせる -> 1.5 倍）
+    -                   縮小
+    r                   現在の頁を描き直す
+    Esc / q             終了
+
+制限
+    パスワード付き PDF、AES-256（R5/R6）、古典 Type1（FontFile）の
+    埋め込みフォント、埋め込まれていない標準フォントは表示できません。
+    1 画像の画素数は 1,600 万まで。任意のパスによるクリップ、線端・
+    結合の形状は簡略化されます。
+
+例
+    pdfview S:/Documents/manual.pdf
+    pdfview A:/Books/book.pdf
+
+関連
+    fumit(1), man(1), sgsh(1)

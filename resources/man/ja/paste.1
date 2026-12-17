@@ -1,0 +1,20 @@
+PASTE(1)                  sgnano ユーザーコマンド                   PASTE(1)
+
+名前
+    paste - 複数ファイルの対応する行を横に結合する
+
+書式
+    paste [-d DELIM] FILE...
+
+説明
+    複数のファイルから同じ行番号の行を取り出し、DELIM（既定はタブ）でつないで
+    出力します。
+
+オプション
+    -d DELIM    区切り文字を指定する（既定はタブ）
+
+例
+    paste -d : names.txt scores.txt
+
+関連項目
+    cut(1), comm(1), man(1)

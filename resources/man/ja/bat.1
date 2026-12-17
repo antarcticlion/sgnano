@@ -1,0 +1,41 @@
+BAT(1)                    sgnano ユーザーコマンド                     BAT(1)
+
+名前
+    bat - シンタックスハイライト・内蔵ページャ付き cat
+
+書式
+    bat [オプション] [ファイル...]
+
+説明
+    bat はファイルまたは標準入力を、シンタックスハイライト・行番号・ヘッダ
+    枠付きで表示します。C/C++、Python、Ruby、SG BASIC、Shell (sh/csh)、
+    JSON、Markdown、Make/CMake、INI/CFG に対応しています。
+    対話端末への出力で 1 画面を超える場合、自動的に sgcurses 製ページャが
+    起動します（パイプ出力時は自動で無効化されます）。
+
+オプション
+    -n, --number              行番号のみ表示（ヘッダ枠なし）
+    -p, --plain               プレーン表示（-pp で自動ページャも無効化）
+    -l, --language <lang>     言語を明示指定 (c, py, rb, bas, sh, json,
+                              md, make, ini, plain)
+    -r, --line-range <M:N>    M 行目から N 行目までを表示 (1 始まり)
+    --paging=auto|always|never
+                              内蔵ページャの動作指定（既定: auto）
+    --color=auto|always|never カラー出力の指定（既定: auto）
+    -h, --help                ヘルプを表示
+
+ページャ操作
+    j/k, Up/Down    1 行スクロール
+    Space, PgDn, f  次ページ
+    b, PgUp         前ページ
+    Left/Right, h/l 横スクロール
+    g / G           先頭 / 末尾へ移動
+    q / ESC         終了
+
+使用例
+    bat hello.c
+    bat -n -r 10:30 main.c
+    cat data.json | bat -l json --paging=never
+
+関連項目
+    cat(1), less(1), more(1), man(1)

@@ -1819,6 +1819,12 @@ bool usbfat_free(usbfat_write_done_fn done) {
 uint64_t usbfat_free_result(void) {
     return 0;
 }
+uint64_t usbfat_total_result(void) {
+    return 0;
+}
+uint8_t usbfat_fat_bits(void) {
+    return 0;
+}
 #endif
 
 // 起動時に名前・一覧の作業領域を取っておく（2026-11-13、#78）。上の端から（下の大きな空きを割らない）

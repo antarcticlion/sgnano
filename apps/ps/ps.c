@@ -60,5 +60,9 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv) {
     snprintf(b, sizeof b, "%lu task%s\n", (unsigned long)total,
              ((total == 1) ? "" : "s"));
     out(b);
+    if ((api->run_context && (api->run_context() == SGX_RUN_FILER))) {
+        out("\n-- press any key to return --");
+        (void)api->key(true);
+    }
     return 0;
 }

@@ -1,0 +1,23 @@
+DU(1)                       sgnano User Commands                       DU(1)
+
+NAME
+    du - estimate file space usage
+
+SYNOPSIS
+    du [-s] [-a] [-h|-k] [PATH...]
+
+DESCRIPTION
+    Recursively sums file sizes under each PATH (default '.').
+
+OPTIONS
+    -s      Display only a total for each argument
+    -a      Display counts for all files, not just directories
+    -h      Human-readable sizes (B/K/M)
+    -k      Sizes in 1K blocks (default)
+
+EXAMPLES
+    du -s -h A:/man
+    du -a S:/bin
+
+SEE ALSO
+    df(1), find(1), ls(1), man(1)

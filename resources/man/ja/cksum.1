@@ -1,0 +1,21 @@
+CKSUM(1)                  sgnano ユーザーコマンド                   CKSUM(1)
+
+名前
+    cksum - POSIX CRC-32 チェックサムとバイト数を計算する
+
+書式
+    cksum [FILE...]
+
+説明
+    各ファイルまたは標準入力について、POSIX 標準 CRC-32 チェックサム
+    （多項式 0x04C11DB7）とバイト数を計算して表示します。
+
+オプション
+    (なし)
+
+例
+    echo hello | cksum
+    cksum S:/bin/awk.sgx
+
+関連項目
+    cmp(1), od(1), man(1)

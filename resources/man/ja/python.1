@@ -1,0 +1,19 @@
+PYTHON(1)                  sgnano ユーザーコマンド                 PYTHON(1)
+
+名前
+    python, python3 - MicroPython 1.29.0 処理系
+
+書式
+    python [-c code] [file.py] [args...]
+
+説明
+    RP2350 の倍精度浮動小数点（DCP）と sgnano ハードウェアモジュール
+    （machine・sound・fft・socket・json・hashlib・ipc・archive）を備えた
+    MicroPython 1.29.0 を実行します。sgsh 上で最大 4 本まで同時実行できます。
+
+例
+    python -c "import machine; print(machine.ms())"
+    python demo.py
+
+関連項目
+    ruby(1), sgbasic(1), jobs(1), sgsh(1)

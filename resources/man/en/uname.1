@@ -1,0 +1,25 @@
+UNAME(1)                    sgnano User Commands                    UNAME(1)
+
+NAME
+    uname - print system information
+
+SYNOPSIS
+    uname [-a|-s|-n|-r|-v|-m|-p|-o]
+
+DESCRIPTION
+    Prints sgnano system, kernel/RTOS, and hardware (RP2350B) information.
+
+OPTIONS
+    -a      Print all information
+    -s      System name (sgnano)
+    -n      Node name
+    -r / -v Release / RTOS version
+    -m, -p  Machine hardware (RP2350B)
+    -o      Operating system (sgnano/RP2350)
+
+EXAMPLES
+    uname -a
+    uname -m
+
+SEE ALSO
+    id(1), who(1), mem(8), man(1)

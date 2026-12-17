@@ -1,0 +1,21 @@
+CKSUM(1)                    sgnano User Commands                    CKSUM(1)
+
+NAME
+    cksum - compute POSIX CRC-32 checksum and byte count
+
+SYNOPSIS
+    cksum [FILE...]
+
+DESCRIPTION
+    Computes the POSIX CRC-32 checksum (polynomial 0x04C11DB7) and byte count
+    for each FILE or standard input.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    echo hello | cksum
+    cksum S:/bin/awk.sgx
+
+SEE ALSO
+    cmp(1), od(1), man(1)

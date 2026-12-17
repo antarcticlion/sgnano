@@ -1,0 +1,21 @@
+CHMOD(1)                  sgnano ユーザーコマンド                   CHMOD(1)
+
+名前
+    chmod - ファイルのアクセス権限を変更する（FAT/exFAT ではスタブ）
+
+書式
+    chmod MODE FILE...
+
+説明
+    POSIX スクリプト互換のためのスタブです。FAT/exFAT 系では Unix 権限ビットを
+    持たないため何も変更せず終了ステータス 0 を返します。将来の UFS/ext4
+    サポート時に本実装予定。
+
+オプション
+    (なし)
+
+例
+    chmod 644 file.txt
+
+関連項目
+    chown(1), chgrp(1), umask(1), man(1)

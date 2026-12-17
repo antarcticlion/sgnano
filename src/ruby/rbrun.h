@@ -41,6 +41,10 @@ bool rb_open_repl(const rb_run_opts_t *opts, const char **why);
 bool rb_open_shell(
     const char **
         why); // シェル sgsh（2026-11-01、src/shell/）   // 対話（ファイルを読まない。2026-10-30）
+bool rb_open_shell_script(
+    const char *abs, const char *name,
+    const char **
+        why); // .CSH のスクリプトを sgsh で走らせる（2026-12-17）
 // シェル sgsh の子（2026-11-24: 複数インスタンス対応。詳細は rbchild.h）
 bool rb_active(void);
 bool rb_app_time(

@@ -328,19 +328,31 @@ PC/AT の `INT 10h/13h/15h/16h`、POST/セットアップ、ビープ、メモ�
 
 ## 12. 出所・ライセンス
 
-- **NP2kai からの移植を含む**（2026-12-13 に確かめて書き直した。12-06 の監査のあと、12-09 の `67ddbbec` で入った）:
+- **NP2kai からの移植・由来のコードを含む**（2026-12-13 に EGC を確かめて書き直し、2026-12-15 に音源合成の範囲を追記した）:
   - `egc.c` の EGC のシフト・ブロック転送（`egcshift`・`egcsftb_*`・`egcsftw_*`・`bytemask_u0/u1/d0/d1`）は、
     NP2kai（<https://github.com/AZO234/NP2kai>、**MIT**、Copyright (c) 2017 AZO。元は Neko Project II、作者 yui 氏）の
     `mem/memegc.c` を移植したもの。関数・表・状態の組の形は元と同じ（書き方だけ直した）。
   - `egc.c` の 16 ビットの読み書き（`egc_write_word`・`pc98_egc_word_rd`）も、同じファイルの `egc_writeword` /
     `egc_readword` の流れを移植したもの。
+  - `opna_synth.c` の YM2608B/YM2203 音源合成部（FM 4 オペレータ 6ch/3ch、SSG 3ch、ADPCM-A リズム 6ch、
+    音源レジスタの解釈、エンベロープ・音色・ADPCM の計算）も NP2kai 由来。
+    - 対象: `fm_op_t`・`fm_ch_t`・`rhy_ch_t`、`k_qsin256`・`k_exp64`・`k_eg_inc`・`k_ssg_vol`・
+      `k_adpcm_step`・`k_adpcm_adj`・`k_rhy_start`・`k_rhy_end` の各表、`sin1024`・`atten_gain`・
+      `fm_update_steps`・`ssg_update_step`・`synth_reset`・`synth_apply_write`・`fm_step_eg`・`op_eval`・
+      `rhy_clock_one`・`synth_render`。
+    - NP2kai のコードをそのまま写したものではなく、NP2kai の OPNA/OPN 音源（`sound/fmgen/` と `sound/opna.c`）を
+      元に、sgnano 向けに C11・22.05kHz・SRAM 完結へ書き直したもの（関数名・構造は独自）。
+    - 残りは sgnano 固有: `synth_reg_ev_t`、`pc98_synth_t` のキュー・非同期制御（`reg_q`・`pcm_q`・
+      `target_samp` など）、`synth_mark_activity`・`synth_drain_regq_upto`、`synth_cb_write` から
+      `pc98_synth_worker_step` までの SGX/Core 0 用ラッパー。現在の行番号では、おおよそ 21〜755 行が合成部
+      （うち `synth_mark_activity`・`synth_drain_regq_upto` はキュー管理）、756〜986 行がラッパー。
   - 許諾の文は `LICENSE.NP2kai`。配る物（ソース・`.sgx` の説明）にこの表示を付ける。NP2kai の中の GPL の部品
     （FPU の `fpemul_dosbox.c`、OPL3 の MAME 由来の部分）は使っていない。
 - **ほかは sgnano 用の実装**。pc98emu のほかのファイルに、NP2/NP2kai・DOSBox-X・86Box/PCem・MAME・QEMU-pc98・
   Anex86/T98-Next に特有の識別子は見つかっていない（名前で探した範囲。2026-12-13）。
   - 自前 HLE BIOS（`OUT 0xF0` トラップ、`F800:1000`）は、実機 BIOS ROM を使う
     有名エミュレータとは別方式。
-  - `pc98_run_fast`、SGX フロントエンド、Core 0 の ymfm 非同期合成は
+  - `pc98_run_fast`、SGX フロントエンド、Core 0 の OPNA 非同期合成（`opna_synth.c` の後半のラッパー）は
     このプロジェクト固有。
 - **外部由来の部品（明記済み）**:
   - `third_party/ymfm/`: Aaron Giles、**BSD-3-Clause**。
@@ -354,7 +366,7 @@ PC/AT の `INT 10h/13h/15h/16h`、POST/セットアップ、ビープ、メモ�
     作り直すこと。
   - PCM86 の音量・周波数表はハードウェア仕様由来の小さな表。生成元の記録はない。
 - **GPL/LGPL は使っていない**（プロジェクトの方針）。`ymfm` / Tetorica ROM は
-  BSD-3、NP2kai の EGC は MIT で互換。実機 BIOS ROM も同梱していない。
+  BSD-3、NP2kai の EGC・音源合成は MIT で互換。実機 BIOS ROM も同梱していない。
 - **注意**: 2026-12-06 時点で `apps/pc98emu/` には別作業の未コミット変更
   （テキスト dirty-row 最適化）がある。出所監査はタグを打ったコミットで行うこと。
 

@@ -1,0 +1,29 @@
+LS(1)                       sgnano User Commands                       LS(1)
+
+NAME
+    ls - list directory contents
+
+SYNOPSIS
+    ls [-la1CFd] [path...]
+
+DESCRIPTION
+    List information about files and directories (current directory by
+    default). When writing to a terminal, entries are formatted in columns;
+    when piped to another command (such as more or less), entries are listed
+    one per line unless -l is given.
+
+OPTIONS
+    -l      Long listing format (attributes, size, timestamp, name)
+    -a      Include entries starting with '.' and hidden/system files
+    -1      List one file per line
+    -F      Append indicator ('/' for directories)
+    -d      List directory entries themselves instead of their contents
+
+EXAMPLES
+    ls
+    ls -la | less
+    ls -1 S:/bin | more
+    ls -la A:/ | grep .sgx
+
+SEE ALSO
+    more(1), less(1), sgsh(1)

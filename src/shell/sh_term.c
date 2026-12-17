@@ -98,6 +98,14 @@ void term_headless_init(void) {
 static bool status_shown;
 static cell_t *row_tmp; // バックログの 1 行を広げる所（PSRAM）
 
+// 代替画面（less 等で元のシェル画面を退避・復元する、2026-12-14）
+static bool alt_active;
+static cell_t *alt_scr;
+static uint8_t *alt_la;
+static unsigned alt_cx, alt_cy, alt_top, alt_bot;
+static uint32_t alt_cur;
+static bool alt_wrap, alt_cursor_on;
+
 // バックログ: 256KB の環。1 行 = [長さ 2 バイト][中身]。中身は UTF-8 の字と、属性が変わる所に 0xFF + 4 バイト、続きのセルは 0xFE
 #define BL_BYTES (256u * 1024u)
 #define BL_MAXL 8192u
@@ -158,6 +166,9 @@ bool term_init(void) {
     bl_off = sh_alloc((sizeof(uint32_t) * BL_MAXL));
     row_tmp = sh_alloc((sizeof(cell_t) * TC));
     bl = SA->psram_alloc(BL_BYTES, 8);
+    alt_active = false;
+    alt_scr = NULL;
+    alt_la = NULL;
     if ((((((((!scr) || (!line_attr)) || (!shadow_cp)) || (!shadow_a)) ||
            (!bl_off)) ||
           (!bl)) ||
@@ -1524,6 +1535,67 @@ static void draw_status(void) {
 void term_force_redraw(void) {
     if (scr)
         full_redraw = true;
+}
+
+bool term_alt_enter(void) {
+    if (((!scr) || alt_active))
+        return false;
+    const size_t nbytes = (((sizeof(cell_t) * TR) * TC));
+    alt_scr = sh_alloc(nbytes);
+    alt_la = sh_alloc(TR);
+    if (((!alt_scr) || (!alt_la))) {
+        sh_free(alt_scr);
+        sh_free(alt_la);
+        alt_scr = NULL;
+        alt_la = NULL;
+        return false;
+    }
+    memcpy(alt_scr, scr, nbytes);
+    memcpy(alt_la, line_attr, TR);
+    alt_cx = cx;
+    alt_cy = cy;
+    alt_cur = cur;
+    alt_top = top;
+    alt_bot = bot;
+    alt_wrap = wrap_pending;
+    alt_cursor_on = cursor_on;
+    alt_active = true;
+    view = 0;
+    cur = DEF_ATTR;
+    top = 0;
+    bot = ((TR - 1u));
+    cx = 0;
+    cy = 0;
+    wrap_pending = false;
+    const cell_t b = blank_cell();
+    for (unsigned i = 0; (i < (TR * TC)); (i++))
+        scr[i] = b;
+    memset(line_attr, LA_SINGLE, TR);
+    full_redraw = true;
+    return true;
+}
+
+void term_alt_leave(void) {
+    if (((!scr) || (!alt_active)))
+        return;
+    const size_t nbytes = (((sizeof(cell_t) * TR) * TC));
+    memcpy(scr, alt_scr, nbytes);
+    memcpy(line_attr, alt_la, TR);
+    sh_free(alt_scr);
+    sh_free(alt_la);
+    alt_scr = NULL;
+    alt_la = NULL;
+    cx = alt_cx;
+    cy = alt_cy;
+    cur = alt_cur;
+    top = alt_top;
+    bot = alt_bot;
+    wrap_pending = alt_wrap;
+    cursor_on = alt_cursor_on;
+    alt_active = false;
+    view = 0;
+    full_redraw = true;
+    term_flush();
 }
 
 void rbterm_set_cursor_hint(

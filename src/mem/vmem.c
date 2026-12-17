@@ -723,6 +723,45 @@ static const char *ar_last_error(void) {
     return last_err;
 }
 
+static uint32_t ar_walk(vmem_walk_entry_t *out, uint32_t max,
+                        uint32_t *base_out, uint32_t *limit_out) {
+    if (base_out)
+        *base_out = (uint32_t)a_base;
+    if (limit_out)
+        *limit_out = (uint32_t)a_limit;
+    uint32_t total = 0;
+    for (unsigned i = 0; (i < nseg); (i++)) {
+        if ((out && (total < max))) {
+            vmem_walk_entry_t *e = (&out[total]);
+            memset(e, 0, sizeof *e);
+            e->addr = (uint32_t)seg[i].start;
+            e->size = (uint32_t)seg[i].size;
+            e->kind = (uint16_t)(seg[i].name ? 1u : 0u);
+            if ((seg[i].name && (!guard_ok(seg[i].start, seg[i].size))))
+                e->flags = 1u;
+            snprintf(e->name, sizeof e->name, "%s",
+                     (seg[i].name ? seg[i].name : "(free)"));
+        }
+        total++;
+    }
+    for (unsigned i = nfixed; ((i--) > 0);) {
+        if ((out && (total < max))) {
+            vmem_walk_entry_t *e = (&out[total]);
+            memset(e, 0, sizeof *e);
+            e->addr = (uint32_t)fixed[i].start;
+            e->size = (uint32_t)fixed[i].size;
+            e->kind = 2u;
+            e->align = (uint32_t)fixed[i].align;
+            if ((!guard_ok((fixed[i].start - GUARD_BYTES), GUARD_BYTES)))
+                e->flags = 1u;
+            snprintf(e->name, sizeof e->name, "%s",
+                     (fixed[i].name ? fixed[i].name : "(fixed)"));
+        }
+        total++;
+    }
+    return total;
+}
+
 static void ar_print(void) {
     printf(
         "[%s] arena 0x%08lx..0x%08lx (%u B): planes %u B, fixed %u B, free %u B (largest %u B)\n",
@@ -799,6 +838,11 @@ static void ar_print(void) {
     }                                                                          \
     void pfx##_print(void) {                                                   \
         AR_LOCKED_V((A = &arena, ar_print()));                                 \
+    }                                                                          \
+    uint32_t pfx##_walk(vmem_walk_entry_t *out, uint32_t max,                  \
+                        uint32_t *base_out, uint32_t *limit_out) {             \
+        AR_LOCKED(uint32_t,                                                    \
+                  (A = &arena, ar_walk(out, max, base_out, limit_out)));       \
     }
 AR_API(vmem, ar_sram)
 AR_API(pmem, ar_psram)

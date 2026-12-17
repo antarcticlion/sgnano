@@ -363,12 +363,11 @@ def main():
     # 【2026-12-13】選んだ場面が使う種類だけを展開する（場面の本体のソースから
     # S:/testapp/<種類>/ を拾う）。4 種類を全部広げると約 1.84MB 要り、S: に
     # 試しのファイルが少し増えただけで満杯になって、場面を回す前に落ちた
-    kinds = set()
-    for n, _, fn in TESTS:
-        if want and n not in want: continue
-        kinds |= set(re.findall(r'testapp/(%s)/' % '|'.join(testapp_dev.KINDS),
-                                inspect.getsource(fn)))
-    if kinds: testapp_dev.ensure(tuple(sorted(kinds)))
+    # 【2026-12-16】パッチ 2 で S: の空きが減ったので、場面ごとに要る種類へ
+    # 入れ替える（4 種類を同時に広げない。test_launch.py と同じ考え方）
+    def scene_kinds(fn):
+        return set(re.findall(r'testapp/(%s)/' % '|'.join(testapp_dev.KINDS),
+                              inspect.getsource(fn)))
     d = Dev()
     # 【2026-11-28】試し用のドライブの準備（区画を調べ終えて中身を読める）まで 60 秒待つ。リセットの直後に回すと、HDD の区画を
     # 調べている間（14 秒余り）に A: を使う試しへ進み、5 本が「名前の窓が開かない」「ZPUT が No such file or directory」で落ちた
@@ -382,8 +381,19 @@ def main():
         print('drive %s: is not a FAT/exFAT/NTFS drive (%s); stop' % (a.drive, dr)); return 2
     res = []
     d.to_list()
+    cur = set()
     for n, k, fn in TESTS:
         if want and n not in want: continue
+        ks = scene_kinds(fn)
+        if ks and ks != cur:
+            d.ser.close()
+            testapp_dev.ensure(tuple(sorted(ks)))
+            d.ser = serial.Serial('/dev/ttyACM0', 921600, timeout=0.2)
+            if not d.wait_ready():
+                print('the filer did not settle before %s' % n, flush=True)
+                return 1
+            d.to_list()
+            cur = ks
         t0 = time.time()
         try:
             fn(d, a); r, why = 'PASS', ''

@@ -1,0 +1,21 @@
+TIMEOUT(1)                sgnano ユーザーコマンド                 TIMEOUT(1)
+
+名前
+    timeout - 制限時間付きでコマンドを実行する
+
+書式
+    timeout SECONDS COMMAND [ARGS...]
+
+説明
+    COMMAND（SGX）を起動し、SECONDS 秒以内に終わらなければ停止します。
+    タイムアウト時は終了ステータス 124 を返します。
+
+オプション
+    (なし)
+
+例
+    timeout 5 sleep 10
+    timeout 2 find A:/ -name '*.txt'
+
+関連項目
+    sleep(1), kill(1), nice(1), man(1)

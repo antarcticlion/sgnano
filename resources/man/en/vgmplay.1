@@ -1,0 +1,41 @@
+VGMPLAY(1)                  sgnano User Commands                  VGMPLAY(1)
+
+NAME
+    vgmplay - VGM / VGZ player and WAV renderer
+
+SYNOPSIS
+    vgmplay [-loop] [-text] <file.vgm|.vgz>
+    vgmplay -wav [out.wav] <file.vgm|.vgz>
+    vgmplay -bench <file.vgm|.vgz>
+    vgmplay -test <seconds> <dir>
+
+DESCRIPTION
+    vgmplay plays VGM / VGZ files using the firmware music engine (chips
+    are driven through the SGX music API; dynamic SRAM modules are loaded
+    automatically).  It shows a mode 7 spectrum display, or a text screen
+    with -text.  The filer normally plays VGM/VGZ with its built-in fvgm
+    player; vgmplay is kept for WAV rendering and measurement.
+
+OPTIONS
+    -loop       Loop forever
+    -text       Text-only display
+    -wav [out.wav] <in>
+                Render at 96 kHz / 24 bit to WAV (default: same name .wav)
+    -bench <in> Measure playback load
+    -test <sec> <dir>
+                Play each .vgm/.vgz in <dir> for <sec> seconds and log
+                VGMTEST results
+    -local      Use the VGM engine inside this program instead of the
+                firmware music API
+
+KEYS (PLAYBACK)
+    Space       Pause / resume
+    L           Toggle loop-forever
+    Esc         Quit
+
+LIMITS
+    Some chips may be reported as unsupported if the firmware lacks the
+    corresponding output.  VGM writing is not supported.
+
+SEE ALSO
+    mplay(1), smf2vgm(1), sidplay(1), wav2mp3(1), sgsh(1)

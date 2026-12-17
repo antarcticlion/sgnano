@@ -1,0 +1,22 @@
+STTY(1)                     sgnano User Commands                     STTY(1)
+
+NAME
+    stty - print or change terminal line settings
+
+SYNOPSIS
+    stty [size | -a | -g | SETTING...]
+
+DESCRIPTION
+    Reports the sgnano text console dimensions (30 rows x 80 columns) and
+    UART baud rate (921600). Line-mode modifications are accepted as stubs.
+
+OPTIONS
+    size        Print '30 80' (rows columns)
+    -a, -g      Print summary of terminal settings
+
+EXAMPLES
+    stty size
+    stty -a
+
+SEE ALSO
+    tty(1), mesg(1), sgsh(1), man(1)

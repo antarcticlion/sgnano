@@ -1,0 +1,20 @@
+READLINK(1)               sgnano ユーザーコマンド                READLINK(1)
+
+名前
+    readlink - シンボリックリンク先または正規化パスを表示する（-f 対応・単独はスタブ）
+
+書式
+    readlink [-f] FILE
+
+説明
+    -f / -e / -m 指定時は realpath と同じく正規化パスを表示します。オプション
+    なしはシンボリックリンク非対応のため終了ステータス 1 を返します。
+
+オプション
+    -f, -e, -m  '.' や '..' を正規化して表示する
+
+例
+    readlink -f A:/dir/../file.txt
+
+関連項目
+    realpath(1), ln(1), man(1)

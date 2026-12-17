@@ -41,6 +41,8 @@ const uint8_t sgcalc_image[1];
 const uint32_t sgcalc_image_size = 0;
 const uint8_t tracker_image[1];
 const uint32_t tracker_image_size = 0;
+const uint8_t comrun_image[1];
+const uint32_t comrun_image_size = 0;
 
 static const char *root;
 static uint64_t clock_us = 1000000;

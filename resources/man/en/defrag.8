@@ -1,0 +1,34 @@
+DEFRAG(8)             sgnano System Administration             DEFRAG(8)
+
+NAME
+    defrag - defragment and compact the S: system drive
+
+SYNOPSIS
+    defrag [--auto] [--back] [--hold]
+
+DESCRIPTION
+    defrag displays the cluster map of the S: drive in mode 7 and moves
+    files using the firmware sysdisk API (ABI 3.2).  One step writes one
+    4 KB cluster, redrawing the map continuously.
+
+    It compacts clusters toward the beginning (or the end with --back).
+    The Z key zeros unused clusters.
+
+KEYS
+    Enter / S   Start defragmentation
+    D           Toggle direction (front / back)
+    Z           Zero unused clusters
+    R           Redraw
+    Q / Esc     Quit
+
+OPTIONS
+    --auto      Start immediately
+    --back      Compact toward the end
+    --hold      Keep the final screen visible for 600 frames
+
+NOTES
+    This program only operates on S:.  Do not interrupt it while running.
+    S:/sbin/defrag.rb is the older Ruby implementation.
+
+SEE ALSO
+    enfrag(8), sgsh(1)

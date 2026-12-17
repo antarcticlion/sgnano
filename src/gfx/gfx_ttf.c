@@ -981,8 +981,22 @@ uint32_t gfx_ttf_gids(gfx_ttf_t *t, const char *utf8, uint32_t len,
             break;
         if ((((cp >= 0xFE00u) && (cp <= 0xFE0Fu)) ||
             ((cp >= 0xE0100u) && (cp <= 0xE01EFu))))
-            continue; // 異体字セレクタは飛ばす
-        gids[(n++)] = (uint16_t)stbtt_FindGlyphIndex((&t->info), (int)cp);
+            continue; // 単独の異体字セレクタは飛ばす
+        // 直後に異体字セレクタが続いていれば IVS のグリフを引く（2026-12-14）
+        uint32_t vs = 0;
+        if ((i < len)) {
+            uint32_t j = i;
+            const uint32_t nxt = pdf_utf8_next(utf8, len, (&j));
+            if ((((nxt >= 0xFE00u) && (nxt <= 0xFE0Fu)) ||
+                 ((nxt >= 0xE0100u) && (nxt <= 0xE01EFu)))) {
+                vs = nxt;
+                i = j;
+            }
+        }
+        int g = (vs ? ttf_variant(t, cp, vs) : 0);
+        if ((!g))
+            g = stbtt_FindGlyphIndex((&t->info), (int)cp);
+        gids[(n++)] = (uint16_t)g;
         if ((n >= max))
             break;
     }

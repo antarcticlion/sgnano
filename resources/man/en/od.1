@@ -1,0 +1,23 @@
+OD(1)                       sgnano User Commands                       OD(1)
+
+NAME
+    od - dump files in octal, hexadecimal, or character formats
+
+SYNOPSIS
+    od [-t x|o|c] [-x|-o|-c] [FILE]
+
+DESCRIPTION
+    Writes an unambiguous representation of FILE or standard input in 16-byte
+    rows with octal offsets.
+
+OPTIONS
+    -t x, -x    Hexadecimal bytes (default)
+    -t o, -o    Octal bytes
+    -t c, -c    ASCII characters / escapes
+
+EXAMPLES
+    echo ABC | od -t x
+    od -c data.bin | head
+
+SEE ALSO
+    cksum(1), cmp(1), dd(1), man(1)

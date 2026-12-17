@@ -62,6 +62,9 @@ const sgx_api_t *SA = (&api);
 void *sh_alloc(size_t n) {
     return calloc(1, n);
 }
+void sh_free(void *p) {
+    free(p);
+}
 void sh_unget_keys(const char *s) {
     strncat(replies, s, ((sizeof replies - strlen(replies)) - 1));
 }

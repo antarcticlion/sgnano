@@ -1,6 +1,9 @@
 // 超軽量ネイティブ 22.05kHz YM2608B (OPNA) / YM2203 (OPN) 音源合成エンジン
 // （2026-12-06）。純 C11・ヒープ不要・SRAM 完結設計で Core 0 負荷と
 // PSRAM バス競合を最小化する。
+// 合成の元になった NP2kai（MIT、Copyright (c) 2017 AZO。元は Neko Project II、
+// 作者 yui 氏）由来の部分がある。許諾文は apps/pc98emu/LICENSE.NP2kai、詳細は
+// README.md §12。
 #include "opna_synth.h"
 #include "ym2608_rhythm_rom.h"
 #include <string.h>

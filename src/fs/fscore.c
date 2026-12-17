@@ -736,6 +736,13 @@ bool fs_free(fsvol_t *v, usbfat_write_done_fn done) {
 uint64_t fs_free_result(const fsvol_t *v) {
     return ((v ? v->free_bytes : 0));
 }
+uint64_t fs_total_bytes(const fsvol_t *v) {
+    if (!v)
+        return 0;
+    if (v->type == FSV_EXFAT && v->clus_count)
+        return (((uint64_t)v->clus_count << v->clus_shift) * (uint64_t)FS_SEC);
+    return (v->part_secs * (uint64_t)FS_SEC);
+}
 
 void fs_cancel(fsvol_t *v) {
     if ((v && (((v->op == OP_LOOKUP_WRITE) || (v->op == OP_WRITE)) ||

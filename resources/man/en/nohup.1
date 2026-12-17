@@ -1,0 +1,20 @@
+NOHUP(1)                    sgnano User Commands                    NOHUP(1)
+
+NAME
+    nohup - run a command immune to hangups
+
+SYNOPSIS
+    nohup COMMAND [ARGS...]
+
+DESCRIPTION
+    Spawns COMMAND as an SGX program. Since sgnano has no SIGHUP signal,
+    executes the command directly.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    nohup uname -a
+
+SEE ALSO
+    nice(1), jobs(1), sgsh(1), man(1)

@@ -1,0 +1,22 @@
+CP(1)                       sgnano User Commands                       CP(1)
+
+NAME
+    cp - copy files and directories
+
+SYNOPSIS
+    cp [-r|-R] [-f] SOURCE... DEST
+
+DESCRIPTION
+    Copies SOURCE file(s) to DEST. When copying multiple sources, DEST must
+    be an existing directory.
+
+OPTIONS
+    -r, -R  Copy directories recursively
+    -f      Force overwrite
+
+EXAMPLES
+    cp a.txt b.txt
+    cp -r dir1 dir2
+
+SEE ALSO
+    mv(1), rm(1), mkdir(1), man(1)

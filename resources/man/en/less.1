@@ -1,0 +1,46 @@
+LESS(1)                     sgnano User Commands                     LESS(1)
+
+NAME
+    less - full-screen pager with forward and backward movement
+
+SYNOPSIS
+    less [-N] [-S] [-i] [+NUM] [FILE...]
+
+DESCRIPTION
+    less is a full-screen pager similar to more, allowing backward and forward
+    navigation, incremental search with match highlighting, line numbering,
+    and horizontal scrolling. Upon exit, the previous shell screen is restored
+    cleanly. When piped to a non-terminal, input is written directly.
+
+OPTIONS
+    -N      Display line numbers
+    -S      Chop long lines instead of wrapping (use Left/Right to scroll)
+    -i      Ignore case in searches
+    +NUM    Start at line NUM
+    -h      Show usage summary
+
+KEYS
+    j, Down, Enter, e   Forward one line
+    k, Up, y            Backward one line
+    Space, f, PgDn      Forward one page
+    b, w, PgUp          Backward one page
+    d / u               Forward / backward half page
+    g, <, Home          Go to first line (Ng: go to line N)
+    G, >, End           Go to last line (NG: go to line N)
+    Left / Right        Scroll horizontally by 8 columns (with -S)
+    /pattern            Search forward
+    ?pattern            Search backward
+    n / N               Next / previous match
+    =                   Show filename, line, and byte offset
+    h, H                Show key help
+    :n / :p             Open next / previous file
+    q, Q, ESC, Ctrl-C   Quit and restore shell screen
+
+EXAMPLES
+    ls -la | less
+    mem | less
+    less -N -i source.c
+    less -S wide.csv
+
+SEE ALSO
+    more(1), ls(1), mem(8), man(1)

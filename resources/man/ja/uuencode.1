@@ -1,0 +1,24 @@
+UUENCODE(1)                sgnano ユーザーコマンド               UUENCODE(1)
+
+名前
+    uuencode - バイナリファイルを ASCII テキストへ符号化する
+
+書式
+    uuencode [-m] [FILE] NAME
+
+説明
+    FILE（省略または '-' のときは標準入力）のバイナリデータを印字可能な
+    ASCII テキストへ符号化して標準出力へ書き出します。NAME は uudecode(1)
+    で復号する際の既定の出力ファイル名としてヘッダに記録されます。
+
+オプション
+    -m      従来の uuencode 形式（begin ... end）の代わりに Base64 形式
+            （begin-base64 ... ====）で出力する
+
+例
+    uuencode image.png image.png > image.uu
+    echo 'hello' | uuencode -m hello.txt
+    uuencode -m data.bin data.bin | uudecode -p
+
+関連項目
+    uudecode(1), archive(1), man(1)

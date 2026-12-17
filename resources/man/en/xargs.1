@@ -1,0 +1,23 @@
+XARGS(1)                    sgnano User Commands                    XARGS(1)
+
+NAME
+    xargs - build and execute command lines from standard input
+
+SYNOPSIS
+    xargs [-0] [-t] [-n MAX] [COMMAND [ARGS...]]
+
+DESCRIPTION
+    Reads whitespace-delimited (or NUL-delimited with -0) items from stdin
+    and runs COMMAND (default: echo) with those arguments.
+
+OPTIONS
+    -n MAX  Use at most MAX arguments per command invocation
+    -0      Input items are terminated by NUL instead of whitespace
+    -t      Print each command line to stderr before executing
+
+EXAMPLES
+    echo 'a b c' | xargs -n 2 echo
+    find S:/bin -name 'u*.sgx' | xargs -n 1 basename
+
+SEE ALSO
+    find(1), sgsh(1), man(1)

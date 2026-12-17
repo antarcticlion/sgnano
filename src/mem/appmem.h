@@ -42,5 +42,7 @@ unsigned app_free_all(void);      // アプリが取ったものを全部返す�
 unsigned app_mem_count(void);     // いま持っている数
 size_t app_mem_bytes(bool psram); // いま持っている大きさの合計
 void app_mem_print(void);         // [app] 一覧
+#include "mem/vmem.h"
+uint32_t app_mem_walk(vmem_walk_entry_t *out, uint32_t max);
 
 #endif

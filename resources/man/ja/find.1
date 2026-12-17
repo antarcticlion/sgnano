@@ -1,0 +1,34 @@
+FIND(1)                    sgnano ユーザーコマンド                   FIND(1)
+
+名前
+    find - ディレクトリ階層を再帰的に検索する
+
+書式
+    find [PATH...] [EXPRESSION]
+
+説明
+    指定した PATH（省略時は '.'）以下を再帰的に走査し、条件式 EXPRESSION に
+    一致するファイル・フォルダのパスを表示します。条件を並べると既定で AND、
+    -o を挟むと OR で結合されます。
+
+条件式
+    -name PATTERN       ファイル名がワイルドカード（* ? [...]）に一致
+    -iname PATTERN      大文字・小文字を区別しない -name
+    -path PATTERN       パス全体がワイルドカードに一致
+    -ipath PATTERN      大文字・小文字を区別しない -path
+    -type f|d           通常ファイル（f）またはディレクトリ（d）
+    -maxdepth N         最大 N 階層まで探索する
+    -mindepth N         N 階層未満は表示しない
+    -size [+|-]N[ckM]   ファイルサイズ（> / < / == N 単位: c=B, k=KiB, M=MiB）
+    -empty              0 バイトのファイル、または空ディレクトリ
+    -not, !             直後の条件を否定する
+    -a, -o              論理 AND（既定）/ 論理 OR
+    -print              一致したパスを表示する（既定）
+
+例
+    find S:/bin -maxdepth 1 -name '*.sgx'
+    find A:/ -iname '*.mp3'
+    find A:/work -type f -size +100k
+
+関連項目
+    ls(1), grep(1), df(1), man(1)

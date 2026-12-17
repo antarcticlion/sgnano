@@ -1,0 +1,24 @@
+COMMAND(1)                  sgnano User Commands                  COMMAND(1)
+
+NAME
+    command - run a command bypassing shell aliases or inspect command type
+
+SYNOPSIS
+    command [-p] [-v|-V] NAME [ARGS...]
+
+DESCRIPTION
+    Executes NAME without alias expansion. With -v or -V, prints how NAME
+    is resolved (shell builtin, alias, or external SGX path).
+
+OPTIONS
+    -p      Use default search path
+    -v      Print command name or resolved path
+    -V      Print verbose description of command type
+
+EXAMPLES
+    command echo raw
+    command -v ls
+    command -V awk
+
+SEE ALSO
+    alias(1), hash(1), sgsh(1), man(1)

@@ -478,13 +478,18 @@ static void input_file(VM *vm, const InputSpec *spec, int base,
     int n = (int)trunc(fv->num);
     if (((n < 1) || (n > BASIC_MAX_FILES)))
         vm_error(vm, ERR_FC);
-    char line[4096];
-    if ((file_read_line(vm, n, line, sizeof(line)) < 0))
+    char *line = (char *)malloc(4096u);
+    if ((!line))
+        vm_error(vm, ERR_OM);
+    if ((file_read_line(vm, n, line, 4096u) < 0)) {
+        free(line);
         vm_error(vm, ERR_OD);
+    }
 
     if (line_mode) {
         const LValue *lv = (&vm->code->lvalues[spec->lv_start]);
         Value v = value_str_cstr(line);
+        free(line);
         vm_lvalue_write(vm, lv, base, (&v));
         return;
     }
@@ -507,12 +512,15 @@ static void input_file(VM *vm, const InputSpec *spec, int base,
         } else {
             char *pp = fields[i];
             double d;
-            if ((parse_number_field((&pp), (&d)) != 0))
+            if ((parse_number_field((&pp), (&d)) != 0)) {
+                free(line);
                 vm_error(vm, ERR_SN);
+            }
             Value v = value_num(d);
             vm_lvalue_write(vm, lv, base, (&v));
         }
     }
+    free(line);
 }
 
 void vm_input_exec(VM *vm, int spec_index, int mode, int base) {

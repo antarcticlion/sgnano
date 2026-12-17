@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """S: の更新の配布物を作る（2026-11-28、ユーザー指示: パッチではファームと更新したファイルを添付し、S: へは Ruby のインストーラで入れる）。
 
-  python3 scripts/make_s_update.py <リリース ID> [出力フォルダ] [--build-dir <build>] [--testapp-dir <ta7z>]
+  python3 scripts/make_s_update.py <リリース ID> [出力フォルダ] [--build-dir <build>]
 
 出力フォルダ（既定 build_release/<ID>/s_update）の下に
   sgnano-<ID>-s-update/
@@ -9,10 +9,15 @@
     update/<S: のフォルダの / を _ にした名前>.zip   （S: のフォルダごとに 1 つ、無圧縮。中の名前はファイルの名前だけ）
 と、それを固めた sgnano-<ID>-s-update.zip を作る。MANIFEST.txt は「道<TAB>大きさ<TAB>CRC32」（install.rb が照らし合わせる）。
 
-alpha3-2026.12.1（2026-12-13）:
-  - bin/pcemu.sgx・bin/pc98emu.sgx を新規追加（プレビュー版）
-  - bin/fumit.sgx・bin/pdfview.sgx を更新（sgcalc はファームウェア内蔵）
-  - S:/testapp を平置きから種類ごとの 7z へ置き換え（# purge testapp で既存を外部ドライブへ控え、約 1.8MB の空きを確保）
+alpha3-2026.12.2（2026-12-16）:
+  - bin/less.sgx・bin/man.sgx と POSIX シェルユーティリティ 54 本を新規追加
+  - bin/awk.sgx・sed.sgx・diff.sgx・df.sgx・find.sgx・grep.sgx・uuencode.sgx・uudecode.sgx を新規追加
+  - bin/btop.sgx・bat.sgx・vdiff.sgx・cursesdemo.sgx を新規追加
+  - bin/comrun.sgx を新規追加
+  - bin/more.sgx・fumit.sgx・pc98emu.sgx と sbin/mem.sgx・ps.sgx を更新
+  - マニュアルページ（build/man/en/man.7z・build/man/ja/man.7z）を S:/man へ追加
+  - testapp は S: に含めない（S: のかわりに A: などの外部ドライブへ置く。別アーカイブ sgnano-<ID>-testapp.zip）
+  - sgcc/sgas/make は S: に含めない（外部ストレージの bin/ へ別アーカイブ sgnano-<ID>-bin.zip）
 """
 import argparse
 import os
@@ -23,18 +28,37 @@ import zlib
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
-# S: の道 -> build ディレクトリからの相対パス（alpha3-2026.12 -> alpha3-2026.12.1）
-BUILD_FILES = [
-    # PC/AT・PC-9801 互換エミュレータ（プレビュー版、新規）
-    ('bin/pcemu.sgx',   'sgx/pcemu.sgx'),
-    ('bin/pc98emu.sgx', 'sgx/pc98emu.sgx'),
-    # 更新アプリ（不具合修正・静的解析修正。sgcalc はファームウェア内蔵）
-    ('bin/fumit.sgx',   'sgx/fumit.sgx'),
-    ('bin/pdfview.sgx', 'sgx/pdfview.sgx'),
+# POSIX ユーティリティ 8 本（apps/CMakeLists.txt の個別ビルド）
+POSIX_UTILS = [
+    'awk', 'sed', 'diff', 'df', 'find', 'grep', 'uuencode', 'uudecode',
 ]
 
-# 入れ替え前に中身を丸ごとバックアップして空にするフォルダ
-PURGES = ['testapp']
+# POSIX シェルユーティリティ 54 本（apps/shutils/）
+SHUTILS = [
+    'basename', 'dirname', 'realpath', 'cat', 'cp', 'mkdir', 'mv', 'rm', 'rmdir', 'touch', 'ls', 'du',
+    'head', 'tail', 'tee', 'wc', 'sort', 'uniq', 'cut', 'paste', 'fold', 'tr',
+    'expand', 'unexpand', 'comm', 'cmp', 'cksum', 'od', 'dd', 'split', 'expr',
+    'date', 'sleep', 'uname', 'id', 'logname', 'who', 'tty', 'logger', 'env', 'timeout', 'xargs', 'sh',
+    'chgrp', 'chmod', 'chown', 'ln', 'mkfifo', 'readlink', 'mesg', 'nice', 'nohup', 'renice', 'stty',
+]
+
+# 新規のツール・言語処理系（sgcc/sgas/make は S: に置かず、別アーカイブで外部ストレージの bin/ へ）
+TOOLS = [
+    'cursesdemo', 'btop', 'bat', 'vdiff', 'comrun',
+]
+
+# S: の道 -> build ディレクトリからの相対パス（alpha3-2026.12.1 -> alpha3-2026.12.2）
+BIN_SGX = [
+    'fumit.sgx', 'pc98emu.sgx', 'more.sgx', 'less.sgx', 'man.sgx',
+] + [n + '.sgx' for n in POSIX_UTILS + SHUTILS + TOOLS]
+SBIN_SGX = ['mem.sgx', 'ps.sgx']
+MAN_PAGES = ['en/man.7z', 'ja/man.7z']
+
+BUILD_FILES = (
+    [('bin/' + n, 'sgx/' + n) for n in BIN_SGX]
+    + [('sbin/' + n, 'sgx/' + n) for n in SBIN_SGX]
+    + [('man/' + n, 'man/' + n) for n in MAN_PAGES]
+)
 
 README = """sgnano {id} - S: update
 ==========================================
@@ -42,17 +66,21 @@ README = """sgnano {id} - S: update
 [日本語]
 このフォルダは、本体の S: ドライブ（内蔵フラッシュのシステムのドライブ）に入れる更新のファイルです。
 先にファームウェア（sgnano-{id}-firmware.uf2）を書き込んでから使ってください。
+この更新は alpha3-2026.12.1 までの S: 更新を入れた S: 向けです（未適用なら先に 2026.12.1 の更新を入れてください）。
 
 主な更新内容:
-- S:/bin/pcemu.sgx・S:/bin/pc98emu.sgx（プレビュー版）を追加
-- S:/bin/fumit.sgx・pdfview.sgx を更新
-- S:/testapp を 7z 書庫形式へ整理（S: の空き容量を約 1.8 MB 確保）
+- S:/bin に POSIX シェルユーティリティ 54 本・awk/sed/diff/df/find/grep/uuencode/uudecode・less/man を追加
+- S:/bin に btop/bat/vdiff/cursesdemo と comrun を追加
+- S:/bin/more.sgx・fumit.sgx・pc98emu.sgx と S:/sbin/mem.sgx・ps.sgx を更新
+- S:/man にマニュアルページ（英語・日本語）を追加
+- testapp はこの更新に含めません。testapp は別の sgnano-{id}-testapp.zip を A: などの外部ドライブへ展開して使います
+- sgcc/sgas/make はこの更新に含めません。別の sgnano-{id}-bin.zip を A: などの外部ドライブのルートへ展開し、A:/bin/ で使います
 
 1. このフォルダ（sgnano-{id}-s-update）を丸ごと USB メモリなどの外部のドライブに写します。
    （S: に写して走らせることはできません。控えを外部のドライブに取るためです）
 2. 本体のファイラーでこのフォルダに入り、install.rb を Enter で走らせます。
 3. ファイルの確かめ・S: の空きの確かめのあと、Y を押すと入れ始めます。
-   上書き・整理する S: のファイルは、このフォルダの backup/ の下に控えます。
+   上書きする S: のファイルは、このフォルダの backup/ の下に控えます。
    入れている間は ESC を押さないでください。
 4. 終わったら本体を再起動します（Shift+F12）。
 
@@ -62,17 +90,22 @@ README = """sgnano {id} - S: update
 [English]
 This folder holds the files to update the S: drive (the system drive in the internal flash).
 Write the firmware (sgnano-{id}-firmware.uf2) first.
+This update is for an S: drive that already has the S: update through alpha3-2026.12.1
+(if not, apply the 2026.12.1 update first).
 
 Summary of updates:
-- Added S:/bin/pcemu.sgx and S:/bin/pc98emu.sgx (preview builds)
-- Updated S:/bin/fumit.sgx and pdfview.sgx
-- Packed S:/testapp into per-kind .7z archives (~1.8 MB additional free space on S:)
+- Added 54 POSIX shell utilities, awk/sed/diff/df/find/grep/uuencode/uudecode, less and man to S:/bin
+- Added btop/bat/vdiff/cursesdemo and comrun to S:/bin
+- Updated S:/bin/more.sgx, fumit.sgx, pc98emu.sgx and S:/sbin/mem.sgx, ps.sgx
+- Added manual pages (English and Japanese) to S:/man
+- testapp is not included in this update. Extract the separate sgnano-{id}-testapp.zip to an external drive such as A:
+- sgcc/sgas/make are not included in this update. Extract the separate sgnano-{id}-bin.zip to the root of an external drive such as A: and use A:/bin/
 
 1. Copy this whole folder (sgnano-{id}-s-update) to an external drive such as a USB memory stick.
    (It cannot be run from S:, because the backup is kept on the external drive.)
 2. In the filer, open this folder and press Enter on install.rb.
 3. After checking the files and the free space on S:, press Y to install.
-   Existing files on S: that are replaced or reorganized are backed up under backup/ in this folder.
+   Existing files on S: that are replaced are backed up under backup/ in this folder.
    Do not press ESC while it is installing.
 4. Restart when it is done (Shift+F12).
 
@@ -83,12 +116,10 @@ The list of files is in MANIFEST.txt; the result is written to S:/SystemLogs/ins
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('rid', help='リリース ID（例: alpha3-2026.12.1）')
+    ap.add_argument('rid', help='リリース ID（例: alpha3-2026.12.2）')
     ap.add_argument('out', nargs='?', help='出力フォルダ')
     ap.add_argument('--build-dir', default=os.path.join(ROOT, 'build'),
-                    help='sgx/*.sgx がある build フォルダ')
-    ap.add_argument('--testapp-dir', required=True,
-                    help='make_testapp_7z.py で作った 7z と WTF4CH.* があるフォルダ')
+                    help='sgx/*.sgx・man/*/man.7z がある build フォルダ')
     args = ap.parse_args()
 
     rid = args.rid
@@ -99,20 +130,12 @@ def main():
         shutil.rmtree(top)
     os.makedirs(os.path.join(top, 'update'))
 
-    files_list = []
-    for dst, rel in BUILD_FILES:
-        files_list.append((dst, os.path.join(args.build_dir, rel)))
-    for fn in sorted(os.listdir(args.testapp_dir)):
-        p = os.path.join(args.testapp_dir, fn)
-        if os.path.isfile(p):
-            files_list.append(('testapp/' + fn, p))
+    files_list = [(dst, os.path.join(args.build_dir, rel)) for dst, rel in BUILD_FILES]
+    files_list.sort(key=lambda x: x[0])
 
     seen = set()
     groups = {}
-    lines = ['# release %s' % rid]
-    for pdir in PURGES:
-        lines.append('# purge %s' % pdir)
-    lines.append('# path\tsize\tcrc32 (S:/ relative)')
+    lines = ['# release %s' % rid, '# path\tsize\tcrc32 (S:/ relative)']
 
     total = 0
     for dst, sp in files_list:
@@ -128,10 +151,10 @@ def main():
         lines.append('%s\t%d\t%08x' % (dst, len(d), zlib.crc32(d) & 0xFFFFFFFF))
 
     # install.rb が Machine::Archive で展開する（ファイルからファイルへ C の側で流す。展開のとき CRC32 を確かめる）
-    for g, files in groups.items():
+    for g, files in sorted(groups.items()):
         with zipfile.ZipFile(os.path.join(top, 'update', g.replace('/', '_') + '.zip'), 'w', zipfile.ZIP_STORED) as z:
             for n, d in files:
-                zi = zipfile.ZipInfo(n, date_time=(2026, 12, 13, 0, 0, 0))
+                zi = zipfile.ZipInfo(n, date_time=(2026, 12, 16, 0, 0, 0))
                 zi.external_attr = 0o644 << 16
                 z.writestr(zi, d)
     with open(os.path.join(top, 'MANIFEST.txt'), 'w', newline='\n') as f:

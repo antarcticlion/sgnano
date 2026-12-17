@@ -1,0 +1,21 @@
+TIMEOUT(1)                  sgnano User Commands                  TIMEOUT(1)
+
+NAME
+    timeout - run a command with a time limit
+
+SYNOPSIS
+    timeout SECONDS COMMAND [ARGS...]
+
+DESCRIPTION
+    Spawns COMMAND (SGX) and stops it if it is still running after SECONDS.
+    Returns 124 on timeout, or COMMAND's exit status otherwise.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    timeout 5 sleep 10
+    timeout 2 find A:/ -name '*.txt'
+
+SEE ALSO
+    sleep(1), kill(1), nice(1), man(1)

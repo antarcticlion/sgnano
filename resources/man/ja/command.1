@@ -1,0 +1,24 @@
+COMMAND(1)                sgnano ユーザーコマンド                 COMMAND(1)
+
+名前
+    command - エイリアスをバイパスしてコマンドを実行・種別表示する（ビルトイン）
+
+書式
+    command [-p] [-v|-V] NAME [ARGS...]
+
+説明
+    エイリアス展開をバイパスして NAME を実行します。-v / -V を指定すると
+    組み込み・エイリアス・外部 SGX パスの解決結果を表示します。
+
+オプション
+    -p      既定の検索パスを使う
+    -v      コマンド名または解決パスを表示する
+    -V      コマンドの種別を詳しく表示する
+
+例
+    command echo raw
+    command -v ls
+    command -V awk
+
+関連項目
+    alias(1), hash(1), sgsh(1), man(1)

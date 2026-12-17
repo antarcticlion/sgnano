@@ -1,0 +1,21 @@
+RUBY(1)                     sgnano User Commands                     RUBY(1)
+
+NAME
+    ruby, mruby, mrbc - mruby 4.0.0 interpreter and bytecode compiler
+
+SYNOPSIS
+    ruby [-e code] [file.rb | file.mrb] [args...]
+    mrbc [-o out.mrb] file.rb
+
+DESCRIPTION
+    Runs mruby 4.0.0 scripts or precompiled .mrb bytecode on sgnano. Supports
+    Machine, Sound, MIDI, GPIO, PIO2, ADC, File/Dir/IO, Socket, Archive, and
+    IPC APIs. Up to 4 instances may run concurrently under sgsh.
+
+EXAMPLES
+    ruby -e "puts 1 + 2"
+    ruby hello.rb &
+    mrbc app.rb
+
+SEE ALSO
+    python(1), sgbasic(1), jobs(1), sgsh(1)

@@ -110,13 +110,12 @@ static void footer(const cs_t *s, const char *t) {
     text(s, 8, FOOT_Y, t, col(s, 31, 31, 31));
 }
 
-static void draw_list(const cs_t *s, const char *title) {
+static void draw_list_header(const cs_t *s, const char *title) {
     const sgx_api_t *a = s->api;
-    a->gfx_fill_rect(FB, 0, 0, 640, 480, col(s, 31, 31, 31));
+    a->gfx_fill_rect(FB, 0, 0, 640, (LTOP - 1), col(s, 31, 31, 31));
     char b[160];
     const uint32_t n = block_size(s);
     const uint32_t page = ((s->sel / LPER));
-    const uint32_t base = ((page * LPER));
     const uint32_t cur = block_cp(s, s->sel);
     // GJ の字は PUP の順に並べる。GJ 名の順とは GJ009175 から先が食い違うので、
     // GJ 名は出さない（名前の表は CC BY-SA のデータで、ファームに持たない）
@@ -125,30 +124,76 @@ static void draw_list(const cs_t *s, const char *title) {
              (unsigned long)(((n + LPER) - 1u) / LPER),
              (unsigned long)(s->sel + 1u), (unsigned long)n);
     text(s, 8, 2, b, col(s, 0, 0, 0));
+}
+
+static void draw_list_cell(const cs_t *s, uint32_t i, uint32_t base,
+                           bool fill_white) {
+    const sgx_api_t *a = s->api;
+    const uint32_t off = ((i - base));
+    const uint32_t cp = block_cp(s, i);
+    const int x = (int)((off % LCOLS) * LCELLX);
+    const int y = (int)(LTOP + ((off / LCOLS) * LCELLY));
+    const bool has_vs = ((s->env->ivs(cp, NULL, 0) > 0u));
+    uint32_t fg = col(s, 0, 0, 0);
+    if ((i == s->sel)) {
+        a->gfx_fill_rect(FB, x, y, ((x + LCELLX) - 1), ((y + LCELLY) - 1),
+                         col(s, 0, 0, 31));
+        fg = col(s, 31, 31, 31);
+    } else if (has_vs) { // 異体字のある字は淡い黄色
+        a->gfx_fill_rect(FB, x, y, ((x + LCELLX) - 1), ((y + LCELLY) - 1),
+                         col(s, 31, 30, 20));
+    } else if (fill_white) {
+        a->gfx_fill_rect(FB, x, y, ((x + LCELLX) - 1), ((y + LCELLY) - 1),
+                         col(s, 31, 31, 31));
+    }
     char u[4];
+    const unsigned k = utf8_put(cp, u);
+    a->gfx_text_color(FB, fg, SGX_TA_LEFT, 0);
+    a->gfx_text_out(FB, (x + 8), (y + 1), u, k);
+}
+
+static void draw_list(const cs_t *s, const char *title) {
+    const sgx_api_t *a = s->api;
+    a->gfx_fill_rect(FB, 0, 0, 640, 480, col(s, 31, 31, 31));
+    const uint32_t n = block_size(s);
+    const uint32_t page = ((s->sel / LPER));
+    const uint32_t base = ((page * LPER));
+    draw_list_header(s, title);
     for (uint32_t off = 0; (off < LPER); (off++)) {
         const uint32_t i = ((base + off));
         if ((i >= n))
             break;
-        const uint32_t cp = block_cp(s, i);
-        const int x = (int)((off % LCOLS) * LCELLX);
-        const int y = (int)(LTOP + ((off / LCOLS) * LCELLY));
-        const bool has_vs = ((s->env->ivs(cp, NULL, 0) > 0u));
-        uint32_t fg = col(s, 0, 0, 0);
-        if ((i == s->sel)) {
-            a->gfx_fill_rect(FB, x, y, ((x + LCELLX) - 1), ((y + LCELLY) - 1),
-                             col(s, 0, 0, 31));
-            fg = col(s, 31, 31, 31);
-        } else if (has_vs) { // 異体字のある字は淡い黄色
-            a->gfx_fill_rect(FB, x, y, ((x + LCELLX) - 1), ((y + LCELLY) - 1),
-                             col(s, 31, 30, 20));
-        }
-        const unsigned k = utf8_put(cp, u);
-        a->gfx_text_color(FB, fg, SGX_TA_LEFT, 0);
-        a->gfx_text_out(FB, (x + 8), (y + 1), u, k);
+        draw_list_cell(s, i, base, false);
     }
     footer(s, "矢印 選ぶ  Tab 種類  PgUp/PgDn 頁  V 異体字（黄）  "
               "Enter 決定  ESC やめる");
+}
+
+static void draw_variant_cell(const cs_t *s, uint32_t cp, const uint32_t *vs,
+                              unsigned i, unsigned page, unsigned sel) {
+    const sgx_api_t *a = s->api;
+    const unsigned off = ((i - (page * VPER)));
+    const int x = (int)(8u + ((off % VCOLS) * VCELLX));
+    const int y = (int)(VTOP + ((off / VCOLS) * VCELLY));
+    const uint32_t bg = ((i == sel) ? col(s, 0, 0, 31) : col(s, 31, 31, 31));
+    const uint32_t fg = ((i == sel) ? col(s, 31, 31, 31) : col(s, 0, 0, 0));
+    a->gfx_fill_rect(FB, x, y, ((x + VCELLX) - 4), ((y + VCELLY) - 4), bg);
+    font(s, 16);
+    char b[32];
+    if (i)
+        snprintf(b, sizeof b, "VS%lu", (unsigned long)((vs[(i - 1u)] -
+                                                        0xE0100u) + 17u));
+    else
+        snprintf(b, sizeof b, "基底");
+    text(s, (x + 4), ((y + VCELLY) - 24), b, fg);
+    font(s, 48);
+    char u[8];
+    unsigned k = utf8_put(cp, u);
+    if (i)
+        k += utf8_put(vs[(i - 1u)], (u + k));
+    a->gfx_text_color(FB, fg, SGX_TA_LEFT, 0);
+    a->gfx_text_out(FB, (x + 12), (y + 4), u, k);
+    font(s, 16);
 }
 
 static void draw_variants(const cs_t *s, uint32_t cp, const uint32_t *vs,
@@ -208,8 +253,19 @@ static int pick_variant(cs_t *s, uint32_t cp, char *out, uint32_t out_size,
     if ((!nv))
         return -SGX_ENOENT; // -1 は back_ok 時の戻り値と同じ
     unsigned sel = 0; // 0 = 基底の字、1.. = 異体字
+    unsigned prev_sel = 0;
+    unsigned prev_page = 0xFFFFu;
     for (;;) {
-        draw_variants(s, cp, vs, nv, sel);
+        const unsigned page = ((sel / VPER));
+        if ((page != prev_page)) {
+            draw_variants(s, cp, vs, nv, sel);
+            prev_page = page;
+            prev_sel = sel;
+        } else if ((sel != prev_sel)) {
+            draw_variant_cell(s, cp, vs, prev_sel, page, sel);
+            draw_variant_cell(s, cp, vs, sel, page, sel);
+            prev_sel = sel;
+        }
         int k = s->api->key(true);
         if (((k < 0) || s->api->stop_requested()))
             return 0;
@@ -317,8 +373,25 @@ int sgx_char_select_run(const sgx_api_t *api, const sgx_cs_env_t *env,
         s.block = 3;
     const char *t = ((title ? title : "文字の一覧"));
     int ret = 0;
+    bool need_full = true;
+    unsigned prev_block = s.block;
+    uint32_t prev_page = 0xFFFFFFFFu;
+    uint32_t prev_sel = s.sel;
     for (;;) {
-        draw_list((&s), t);
+        const uint32_t page = ((s.sel / LPER));
+        if ((need_full || ((s.block != prev_block) || (page != prev_page)))) {
+            draw_list((&s), t);
+            need_full = false;
+            prev_block = s.block;
+            prev_page = page;
+            prev_sel = s.sel;
+        } else if ((s.sel != prev_sel)) {
+            const uint32_t base = ((page * LPER));
+            draw_list_header((&s), t);
+            draw_list_cell((&s), prev_sel, base, true);
+            draw_list_cell((&s), s.sel, base, true);
+            prev_sel = s.sel;
+        }
         int k = api->key(true);
         if (((k < 0) || api->stop_requested()))
             break;
@@ -332,6 +405,7 @@ int sgx_char_select_run(const sgx_api_t *api, const sgx_cs_env_t *env,
             const uint32_t c = block_cp((&s), s.sel);
             const int r = pick_variant((&s), c, out, out_size, true);
             font((&s), 16);
+            need_full = true;
             if ((r >= 0)) {
                 ret = r;
                 break;

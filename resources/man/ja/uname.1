@@ -1,0 +1,26 @@
+UNAME(1)                  sgnano ユーザーコマンド                   UNAME(1)
+
+名前
+    uname - システム情報を表示する
+
+書式
+    uname [-a|-s|-n|-r|-v|-m|-p|-o]
+
+説明
+    sgnano のシステム名・リリース・RTOS（M33BEATOS）・ハードウェア（RP2350B）
+    の情報を表示します。
+
+オプション
+    -a      すべての情報を表示する
+    -s      システム名（sgnano）
+    -n      ノード名
+    -r / -v リリース / RTOS 名
+    -m, -p  機種名（RP2350B）
+    -o      OS 名（sgnano/RP2350）
+
+例
+    uname -a
+    uname -m
+
+関連項目
+    id(1), who(1), mem(8), man(1)

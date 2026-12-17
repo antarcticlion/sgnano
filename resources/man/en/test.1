@@ -1,0 +1,28 @@
+TEST(1)                     sgnano User Commands                     TEST(1)
+
+NAME
+    test - evaluate conditional expressions (also invoked as '[')
+
+SYNOPSIS
+    test EXPR
+    [ EXPR ]
+
+DESCRIPTION
+    Evaluates file, string, and integer conditions and returns exit status 0
+    (true), 1 (false), or 2 (syntax error).
+
+OPTIONS
+    -e FILE     True if FILE exists
+    -f / -d     True if regular file / directory
+    -s / -r / -w / -x   Non-empty / readable / writable / executable
+    -z / -n STR True if string length is zero / non-zero
+    S1 = S2, S1 != S2   String equality / inequality
+    N1 -eq/-ne/-lt/-le/-gt/-ge N2   Integer comparison
+    ! / -a / -o / ( )   Logical NOT, AND, OR, grouping
+
+EXAMPLES
+    test -f S:/bin/awk.sgx && echo found
+    [ 10 -gt 2 -a 'a' = 'a' ] && echo ok
+
+SEE ALSO
+    expr(1), sgsh(1), man(1)

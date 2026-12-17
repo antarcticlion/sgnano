@@ -1,0 +1,20 @@
+READLINK(1)                 sgnano User Commands                 READLINK(1)
+
+NAME
+    readlink - print resolved symlink or canonical file name
+
+SYNOPSIS
+    readlink [-f] FILE
+
+DESCRIPTION
+    With -f/-e/-m, prints the normalized path (same as realpath). Without -f,
+    returns status 1 because FAT/exFAT does not support symbolic links.
+
+OPTIONS
+    -f, -e, -m  Canonicalize by resolving '.' and '..'
+
+EXAMPLES
+    readlink -f A:/dir/../file.txt
+
+SEE ALSO
+    realpath(1), ln(1), man(1)

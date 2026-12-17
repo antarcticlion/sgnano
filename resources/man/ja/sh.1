@@ -1,0 +1,20 @@
+SH(1)                     sgnano ユーザーコマンド                      SH(1)
+
+名前
+    sh - sgsh 向け簡易コマンド実行ラッパー
+
+書式
+    sh [-c COMMAND]
+
+説明
+    -c で単純な SGX コマンドを実行します。対話シェルやスクリプト実行には
+    組み込みの sgsh および 'source FILE' を使用してください。
+
+オプション
+    -c COMMAND  COMMAND を実行する
+
+例
+    sh -c 'uname -a'
+
+関連項目
+    sgsh(1), command(1), man(1)

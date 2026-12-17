@@ -1,0 +1,36 @@
+MORE(1)                     sgnano User Commands                     MORE(1)
+
+NAME
+    more - file perusal filter for crt viewing
+
+SYNOPSIS
+    more [-N] [+NUM] [FILE...]
+
+DESCRIPTION
+    more displays text one screenful at a time without clearing previous shell
+    output. It reads from standard input when no FILE is given (e.g. in a
+    pipeline), or reads one or more files sequentially (up to 4 MB each).
+    When standard output is not a terminal, input is passed through unchanged.
+
+OPTIONS
+    -N      Display line numbers
+    +NUM    Start displaying at line NUM
+    -h      Show usage summary
+
+KEYS
+    Space, f, PgDn      Advance one page
+    Enter, j, Down      Advance one line
+    d                   Advance half a page
+    b, PgUp, k, Up      Scroll back one page
+    /pattern            Search forward for pattern
+    n                   Repeat last search
+    =                   Display current line number and percentage
+    q, Q, Ctrl-C        Quit
+
+EXAMPLES
+    ls -la | more
+    more -N S:/SystemSettings/FileTypes.cfg
+    more +20 README.txt
+
+SEE ALSO
+    less(1), ls(1), man(1), sgsh(1)

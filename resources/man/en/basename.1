@@ -1,0 +1,21 @@
+BASENAME(1)                 sgnano User Commands                 BASENAME(1)
+
+NAME
+    basename - strip directory and optional suffix from filenames
+
+SYNOPSIS
+    basename PATH [SUFFIX]
+
+DESCRIPTION
+    Prints PATH with leading directory components removed. If SUFFIX is
+    specified and matches the end of the name, it is also removed.
+
+OPTIONS
+    (none)
+
+EXAMPLES
+    basename S:/bin/awk.sgx .sgx
+    basename A:/dir/file.txt
+
+SEE ALSO
+    dirname(1), realpath(1), man(1)

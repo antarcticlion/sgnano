@@ -59,6 +59,7 @@
 #include "sgx/sgx.h"
 #include "sgx/sgcalc_image.h"
 #include "sgx/tracker_image.h"
+#include "sgx/comrun_image.h"
 #include "sgx_api.h"
 #include "rbpath.h"
 #include "rbfs.h"
@@ -156,9 +157,12 @@ typedef struct {
         src_on_sys; // 走らせたファイルが S:（内蔵フラッシュ）にある（2026-10-28）
     // 外部実行ファイル（SGX、2026-10-24、src/sgx/）
     bool is_sgx;
+    bool is_com; // .com/.68K/.X/.OS9（内蔵 comrun。2026-12-15）
     bool popup; // ファイラーの画面を残して上の窓で（2026-11-16）
     bool
         is_shell; // シェル sgsh（2026-11-01）: ファームに組み込んだ sgsh（段取りは SGX と同じ）
+    bool
+        is_shell_script; // .CSH を sgsh で走らせる（ファイルのスクリプトを source して抜ける。2026-12-17）
     bool
         is_basic; // SG BASIC の .bas / .sgb（2026-10-31）: ファームに組み込んだ sgbasic へ渡す（段取りは SGX と同じ）
     bool is_sgcalc; // ファームに埋め込んだ SGCALC の像を走らせる（2026-11-04）
@@ -608,7 +612,16 @@ static bool rb_open_ex(const char *path, const char *name, uint32_t size,
                               ((dot[2] | 0x20) == 'g')) &&
                              ((dot[3] | 0x20) == 'x')) &&
                             (!dot[4])));
-    if ((image || sgx_file)) {
+    const bool com_ext =
+        (dot && (((((dot[1] | 0x20) == 'c') && ((dot[2] | 0x20) == 'o')) &&
+                  ((dot[3] | 0x20) == 'm') && (!dot[4])) ||
+                 (((dot[1] | 0x20) == '6') && ((dot[2] | 0x20) == '8') &&
+                  ((dot[3] | 0x20) == 'k') && (!dot[4])) ||
+                 (((dot[1] | 0x20) == 'x') && (!dot[2])) ||
+                 (((dot[1] | 0x20) == 'o') && ((dot[2] | 0x20) == 's') &&
+                  (dot[3] == '9') && (!dot[4]))));
+    const bool com_file = ((!image) && com_ext);
+    if ((image || sgx_file || com_file)) {
         R.src = NULL;
         R.src_len = 0;
     } else {
@@ -667,7 +680,7 @@ static bool rb_open_ex(const char *path, const char *name, uint32_t size,
     R.fb_was_visible = vga_fb_visible();
     // ファイラーの上の窓で（2026-11-16、コンテキストメニューの !）: 画面モードも字もそのまま。いまの画面を端末の写しに取り込み、
     // プログラムはその上に窓を描く（progress_box）。一覧の置き場は返す（描き直すのは戻ってから）
-    R.popup = (((opts && opts->popup) && (image || sgx_file)));
+    R.popup = (((opts && opts->popup) && (image || sgx_file || com_file)));
     filer_release_sram(); // 一覧（約 35KB）と下書き（約 14KB）を返す（ローレゾ・ビットマップ面のため。2026-11-03）
     if (R.popup) {
         rbterm_capture();
@@ -690,9 +703,11 @@ static bool rb_open_ex(const char *path, const char *name, uint32_t size,
     R.rq_kind = RQ_NONE;
     R.key_head = ((R.key_tail = 0));
     R.in_len = ((R.in_pos = 0));
-    R.is_sgx = ((image || sgx_file));
+    R.is_sgx = ((image || sgx_file || com_file));
+    R.is_com = com_file;
     R.is_basic = false;
     R.is_shell = false;
+    R.is_shell_script = false;
     R.is_sgcalc = image;
     R.is_tracker = false;
     R.exit_code = 0;
@@ -715,7 +730,7 @@ static bool rb_open_ex(const char *path, const char *name, uint32_t size,
         R.sgx_argc++;
     }
     char s[96];
-    if ((image || sgx_file)) { // .sgx は sgx_start_task がファイルから直に読む
+    if ((image || sgx_file || com_file)) { // .sgx / .com は sgx_start_task が走らせる
         R.state = RB_READY;
         rb_want_run = true;
         snprintf(s, sizeof s, " %s  running", R.name);
@@ -779,7 +794,10 @@ bool rb_open_repl(const rb_run_opts_t *opts, const char **why) {
     R.src_len = 0;
     R.is_mrb = false;
     R.is_sgx = false;
+    R.is_com = false;
     R.sgx_file = false;
+    R.is_shell = false;
+    R.is_shell_script = false;
     R.is_sgcalc = false;
     R.is_tracker = false;
     R.repl = true;
@@ -828,8 +846,10 @@ bool rb_open_repl(const rb_run_opts_t *opts, const char **why) {
     return true;
 }
 
-// シェル sgsh（2026-11-01、src/shell/）: ファイルを読まず、ファームに組み込んだ sgsh を SGX のプログラムと同じ段取りで走らせる
-bool rb_open_shell(const char **why) {
+// シェル sgsh（2026-11-01、src/shell/）: ファイルを読まず、ファームに組み込んだ sgsh を SGX のプログラムと同じ段取りで走らせる。
+// script_abs が NULL なら対話シェル、あればその .CSH を source して抜ける（2026-12-17）。
+static bool rb_open_shell_ex(const char *script_abs, const char *script_name,
+                             const char **why) {
     const rb_run_opts_t *opts = NULL;
     if ((!rb_state_ensure())) {
         *why = "no PSRAM";
@@ -847,8 +867,10 @@ bool rb_open_shell(const char **why) {
     R.src_len = 0;
     R.is_mrb = false;
     R.is_sgx = true;
+    R.is_com = false;
     R.sgx_file = false;
     R.is_shell = true;
+    R.is_shell_script = (script_abs != NULL);
     R.is_sgcalc = false;
     R.is_tracker = false;
     R.is_basic = false;
@@ -860,11 +882,18 @@ bool rb_open_shell(const char **why) {
     R.out = NULL;
     R.out_len = ((R.out_pos = 0));
     R.write_started = ((R.write_done = ((R.write_ok = false))));
-    snprintf(R.name, sizeof R.name, "sgsh");
-    filer_cwd(R.cwd, sizeof R.cwd);
-    snprintf_clip(
-        R.sgx_path, sizeof R.sgx_path, "%s/sgsh",
-        R.cwd); // 親のフォルダ = いまのフォルダ（シェルの始めのフォルダ）
+    if (script_abs) {
+        snprintf(R.name, sizeof R.name, "%s",
+                 ((script_name && script_name[0]) ? script_name : "sgsh"));
+        snprintf(R.sgx_path, sizeof R.sgx_path, "%s", script_abs);
+        rb_path_parent(script_abs, R.cwd, sizeof R.cwd);
+    } else {
+        snprintf(R.name, sizeof R.name, "sgsh");
+        filer_cwd(R.cwd, sizeof R.cwd);
+        snprintf_clip(
+            R.sgx_path, sizeof R.sgx_path, "%s/sgsh",
+            R.cwd); // 親のフォルダ = いまのフォルダ（シェルの始めのフォルダ）
+    }
     R.src_on_sys = false;
     R.mode = ((opts ? opts->mode : SCREEN_TEXT));
     R.lr_opened = false;
@@ -899,8 +928,23 @@ bool rb_open_shell(const char **why) {
     R.sgx_argc = 0;
     R.state = RB_READY; // 読み込むものが無い: すぐ rb_work が走らせる
     rb_want_run = true;
-    set_status(" sgsh  (exit or Ctrl-D: back to the filer, Shift+ESC: stop)");
+    set_status(script_abs ? " sgsh script  running"
+                          : " sgsh  (exit or Ctrl-D: back to the filer, "
+                            "Shift+ESC: stop)");
     return true;
+}
+
+bool rb_open_shell(const char **why) {
+    return rb_open_shell_ex(NULL, NULL, why);
+}
+
+bool rb_open_shell_script(const char *abs, const char *name,
+                          const char **why) {
+    if (((!abs) || (!abs[0]))) {
+        *why = "bad script path";
+        return false;
+    }
+    return rb_open_shell_ex(abs, name, why);
 }
 
 // シェル sgsh の子（2026-11-02、PLAN_shell_lang.md 段 2）。シェルの R を丸ごと退避し、
@@ -3154,7 +3198,9 @@ static void sgx_start_task(void) {
     const char *e;
     if (R.is_shell) { // シェル（2026-11-01）: ESC はシェルが受ける（行を消す）。止めるのは Shift+ESC
         const char *sav[1] = {
-            R.cwd}; // argv[1] = 始めのフォルダ（argv[0] はファームが置く名前）
+            R.is_shell_script
+                ? R.sgx_path
+                : R.cwd}; // argv[1] = スクリプトのパス、対話なら始めのフォルダ（argv[0] はファームが置く名前）
         snprintf(name, sizeof name, "sgsh");
         e = sgx_session_start_builtin(sgsh_builtin_main, "sgsh", (128u * 1024u),
                                       SGX_F_ESC_KEY, "SGSH", dir, 1, sav);
@@ -3174,6 +3220,15 @@ static void sgx_start_task(void) {
         snprintf(name, sizeof name, "SGNO TRACKER");
         e = sgx_session_start(tracker_image, tracker_image_size, "SGNO TRACKER",
                               dir, R.sgx_argc, av, name, sizeof name);
+    } else if (R.is_com) { // .com: ファームに埋め込んだ comrun で走らせる（2026-12-15）
+        const char *cav[5];
+        int cavc = 0;
+        cav[cavc++] = R.sgx_path;
+        for (int i = 0; ((i < R.sgx_argc) && (cavc < 5)); i++)
+            cav[cavc++] = R.sgx_args[i];
+        snprintf(name, sizeof name, "comrun");
+        e = sgx_session_start(comrun_image, comrun_image_size, "comrun", dir,
+                              cavc, cav, name, sizeof name);
     } else if (
         R.sgx_file) { // ファイルの .sgx（2026-11-06）: 置き場へ直に読む（大きさの上限は SGX_LOAD_MAX）
         e = sgx_session_start_file(R.sgx_path, dir, R.sgx_argc, av, name,
@@ -3216,7 +3271,7 @@ static void sgx_finish(void) {
            (unsigned long)(rb_run_us / 1000u));
     make_timing();
     char s[192], who[112];
-    if (R.prog[0])
+    if ((R.prog[0] && strcmp(R.prog, R.name) != 0))
         snprintf(who, sizeof who, "%s (%s)", R.name, R.prog);
     else
         snprintf(who, sizeof who, "%s", R.name);
@@ -3224,9 +3279,21 @@ static void sgx_finish(void) {
                   R.exit_code, rb_timing_disp);
     set_status(s);
     R.state = RB_DONE;
-    // 外部実行ファイルは、ふつうに終わったら（0）そのままファイラーへ（Doom の Quit など。待つならプログラムが自分で）。
-    // 誤りで終わったら端末を見せて何かキーを待つ（2026-10-24: Doom が WAD を見つけられずに終わったのに、すぐ戻って「起動しない」に見えた）
-    if (((!R.exit_code) && (R.sgx_flags & SGX_F_WAIT_KEY))) {
+    // ファイラーから comrun で走らせた実行ファイル（.COM / .68K / .X /
+    // .OS9）は、終了コード 0 でも画面を残して何かキーを待ち、
+    // 29 行目に実行時間を出す（2026-12-17）。戻ったあともファイラーの
+    // 29 行目に名前と時間を残す。`.CSH`（sgsh のスクリプト）と、画面を
+    // テキストのまま使う外部 `.SGX`（M33 の crossbench など）も同じく
+    // 残して待つ（2026-12-17）。
+    const bool console_sgx =
+        (R.sgx_file && (screen_get_mode() == SCREEN_TEXT));
+    if ((R.is_com || R.is_shell_script || console_sgx)) {
+        R.show_term = true;
+        snprintf_clip(
+            rb_timing_note, sizeof rb_timing_note, "%s  %s", who,
+            rb_timing_disp);
+        rb_note_pending = ((rb_timing[0] != 0));
+    } else if (((!R.exit_code) && (R.sgx_flags & SGX_F_WAIT_KEY))) {
         // 画面をそのままにして何かキーを待つ（SGX_F_WAIT_KEY、2026-10-25: 文字や絵を出して終わるプログラムで、すぐ戻ると見えなかった）
     } else if ((!R.exit_code)) {
         R.close_req = true;

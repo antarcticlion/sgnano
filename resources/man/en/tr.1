@@ -1,0 +1,22 @@
+TR(1)                       sgnano User Commands                       TR(1)
+
+NAME
+    tr - translate, squeeze, or delete characters
+
+SYNOPSIS
+    tr [-d] [-s] SET1 [SET2]
+
+DESCRIPTION
+    Translates or deletes characters from standard input. Supports ranges
+    (a-z) and escapes (\n, \t, \r).
+
+OPTIONS
+    -d      Delete characters in SET1
+    -s      Squeeze repeated characters into a single occurrence
+
+EXAMPLES
+    echo hello | tr a-z A-Z
+    echo 'a  b   c' | tr -s ' '
+
+SEE ALSO
+    sed(1), cut(1), awk(1), man(1)

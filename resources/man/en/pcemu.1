@@ -1,0 +1,22 @@
+PCEMU(1)                    sgnano User Commands                    PCEMU(1)
+
+NAME
+    pcemu - IBM PC/AT (386SX) emulator (preview)
+
+SYNOPSIS
+    pcemu [config.epc | disk.img]
+    pcemu [-a fd0.img] [-b fd1.img] [-c hd0.img] [-d hd1.img] [-ram KB]
+
+DESCRIPTION
+    Preview IBM PC/AT compatible emulator (386SX, self-contained HLE BIOS,
+    VGA, PIC/PIT/8042/FDC/IDE, network drive). Launched without arguments, it
+    opens the common file selector dialog.
+
+    NOTE: Preview build. Intended for MS-DOS / FreeDOS. Windows 3.1 is not
+    yet working properly. OS and disk images are not bundled.
+
+KEYS
+    F12         Exit emulator and return to filer / shell
+
+SEE ALSO
+    pc98emu(1), sgsh(1)

@@ -1,0 +1,21 @@
+NICE(1)                     sgnano User Commands                     NICE(1)
+
+NAME
+    nice - run a program with modified scheduling priority
+
+SYNOPSIS
+    nice [-n ADJUST] [COMMAND [ARGS...]]
+
+DESCRIPTION
+    Prints '0' when no COMMAND is given. When COMMAND is given, spawns it
+    directly as an SGX program (dynamic niceness adjustment is a no-op).
+
+OPTIONS
+    -n ADJUST   Accepted for compatibility
+
+EXAMPLES
+    nice
+    nice -n 10 uname -a
+
+SEE ALSO
+    renice(1), nohup(1), ps(1), man(1)

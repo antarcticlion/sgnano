@@ -1,0 +1,45 @@
+SED(1)                      sgnano User Commands                      SED(1)
+
+NAME
+    sed - stream editor for filtering and transforming text
+
+SYNOPSIS
+    sed [-n] [-E|-r] [-e script]... [-f script-file]... [script] [FILE...]
+
+DESCRIPTION
+    sed reads input line by line from FILEs or standard input, applies editing
+    commands to each line in the pattern space, and writes the result to
+    standard output.
+
+OPTIONS
+    -n          Suppress automatic printing of pattern space
+    -E, -r      Use extended regular expressions (ERE)
+    -e script   Add editing commands to the script
+    -f file     Read editing commands from file
+
+ADDRESSES
+    N           Line number N (1-based)
+    $           Last line of input
+    /regex/     Lines matching regular expression
+    A1,A2       Range from address A1 through A2
+    !           Negate the address match
+
+COMMANDS
+    s/re/rep/[g][p][i][N]   Substitute match (& = whole match, \1..\9 = group)
+    d                       Delete pattern space and start next cycle
+    p                       Print current pattern space
+    q                       Quit immediately
+    =                       Print current line number
+    a\, i\, c\              Append, insert, or change text
+    y/src/dst/              Transliterate characters
+    h, H, g, G, x           Hold space operations
+    n, N                    Read / append next line
+    { ... }                 Group commands under one address
+
+EXAMPLES
+    echo 'foo bar foo' | sed 's/foo/FOO/g'
+    sed -n '2,5p' file.txt
+    sed -E 's/([a-z]+)=([0-9]+)/\2:\1/' config.txt
+
+SEE ALSO
+    awk(1), grep(1), diff(1), man(1)

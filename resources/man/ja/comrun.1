@@ -1,0 +1,43 @@
+COMRUN(1)                 sgnano ユーザーコマンド                   COMRUN(1)
+
+名前
+    comrun - x86 DOS・6502 CP/M-65・Z80 CP/M-80・68000 のプログラムを動かす
+
+書式
+    comrun [--cpu=auto|x86|6502|z80|68000] <ファイル> [引数...]
+
+説明
+    comrun はプログラムファイルを読み、SGX ABI の cpu_guess（ABI 5.47）で
+    CPU を判別し、CPU エミュレーションで実行します。
+
+      x86    386 コア（486DX 模型、x87 付き）の 16 ビット DOS .COM
+      6502   CP/M-65 の再配置可能な 6502/65C02 .COM
+      z80    CP/M-80 の .COM（Z80/8080）
+      68000  sgcc のフラット画像・OS-9/68K モジュール・CP/M-68K .68K・
+             Human68k .X
+
+    標準入力・標準出力・標準エラーは SGX ABI（stdin_read、term_write、
+    term_write_err）を使うので、シェルのパイプ・リダイレクト・バック
+    グラウンドで動かせます。ファームに comrun.sgx の像を組み込んである
+    ため、S:/bin/comrun.sgx が無くても .com・.68k・.x をシェルから直接、
+    run、組み込みの comrun、ファイラーの Enter で実行できます。実行した
+    プログラムの終了状態はシェルへ返ります。
+
+オプション
+    --cpu=auto     cpu_guess で判別（既定）
+    --cpu=x86      x86 の DOS .COM として実行（別名 8086）
+    --cpu=6502     CP/M-65 の 6502/65C02 として実行（別名 65c02）
+    --cpu=z80      CP/M-80 として実行（別名 cpm80）
+    --cpu=68000    68000 として実行（別名 m68000 / m68k / 68k）
+    --             オプションの終わり
+    -h, --help     ヘルプを表示
+
+グラフィックブリッジ
+    sgnano 専用のグラフィックブリッジ（gfx_open、gfx_clear、gfx_pixel、
+    gfx_line、gfx_fill_rect、gfx_palette、gfx_present、gfx_ms、gfx_key、
+    gfx_checksum）で、フラット画像に限りモード 7 の 320x200x8 ビットマップ
+    へ描けます。書き方の詳細は docs/comrun_guide.md と CPU ごとのガイドを
+    見てください。
+
+関連
+    cpuguess(1), sgcc(1), sgas(1), pcemu(1), pc98emu(1), sgsh(1)

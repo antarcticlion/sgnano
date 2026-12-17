@@ -359,9 +359,12 @@ static unsigned str_cols(const char *s) { // 端末での桁
             c = (((*p) & 7u));
             k = 4;
         }
-        for (unsigned j = 1; ((j < k) && p[j]); (j++))
+        unsigned actual = 1u;
+        for (unsigned j = 1; ((j < k) && p[j]); (j++)) {
             c = (((c << 6) | (p[j] & 63u)));
-        p += k;
+            actual++;
+        }
+        p += actual;
         w += term_cell_width(c);
     }
     return w;
@@ -383,7 +386,7 @@ static bool is_prog(const char *n) {
 }
 static void ls_name(io_t *io, const ent_t *e, bool color, bool classify) {
     if ((color && e->dir))
-        io_puts(io, "\x1b[1;34m");
+        io_puts(io, "\x1b[1;36m");
     else if ((color && is_prog(e->name)))
         io_puts(io, "\x1b[1;32m");
     else if ((color && (e->attr & SGX_ATTR_SYS)))
@@ -526,6 +529,7 @@ static int ls_dir(const char *path, bool head, bool printed,
     ents_t E = {0};
     E.all = o->all;
     if (SA->list(abs, ents_cb, (&E))) {
+        ents_free((&E));
         io_eprintf(io, "ls: %s: cannot read\n", path);
         return 1;
     }
@@ -693,219 +697,7 @@ static int c_wc(int argc, char **argv, io_t *io) {
     return st;
 }
 
-// ---- grep（小さな正規表現: ^ $ . * + ? [..] \） ----
-static bool re_here(const char *re, const char *s, bool icase);
-// 大文字を小文字に（icase のときだけ）
-static char re_fold(char c, bool icase) {
-    return ((((icase && (c >= 'A')) && (c <= 'Z')) ? (char)(c + 32) : c));
-}
-
-// [..] の中の 1 つ（a か a-b）を読む。*pp を後ろへ進める
-static void re_range(const char **pp, char *a, char *b) {
-    const char *p = (*pp);
-    *a = (*p);
-    *b = (*a);
-    if ((((p[1] == '-') && p[2]) && (p[2] != ']'))) {
-        *b = p[2];
-        p += 3;
-    } else
-        p++;
-    *pp = p;
-}
-
-// *pre は '[' の次。] の次へ進める
-static bool re_class(const char **pre, char c, bool icase) {
-    const char *p = (*pre);
-    bool neg = false, ok = false;
-    if (((*p) == '^')) {
-        neg = true;
-        p++;
-    }
-    if (((*p) == ']')) {
-        if ((c == ']'))
-            ok = true;
-        p++;
-    }
-    const char lc = re_fold(c, icase);
-    while (((*p) && ((*p) != ']'))) {
-        char a, b;
-        re_range((&p), (&a), (&b));
-        if (((lc >= re_fold(a, icase)) && (lc <= re_fold(b, icase))))
-            ok = true;
-    }
-    if (((*p) == ']'))
-        p++;
-    *pre = p;
-    return ((ok != neg));
-}
-static const char *re_atom_end(const char *re) {
-    if ((((*re) == '\\') && re[1]))
-        return ((re + 2));
-    if (((*re) == '[')) {
-        const char *p = ((re + 1));
-        if (((*p) == '^'))
-            p++;
-        if (((*p) == ']'))
-            p++;
-        while (((*p) && ((*p) != ']')))
-            p++;
-        return (((*p) ? (p + 1) : p));
-    }
-    return ((re + 1));
-}
-static bool re_atom(const char *re, char c, bool icase) {
-    if ((!c))
-        return false;
-    if (((*re) == '.'))
-        return true;
-    if (((*re) == '[')) {
-        const char *p = ((re + 1));
-        return re_class((&p), c, icase);
-    }
-    const char r = ((((*re) == '\\') ? re[1] : (*re)));
-    return ((re_fold(r, icase) == re_fold(c, icase)));
-}
-// 繰り返し（* + ?）の付いた 1 つ。re は原子、op は印、rest は後ろの式
-static bool re_repeat(const char *re, char op, const char *rest,
-                      const char *s, bool icase) {
-    if ((op == '?'))
-        return (((re_atom(re, (*s), icase) && re_here(rest, (s + 1), icase)) ||
-                 re_here(rest, s, icase)));
-    const char *t = s;
-    if ((op == '+')) {
-        if ((!re_atom(re, (*t), icase)))
-            return false;
-        t++;
-    }
-    const char *u = t;
-    while (re_atom(re, (*u), icase))
-        u++;
-    for (;;) { // 長い方から試す
-        if (re_here(rest, u, icase))
-            return true;
-        if ((u == t))
-            return false;
-        u--;
-    }
-}
-
-static bool re_here(const char *re, const char *s, bool icase) {
-    if ((!(*re)))
-        return true;
-    if (((re[0] == '$') && (!re[1])))
-        return (!(*s));
-    const char *e = re_atom_end(re);
-    if (((((*e) == '*') || ((*e) == '+')) || ((*e) == '?')))
-        return re_repeat(re, (*e), (e + 1), s, icase);
-    return ((re_atom(re, (*s), icase) && re_here(e, (s + 1), icase)));
-}
-static bool re_match(const char *re, const char *s, bool icase) {
-    if ((re[0] == '^'))
-        return re_here((re + 1), s, icase);
-    do {
-        if (re_here(re, s, icase))
-            return true;
-    } while ((*(s++)));
-    return false;
-}
-typedef struct {
-    const char *re;
-    bool i, v, n, c, l, h, many, fixed;
-    long total;
-} grep_t;
-static bool grep_hit(const grep_t *g, const char *line) {
-    bool m;
-    if (g->fixed) {
-        if ((!g->i))
-            m = ((strstr(line, g->re) != NULL));
-        else {
-            m = false;
-            const size_t L = strlen(g->re);
-            for (const char *p = line; ((*p) && (!m)); (p++)) {
-                size_t k = 0;
-                while (
-                    (((k < L) && p[k]) &&
-                     (((p[k] | 32) == (g->re[k] | 32)) || (p[k] == g->re[k]))))
-                    k++;
-                if ((k == L))
-                    m = true;
-            }
-        }
-    } else
-        m = re_match(g->re, line, g->i);
-    return ((m != g->v));
-}
-// ファイルが複数なら名前の頭を付ける
-static void grep_name(const grep_t *g, const char *name, io_t *io) {
-    if (((g->many && (!g->h)) && name))
-        io_printf(io, "%s:", name);
-}
-
-static int grep_one(const char *name, const char *d, uint32_t len, io_t *io,
-                    void *user) {
-    grep_t *g = user;
-    lines_t L;
-    split_lines(d, len, (&L));
-    long cnt = 0;
-    for (unsigned i = 0; ((i < L.n) && (!sh_intr())); (i++)) {
-        if ((!grep_hit(g, L.v[i])))
-            continue;
-        cnt++;
-        if ((g->c || g->l))
-            continue;
-        grep_name(g, name, io);
-        if (g->n)
-            io_printf(io, "%u:", (i + 1u));
-        io_printf(io, "%s\n", L.v[i]);
-    }
-    if (g->c) {
-        grep_name(g, name, io);
-        io_printf(io, "%ld\n", cnt);
-    }
-    if ((g->l && cnt))
-        io_printf(io, "%s\n", (name ? name : "(standard input)"));
-    g->total += cnt;
-    free_lines((&L));
-    return 0;
-}
-
-// -ivnclhF を読む。知らない印なら知らせて -1、ほかは見本の位置
-// （g は flag[] のポインタを通して書く。cppcheck はそれを追えない）
-// cppcheck-suppress constParameterPointer
-static int grep_opts(int argc, char **argv, io_t *io, grep_t *g) {
-    static const char letters[] = "ivnclhF";
-    bool *flag[] = {(&g->i), (&g->v), (&g->n),    (&g->c),
-                    (&g->l), (&g->h), (&g->fixed)};
-    int i = 1;
-    for (; (((i < argc) && (argv[i][0] == '-')) && argv[i][1]); (i++)) {
-        if ((!strcmp(argv[i], "--")))
-            return ((i + 1));
-        for (const char *o = (argv[i] + 1); (*o); (o++)) {
-            const char *f = strchr(letters, (*o));
-            if ((!f)) {
-                io_eprintf(io, "grep: unknown option -%c\n", (*o));
-                return -1;
-            }
-            *flag[(f - letters)] = true;
-        }
-    }
-    return i;
-}
-
-static int c_grep(int argc, char **argv, io_t *io) {
-    grep_t g = {0};
-    int i = grep_opts(argc, argv, io, (&g));
-    if ((i < 0))
-        return 2;
-    if ((i >= argc)) {
-        io_eprintf(io, "usage: grep [-ivncl hF] pattern [file...]\n");
-        return 2;
-    }
-    g.re = argv[(i++)];
-    g.many = (((argc - i) > 1));
-    const int st = for_inputs(argc, argv, i, io, "grep", grep_one, (&g));
-    return ((st ? 2 : (g.total ? 0 : 1)));
-}
+// ---- grep は S:/bin/grep.sgx へ移行（2026-12-14）----
 
 // ---- sort・uniq・tee ----
 static bool sort_num, sort_rev, sort_fold;
@@ -1556,6 +1348,18 @@ static int c_run(int argc, char **argv, io_t *io) {
         return 1;
     return sh_child_run(abs, (argc - 1), (argv + 1), io);
 }
+// comrun: ファームに組み込んだ comrun で .com・68000 の実行ファイルを走らせる（2026-12-15）。
+// .com / .68k / .x は拡張子から直接（A:/x.com など）も走らせられる。
+static int c_comrun(int argc, char **argv, io_t *io) {
+    if ((argc < 2)) {
+        io_eprintf(io, "usage: comrun file [args...]\n");
+        return 1;
+    }
+    char abs[SH_PATH];
+    if ((!resolve_or_err(io, "comrun", argv[1], abs)))
+        return 1;
+    return sh_child_run_comrun(abs, (argc - 1), (argv + 1), io);
+}
 static int c_exit(int argc, char **argv, io_t *io) {
     (void)io;
     sh_request_exit(((argc > 1) ? (int)strtol(argv[1], NULL, 10) : sh_status));
@@ -1831,6 +1635,26 @@ static int hex_one(const char *name, const char *d, uint32_t len, io_t *io,
 static int c_hexdump(int argc, char **argv, io_t *io) {
     return for_inputs(argc, argv, 1, io, "hexdump", hex_one, NULL);
 }
+static int cpuguess_one(const char *name, const char *d, uint32_t len,
+                        io_t *io, void *user) {
+    const int cpu = (SA->cpu_guess ? SA->cpu_guess(d, len) : SGX_CPU_UNKNOWN);
+    const char *label = ((cpu == SGX_CPU_X86) ? "x86"
+                         : ((cpu == SGX_CPU_6502) ? "6502"
+                            : ((cpu == SGX_CPU_Z80) ? "z80"
+                               : ((cpu == SGX_CPU_68000) ? "68000"
+                                                          : "unknown"))));
+    if ((user && name))
+        io_printf(io, "%s: %s\n", name, label);
+    else
+        io_printf(io, "%s\n", label);
+    return ((cpu == SGX_CPU_UNKNOWN) ? 1 : 0);
+}
+static int c_cpuguess(int argc, char **argv, io_t *io) {
+    const bool multi = (((argc - 1) > 1));
+    int multi_flag = 1;
+    return for_inputs(argc, argv, 1, io, "cpuguess", cpuguess_one,
+                      (multi ? (&multi_flag) : NULL));
+}
 static int c_basename(int argc, char **argv, io_t *io) {
     if ((argc < 2))
         return 1;
@@ -2027,42 +1851,60 @@ static int c_umount(int argc, char **argv, io_t *io) {
 static int c_help(int argc, char **argv, io_t *io);
 
 const sh_cmd_t sh_cmds[] = {
+    {"[", c_test, "[ expr ]  (same as test)"},
     {"7z", c_7z,
      "7z a archive.7z path... | x archive [-oDIR] [name...] | e (no folders) | l archive  (-mx=N)"},
     {"alias", c_alias, "alias [name [text]]  (\\!* = the arguments)"},
+#ifdef SGNANO_HOST_TEST
     {"basename", c_basename, "basename path [suffix]"},
+#endif
     {"bunzip2", c_compress1, "bunzip2 [-k] [-f] [-v] file.bz2..."},
     {"bzip2", c_compress1,
      "bzip2 [-d] [-k] [-f] [-v] [-1..-9] file...  (file.bz2; -k keeps the original)"},
+#ifdef SGNANO_HOST_TEST
     {"cat", c_cat, "cat [-n] [file...]"},
+#endif
     {"cd", c_cd, "cd [dir | - | ~]"},
     {"chdir", c_cd, "same as cd"},
     {"clear", c_clear, "clear the screen (the lines go to the backlog)"},
+    {"command", c_command, "command [-p] [-v|-V] name [args...]  (bypass alias)"},
+    {"cpuguess", c_cpuguess,
+     "cpuguess [file...]  guess CPU of a program binary (x86 / 6502 / Z80 / 68000)"},
+#ifdef SGNANO_HOST_TEST
     {"cp", c_cp, "cp [-r] source... target"},
     {"date", c_date, "date [+format]  (%Y %m %d %H %M %S %a %s)"},
     {"dirname", c_dirname, "dirname path"},
+#endif
     {"drives", c_drives, "list the drives"},
     {"echo", c_echo, "echo [-n] words..."},
     {"env", c_printenv, "same as printenv"},
     {"exit", c_exit, "exit [status]"},
     {"false", c_false, "status 1"},
+    {"getopts", c_getopts, "getopts optstring name [args...]"},
     {"gunzip", c_compress1, "gunzip [-k] [-f] [-v] file.gz..."},
     {"gzip", c_compress1,
      "gzip [-d] [-k] [-f] [-v] [-1..-9] file...  (file.gz; -k keeps the original)"},
-    {"grep", c_grep, "grep [-ivnclhF] pattern [file...]  (^ $ . * + ? [..])"},
+    {"hash", c_hash, "hash [-r] [name...]  (remember command paths)"},
+#ifdef SGNANO_HOST_TEST
     {"head", c_head, "head [-n N | -N] [file...]"},
+#endif
     {"help", c_help, "this list"},
     {"hexdump", c_hexdump, "hexdump [file...]"},
     {"history", c_history, "history [N | -c]"},
     {"ipcrm", c_ipcrm, "ipcrm [-m|-q|-s|-x] name...  (remove a shared memory / queue / semaphore / mutex name)"},
     {"ipcs", c_ipcs, "list the IPC names (shared memory, message queues, semaphores, mutexes)"},
+    {"kill", c_kill, "kill [-s SIG | -SIG | -l] id | %id ..."},
     {"logout", c_exit, "same as exit"},
     {"lzma", c_compress1,
      "lzma [-d] [-k] [-f] [-v] [-0..-9] file...  (file.lzma)"},
+#ifdef SGNANO_HOST_TEST
     {"ls", c_ls, "ls [-la1Fd] [path...]"},
+#endif
     {"micropython", c_micropython,
      "micropython [opts] [-c command | file] [args...]"},
+#ifdef SGNANO_HOST_TEST
     {"mkdir", c_mkdir, "mkdir [-p] dir..."},
+#endif
     {"mount", c_mount,
      "mount [-d N] [image]  (mount FDD/CD image or list mounts)"},
     {"mirb", c_mirb, "mirb [switches]  (Ruby REPL)"},
@@ -2071,15 +1913,21 @@ const sh_cmd_t sh_cmds[] = {
      "mq create NAME [MAXMSG [MSGSIZE]] | send [-p PRIO] [-t SEC] NAME TEXT... | recv [-p] [-t SEC] NAME | info | rm"},
     {"mrbc", c_mrbc, "mrbc [switches] programfile  (-o outfile; .mrb)"},
     {"mruby", c_mruby, "mruby [switches] [-e command | file] [args...]"},
+#ifdef SGNANO_HOST_TEST
     {"mv", c_mv, "mv source... target"},
+#endif
     {"printenv", c_printenv, "printenv [name]"},
     {"printf", c_printf,
      "printf format [args...]  (\\e \\033 \\x1b \\n; %s %d %x %c %b)"},
     {"pwd", c_pwd, "print the current directory"},
+    {"read", c_read, "read [-r] [-p prompt] [var...]"},
+#ifdef SGNANO_HOST_TEST
     {"rm", c_rm, "rm [-rf] file..."},
     {"rmdir", c_rmdir, "rmdir dir..."},
+#endif
     {"run", c_run,
-     "run file [args...]  (a language child: .rb / .mrb / .py / .bas / .sgb / .sgx)"},
+     "run file [args...]  (a language child: .rb / .mrb / .py / .bas / .sgb / .sgx / .com / .68k / .x)"},
+    {"comrun", c_comrun, "comrun file [args...]  (run a .com / .68K / .X with CPU emulation)"},
     {"screenshot", c_screenshot,
      "save the screen as PNG in the current folder (same as Alt+PrintScreen)"},
     {"seq", c_seq, "seq [first [incr]] last"},
@@ -2095,7 +1943,9 @@ const sh_cmd_t sh_cmds[] = {
      "tracker [file]  (built-in music tracker: .sgt / .smf)"},
     {"shm", c_shm,
      "shm create NAME SIZE | write NAME OFFSET TEXT... | read NAME [OFF [LEN]] | dump NAME [OFF [LEN]] | info | rm"},
+#ifdef SGNANO_HOST_TEST
     {"sleep", c_sleep, "sleep seconds"},
+#endif
     {"start", c_start,
      "start [/f | /b] [/s] cmd [args...]  (OS/2 style: foreground / background / suspended)"},
     {"detach", c_detach,
@@ -2108,23 +1958,37 @@ const sh_cmd_t sh_cmds[] = {
     {"stop", c_suspend, "stop [id | %id]  (same as suspend)"},
     {"ends", c_ends, "ends [-9|-f] id | %id  (terminate a job)"},
     {"wait", c_wait, "wait [id | %id]  (wait for background job(s))"},
+#ifdef SGNANO_HOST_TEST
     {"sort", c_sort, "sort [-nrfu] [file...]"},
+#endif
     {"source", c_source, "source file"},
+#ifdef SGNANO_HOST_TEST
     {"tail", c_tail, "tail [-n N | -N] [file...]"},
+#endif
     {"tar", c_tar,
      "tar -c|-x|-t [-z|-j|-J|--lzma] [-v] -f archive [-C dir] [path...]  (c: the name picks .tar.gz etc.)"},
+#ifdef SGNANO_HOST_TEST
     {"tee", c_tee, "tee [-a] file..."},
+#endif
+    {"test", c_test, "test expr  (-e -f -d -s -r -w -x -z -n = != -eq -ne -lt -le -gt -ge ! -a -o)"},
+#ifdef SGNANO_HOST_TEST
     {"touch", c_touch, "touch file..."},
+#endif
     {"true", c_true, "status 0"},
+    {"umask", c_umask, "umask [-S] [mode]  (stored for future POSIX FS; no-op on FAT)"},
     {"umount", c_umount, "umount <drive: | all>  (unmount virtual drive)"},
+#ifdef SGNANO_HOST_TEST
     {"uniq", c_uniq, "uniq [-cd] [file]"},
+#endif
     {"unalias", c_unalias, "unalias name..."},
     {"unlzma", c_compress1, "unlzma [-k] [-f] [-v] file.lzma..."},
     {"unset", c_unset, "unset name..."},
     {"unsetenv", c_unsetenv, "unsetenv name..."},
     {"unxz", c_compress1, "unxz [-k] [-f] [-v] file.xz..."},
     {"unzip", c_unzip, "unzip [-l] [-q] [-j] [-d dir] archive [name...]"},
+#ifdef SGNANO_HOST_TEST
     {"wc", c_wc, "wc [-lwc] [file...]"},
+#endif
     {"where", c_which, "same as which"},
     {"which", c_which, "which name..."},
     {"xz", c_compress1, "xz [-d] [-k] [-f] [-v] [-0..-9] file...  (file.xz)"},

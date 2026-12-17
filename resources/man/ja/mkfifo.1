@@ -1,0 +1,21 @@
+MKFIFO(1)                 sgnano ユーザーコマンド                  MKFIFO(1)
+
+名前
+    mkfifo - 名前付きパイプを作成する（FAT/exFAT では非対応スタブ）
+
+書式
+    mkfifo NAME...
+
+説明
+    スタブコマンドです。FAT/exFAT 系では名前付きパイプに非対応のため終了
+    ステータス 1 を返します。代替として POSIX メッセージキュー（mq）を使って
+    ください。
+
+オプション
+    (なし)
+
+例
+    mkfifo pipe0
+
+関連項目
+    ipc(1), sgsh(1), man(1)

@@ -1,0 +1,38 @@
+JOBS(1)                     sgnano User Commands                     JOBS(1)
+
+NAME
+    jobs, fg, bg, suspend, ends, wait, start, detach - sgsh job control
+
+SYNOPSIS
+    cmd &
+    start [/f | /b] [/s] cmd [args...]
+    detach cmd [args...]
+    jobs
+    fg [id | %id]
+    bg [id | %id]
+    suspend [id | %id]
+    ends [-9 | -f] id | %id
+    wait [id | %id]
+
+DESCRIPTION
+    sgsh supports unified job control (up to 8 jobs) and concurrent execution
+    of multiple instances (mruby up to 4, MicroPython up to 4, SG BASIC / SGX
+    up to 7).
+
+COMMANDS
+    cmd &               Launch cmd in background
+    start /b cmd        OS/2 style background launch (/f foreground, /s susp)
+    detach cmd          Launch detached background job
+    jobs                List background and suspended jobs
+    fg [id]             Bring job to foreground
+    bg [id] / resume    Resume suspended job in background
+    suspend [id] / stop Suspend a running background job
+    ends [-9] id        Terminate a job (-9 / -f for forced stop)
+    wait [id]           Wait for background job(s) to finish
+
+KEYS
+    Ctrl-Z              Suspend the current foreground job
+    Ctrl-C              Interrupt the current foreground job
+
+SEE ALSO
+    sgsh(1), ps(1), ipc(1)

@@ -4,8 +4,8 @@
 アナログ RGB の画面、PT8211 の 4 声ウェーブテーブル音源「Zack」、USB キーボード・マウス・ストレージを備え、
 電源を入れるとファイラーが立ち上がり、その場で mruby・MicroPython・SG BASIC のプログラムを書いて走らせられます。
 
-> いまは **α版** です。最新は **α3 `alpha3-2026.12`**（pre-release）です。
-> ファームウェアのバイナリ（UF2）に加え、**α3 からファームウェアのソースコードも公開しています**（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
+> いまは **α版** です。最新は **α3 パッチ 2 `alpha3-2026.12.2`**（pre-release）です。
+> ファームウェアのバイナリ（UF2）に加え、**α3 からファームウェアのソースコード（MIT）も公開しています**（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
 > SGX の ABI は **5.x を凍結**しています（追加のみ）。文書も順次更新します。
 
 ![起動バナー](images/boot_banner.jpg)
@@ -14,26 +14,30 @@
 
 ## ダウンロードと書き込み
 
-**最新は α3 [alpha3-2026.12](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12)（pre-release）です。**
-α2 の最後の版は [alpha2-2026.11.3](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
+**最新は α3 パッチ 2 [alpha3-2026.12.2](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.2)（pre-release）です。**
+α3 の最初の版は [alpha3-2026.12](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12)、パッチ 1 は [alpha3-2026.12.1](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.1) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
 
 | 何を入れるか | ファイル |
 |---|---|
-| **α3 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2) |
-| **α3 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-firmware.uf2) |
-| **α3 の S: とフォント**（後半 8MB。**S: は初期化されます**） | [後半 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-system-font.uf2) |
+| **α3 パッチ 2 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-firmware.uf2) |
+| **α3 パッチ 2 の S: 更新**（`alpha3-2026.12.1` の S: 更新が入っている S: 向け） | [S: 更新 zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-s-update.zip) |
+| **`sgcc`・`sgas`・`make`**（A: などの外部ドライブの `bin/` 用。S: には置かない） | [bin zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-bin.zip) |
+| **テストアプリ一式**（A: などの外部ドライブ用。S: には置かない） | [testapp zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-testapp.zip) |
+| **α3 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2)（その後、パッチ 1 とパッチ 2 の S: 更新を順に適用） |
+| **パッチ 1 の S: 更新**（初回の全体 UF2 のあとに必要） | [S: 更新 zip（2026.12.1）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.1/sgnano-alpha3-2026.12.1-s-update.zip) |
 | **IME の辞書**（α1 と同じ） | [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
-| 文書・SDK・見本（zip） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-sdk.zip)・[見本](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip) |
-| α2 の最後の版 | [alpha2-2026.11.3 の Release](https://github.com/antarcticlion/sgnano/releases/tag/alpha2-2026.11.3) |
+| 文書・SDK（zip） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-sdk.zip) |
+| 見本（zip） | [見本（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip) |
+| ハッシュ・マニフェスト | [SHA256SUMS](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/SHA256SUMS)・[manifest.json](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/manifest.json) |
 
-1. BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **全体 UF2** をコピーします。**S: は初期化されます。**
-   設定やファイルは先にファイラーで USB メモリへ控えてください。
-2. ファームだけを更新するときは **ファーム UF2** をコピーします（S: とフォントは残ります）。ただし α3 の新しいプログラム（PDF ビュアー・Fumit など）と見本は、
-   全体 UF2 か後半 UF2 で S: を新しくしないと入りません。
+1. **初回**は BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **α3 の全体 UF2** をコピーします。**S: は初期化されます。**
+   設定やファイルは先にファイラーで USB メモリへ控えてください。初回は全体 UF2 のあと、外部ドライブからパッチ 1・パッチ 2 の `install.rb` を順に実行します。
+2. **パッチ 2 へ更新するとき**は、**ファーム UF2** を書き込み、**パッチ 2 の S: 更新**を外部ドライブから `install.rb` で入れます（`alpha3-2026.12.1` の S: 更新が入っている必要があります）。
+   ファームだけでは新しいシェルコマンドやマニュアルページは入りません。S: の設定やファイルは残ります。
 3. 日本語の漢字変換には **IME の辞書**が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
 4. Fumit のレイアウト・PDF と TrueType の見本には **IPA のフォント**が要ります（配布物には入っていません）。USB メモリに置き、
    ファイラーのコンテキストメニュー「フォントをインストール」で入れてください。
-5. フォント ROM は α1・α2 と同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
+5. フォント ROM は α1・α2・α3 と同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
 
 SHA-256 は各 Release の `SHA256SUMS` にあります。
 
@@ -115,6 +119,20 @@ C で組んだ外部実行ファイル（SGX）、PDF ビュアーやワープ�
 - 2 回のコードの監査で見つけた不具合の直し、コーディングルールの一括適用、cppcheck の警告 0
 - **SGX ABI は 5.20 → 5.36**。どれも表の末尾に足しただけで、**5.20 以前のプログラムはそのまま動きます**
 - 配布物は**全体の UF2**（ファーム + S: + フォント ROM）・ファームだけ・S: とフォントの 3 つです
+
+## α3 パッチ 2（alpha3-2026.12.2）で増えたこと
+
+α3 パッチ 1 以降の変更をまとめたパッチです。**ファームウェアの UF2 と S: の更新**を配ります（全体 UF2 とフォント ROM は α3 のまま）。
+
+- **CPU エミュレーション実行環境 `comrun`**: x86（MS-DOS `.COM`）・6502/65C02（CP/M-65）・Z80（CP/M-80）・68000（フラット・Human68k `.X`・CP/M-68K `.68K`・OS-9/68K）をシェルから実行。`cpuguess` で CPU を判別
+- **自前 C99 コンパイラ `sgcc`**: Cortex-M33 `.sgx` に加え x86 / 6502 / Z80 / 68000 向けの出力に対応（C99 標準ヘッダ 24 本の全関数・マクロ、構造体・共用体の値渡し、c-testsuite 220/220、ELF オブジェクトリンク `-c`/`-T`/`-Map`/`-d`、`-T` リンカースクリプト）。**アセンブラ `sgas`** も x86 / 6502 / Z80 / 68000 に対応
+- **ファイラー実行**: `.COM`・`.X`・`.68K`・`.OS9` を comrun で実行し、終了後は実行時間を残してキー待ち。`.CSH` は `sgsh` のスクリプトとして実行。テキストのまま終わる外部 `.SGX` も端末と実行時間を残します（68K フラット `.BIN` はシェルの `comrun` で実行）
+- **シェルと道具**: 54 本の POSIX シェルユーティリティ、`awk`・`sed`・`diff`・`df`・`find`・`grep`・`less`・`man`、`make`、`btop`・`bat`・`vdiff`・`cursesdemo`、ファイラーの逆アセンブラ（M33 / x86 / 6502 / Z80 / 68000）
+- **testapp は A: で使う**: testapp は S: に格納せず、別アーカイブ（上の testapp zip）を A: などの外部ドライブのルートへ展開して `A:/testapp/` で使います
+- **`sgcc`・`sgas`・`make` は外部ストレージの `bin/` へ**: 別アーカイブ（上の bin zip）を A: などの外部ドライブのルートへ展開して `A:/bin/` に置きます（`comrun` は S:/bin に含みます）。`sgsh` の既定 PATH は `S:/bin;S:/sbin;A:/bin` なので、シェルやファイラーから `sgcc`・`sgas`・`make` と名前だけで実行できます
+- **文書**: CPU 別プログラミングガイド 4 本＋共通ガイド（[共通](docs/comrun_guide.md)・[x86](docs/comrun_x86_guide.md)・[6502](docs/comrun_6502_guide.md)・[Z80](docs/comrun_z80_guide.md)・[68000](docs/comrun_68000_guide.md)）、[`sgcc` マニュアル](docs/sgcc_manual.md)・[`sgas` マニュアル](docs/sgas_manual.md)（Markdown と PDF）、マニュアルページ（英語・日本語 102 ページ、`S:/man`）
+- **SGX ABI 5.47**（5.43〜5.47 の追加）。古い `5.x` のプログラムはそのまま動きます
+- 詳細は [α3 パッチ 2 のリリースノート](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.2) と [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) 第 12 章へ
 
 ## 機能一覧（α3）
 
@@ -338,7 +356,7 @@ sgnano を使ったこと、または使えなかったことによって生じ�
 
 詳しくは [`LICENSE`](LICENSE) を見てください。本体のファイラーで表示しているライセンスとクレジットと同じ内容も、そこに載せています。
 
-- ファームウェアは**フリーソフトウェア**（無償で使える。バイナリの配布）として公開しており、α3 からファームウェアのソースコードも公開しています（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
+- ファームウェアは**フリーソフトウェア**（無償で使える。バイナリの配布）として公開しており、α3 からファームウェアのソースコード（MIT License）も公開しています（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
 - ファームウェアに入っている外部の部品のライセンス文は `LICENSES/` にあります。一覧は [`LICENSES/README.md`](LICENSES/README.md)。
 - Doom（GPL-2.0）と wav2mp3（LGPL-2.0-or-later、LAME）のソースとビルドの手順は、別のリポジトリ [`sgnano_doomgeneric`](https://github.com/antarcticlion/sgnano_doomgeneric) と [`sgnano_wav2mp3`](https://github.com/antarcticlion/sgnano_wav2mp3) にあります。
 - `samples/` の見本のプログラムは **MIT** です（`samples/LICENSE`。`neon_c/` も MIT）。`samples/sound/WTF4CH.mid` は **CC0** です（`samples/sound/LICENSE`）。

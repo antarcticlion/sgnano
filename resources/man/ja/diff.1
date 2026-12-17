@@ -1,0 +1,32 @@
+DIFF(1)                    sgnano ユーザーコマンド                   DIFF(1)
+
+名前
+    diff - 2 つのテキストファイルの行単位の差分を表示する
+
+書式
+    diff [-u] [-U N] [-q] [-i] [-b] [-w] FILE1 FILE2
+
+説明
+    Myers O((N+M)D) アルゴリズムを用いて FILE1 と FILE2 を比較し、差分を表示
+    します。FILE1 または FILE2 に '-' を指定すると標準入力から読み込みます。
+
+オプション
+    -u          Unified 形式（前後 3 行のコンテキスト付き）で出力する
+    -U N        前後 N 行のコンテキスト付き Unified 形式で出力する
+    -q          差分の有無のみを報告する
+    -i          英大文字・小文字の違いを無視する
+    -b          空白文字数の変化を無視する
+    -w          すべての空白文字を無視する
+
+終了ステータス
+    0   差分なし（一致）
+    1   差分あり
+    2   エラー発生
+
+例
+    diff old.txt new.txt
+    diff -u a.c b.c | less
+    diff -q -i file1.txt file2.txt
+
+関連項目
+    grep(1), sed(1), less(1), man(1)

@@ -1,0 +1,20 @@
+REALPATH(1)               sgnano ユーザーコマンド                REALPATH(1)
+
+名前
+    realpath - '.' や '..' を正規化したパスを表示する
+
+書式
+    realpath PATH...
+
+説明
+    各 PATH の冗長な '/'・'.'・'..' を正規化して出力します。ドライブ文字
+    （A:/ 等）は保持されます。
+
+オプション
+    (なし)
+
+例
+    realpath A:/dir/../sub/./file.txt
+
+関連項目
+    readlink(1), dirname(1), basename(1), man(1)

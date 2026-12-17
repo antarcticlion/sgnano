@@ -1,0 +1,20 @@
+NOHUP(1)                  sgnano ユーザーコマンド                   NOHUP(1)
+
+名前
+    nohup - ハングアップ無視でコマンドを実行する（スタブ・コマンド起動対応）
+
+書式
+    nohup COMMAND [ARGS...]
+
+説明
+    COMMAND を SGX プログラムとして直接実行します（sgnano には SIGHUP が
+    ないためスタブラッパーとして動作します）。
+
+オプション
+    (なし)
+
+例
+    nohup uname -a
+
+関連項目
+    nice(1), jobs(1), sgsh(1), man(1)

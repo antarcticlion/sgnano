@@ -523,13 +523,18 @@ int ipc_mutex_open(const void *owner, const char *name, uint32_t flags) {
     return open_common(owner, IPC_MUTEX, name, flags, (&p), true);
 }
 int ipc_mutex_lock(int h, uint32_t timeout_us, ipc_stop_fn stop) {
+    if ((!ipc_port_task_ok()))
+        return -SGX_ENOTSUP;
     int hi = -1;
-    const int oi = begin(h, IPC_MUTEX, (&hi));
-    if ((oi < 0))
-        return oi;
-    obj_t *o = (&O[oi]);
     void *self = ipc_port_self();
     ipc_port_lock();
+    const int oi = lookup(h, IPC_MUTEX, (&hi));
+    if ((oi < 0)) {
+        ipc_port_unlock();
+        return oi;
+    }
+    obj_t *o = (&O[oi]);
+    o->users++;
     const bool mine = (((o->holder == self) && (o->depth > 0u)));
     if (mine)
         o->depth++;
@@ -677,7 +682,7 @@ int ipc_list(ipc_info_t *out, unsigned max) {
     return (int)n;
 }
 void ipc_close_owner(const void *owner) {
-    if ((!owner))
+    if (((!owner) || (!ipc_port_task_ok())))
         return;
     frees_t f;
     f.n = 0;

@@ -1,0 +1,36 @@
+BTOP(1)                     sgnano User Commands                     BTOP(1)
+
+NAME
+    btop - interactive real-time system monitor for sgnano
+
+SYNOPSIS
+    btop [--selftest]
+
+DESCRIPTION
+    btop displays real-time system statistics on an 80x30 text screen using
+    sgcurses:
+      - CPU panel: Core 0 (VGA/Render) history sparkline graph, Core 0/1
+        utilization, framebuffer wait ratio, pair render stats, RP2350
+        internal temperature, and uptime.
+      - MEMORY panel: SRAM, PSRAM, and sgsh heap usage bars and largest
+        contiguous free block sizes.
+      - DISKS panel: Mounted drives, filesystem types, usage bars, and free
+        space.
+      - TASKS panel: M33BEATOS tasks with core, state, priority, stack free,
+        CPU%, and context switch counts.
+
+KEYS
+    Up/Down, j/k    Move task selection
+    PgUp/PgDn       Page up/down task list
+    s               Cycle sort key (CPU%, STACK, SW, NAME)
+    r               Reverse sort order
+    + / -           Adjust refresh interval (200 ms .. 2000 ms)
+    p / Space       Pause / resume updates
+    q / ESC         Quit btop
+    Mouse / Pad     Click to select, wheel/D-pad to scroll
+
+OPTIONS
+    --selftest      Render one frame, verify initialization, and exit 0.
+
+SEE ALSO
+    ps(8), mem(8), df(1), man(1)

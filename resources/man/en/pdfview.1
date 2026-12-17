@@ -1,0 +1,42 @@
+PDFVIEW(1)                  sgnano User Commands                  PDFVIEW(1)
+
+NAME
+    pdfview - native PDF viewer
+
+SYNOPSIS
+    pdfview <file.pdf>
+
+DESCRIPTION
+    pdfview renders PDF pages to a 640x480 RGB555 framebuffer on sgnano
+    and shows them on the analog video output.  It supports encrypted PDFs
+    with an empty user password (R2-R4, RC4/AES-128), embedded TrueType,
+    CFF and CID fonts, JPEG/raw images, Flate/LZW/ASCII85/ASCIIHex/RLE
+    streams and paths with anti-aliasing.  The filer can open .pdf files
+    via FileTypes.cfg (pdf = S:/bin/pdfview.sgx %f).
+
+    Pages are read on demand; large documents open quickly.  The page
+    renderer can be interrupted with a key press.
+
+KEYS
+    PgDn / Space        Next page
+    PgUp / BS           Previous page
+    Home / End          First / last page
+    Up / Down           Scroll vertically (48 px)
+    Left / Right        Scroll horizontally (48 px)
+    + / ;               Zoom in (page -> width -> x1.5)
+    -                   Zoom out
+    r                   Redraw current page
+    Esc / q             Quit
+
+LIMITS
+    The password-protected PDFs, AES-256 (R5/R6), classic Type1
+    (FontFile) fonts and non-embedded standard fonts are not supported.
+    Image area is limited to 16 million pixels per image; path clipping,
+    line caps and line joins are simplified.
+
+EXAMPLES
+    pdfview S:/Documents/manual.pdf
+    pdfview A:/Books/book.pdf
+
+SEE ALSO
+    fumit(1), man(1), sgsh(1)

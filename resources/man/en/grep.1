@@ -1,0 +1,44 @@
+GREP(1)                     sgnano User Commands                     GREP(1)
+
+NAME
+    grep - print lines matching a pattern
+
+SYNOPSIS
+    grep [-E|-F] [-ivnclLhHwoqr] [-m N] [-A|-B|-C N] [-e PAT] [-f FILE]
+         [PATTERN] [FILE...]
+
+DESCRIPTION
+    grep searches input FILEs (or standard input) for lines matching PATTERN.
+    Supports extended regular expressions (^ $ . * + ? [...] (...) | \d \s \w)
+    as well as fixed-string matching and recursive directory search.
+
+OPTIONS
+    -E          Extended regular expressions (default)
+    -F          Interpret PATTERN as fixed literal string
+    -i          Ignore case distinctions
+    -v          Invert match (select non-matching lines)
+    -n          Prefix each output line with 1-based line number
+    -c          Print only a count of matching lines per file
+    -l / -L     Print only names of files with / without matches
+    -h / -H     Suppress / force filename prefix
+    -w          Match whole words only
+    -o          Print only the matched parts of matching lines
+    -q          Quiet; exit immediately with status 0 on first match
+    -r, -R      Search directories recursively
+    -m N        Stop after N matching lines per file
+    -A / -B / -C N  Print N lines of trailing / leading / surrounding context
+    -e PAT      Specify pattern (may be given multiple times)
+    -f FILE     Read patterns one per line from FILE
+
+EXIT STATUS
+    0   One or more matches found
+    1   No matches found
+    2   Error occurred
+
+EXAMPLES
+    grep -n -E '^(foo|bar)' log.txt
+    grep -r -i 'TODO' A:/src
+    ls -1 S:/bin | grep -c 'sgx$'
+
+SEE ALSO
+    sed(1), awk(1), find(1), diff(1), man(1)

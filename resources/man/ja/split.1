@@ -1,0 +1,22 @@
+SPLIT(1)                  sgnano ユーザーコマンド                   SPLIT(1)
+
+名前
+    split - ファイルを指定行数またはバイト数ごとに分割する
+
+書式
+    split [-l LINES | -b BYTES] [FILE [PREFIX]]
+
+説明
+    FILE（省略または '-' で標準入力）を指定行数またはバイト数ごとに分割し、
+    PREFIXaa, PREFIXab, ...（既定の PREFIX は 'x'）として書き出します。
+
+オプション
+    -l LINES    出力ファイルごとの行数（既定 1000）
+    -b BYTES    出力ファイルごとのバイト数
+
+例
+    split -l 100 big.txt part_
+    split -b 4096 data.bin chunk_
+
+関連項目
+    cat(1), dd(1), man(1)

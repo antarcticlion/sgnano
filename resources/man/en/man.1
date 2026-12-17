@@ -1,0 +1,43 @@
+MAN(1)                      sgnano User Commands                      MAN(1)
+
+NAME
+    man - display on-line manual pages
+
+SYNOPSIS
+    man [-L LANG] [SECTION] TOPIC
+    man [-L LANG] -l
+    man [-L LANG] -k KEYWORD
+
+DESCRIPTION
+    man locates and displays manual pages for sgnano commands, tools, and
+    subsystems. It automatically searches external drives (A:..Z:, falling
+    back to S:) for <drive>:/man/<lang>/ plain files or man.7z. The default
+    language follows S:/SystemSettings/SystemSettings.cfg (lang=), falling
+    back to English (en) if a translation is not available.
+
+    When standard output is a terminal, man displays the page in its built-in
+    full-screen pager with highlighted section headings and search support.
+    When piped or redirected, plain text is written directly.
+
+OPTIONS
+    -L LANG         Select language (e.g. en, ja)
+    -l, --list      List all available manual pages
+    -k KEYWORD      Search manual page names matching KEYWORD
+    -h, --help      Show usage summary
+
+KEYS (IN PAGER)
+    j / k / Down / Up   Scroll one line
+    Space / b           Next / previous page
+    d / u               Half page down / up
+    g / G               Top / bottom of page
+    /pattern, n         Search forward / next match
+    q, ESC, Ctrl-C      Quit
+
+EXAMPLES
+    man -l
+    man ls
+    man 8 mem
+    man -k pc
+
+SEE ALSO
+    less(1), more(1), sgsh(1)

@@ -161,6 +161,8 @@ bool usbfat_stream_side_read_from(bool floppy, unsigned idx, uint32_t part_lba,
 // 空き容量（2026-10-18）: 数え終えたら done（アプリ時間の外、USB の完了の中で呼ばれることがある）。バイト数は usbfat_free_result()
 bool usbfat_free(usbfat_write_done_fn done);
 uint64_t usbfat_free_result(void);
+uint64_t usbfat_total_result(void);
+uint8_t usbfat_fat_bits(void);
 // 属性を変える（2026-10-16）。attr の USBFAT_ATTR_CHANGE の印をそのとおりにする（フォルダの印は変えない）。ファイルもフォルダも
 bool usbfat_set_attr(const char *path, uint8_t attr, usbfat_write_done_fn done);
 // 属性と日時を変える（2026-10-16、コピーで元の属性と日時を残すため）。attr = USBFAT_ATTR_KEEP なら属性はそのまま、日時（UTC の秒）は 0 ならそのまま

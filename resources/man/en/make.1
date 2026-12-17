@@ -1,0 +1,34 @@
+MAKE(1)                     sgnano User Commands                     MAKE(1)
+
+NAME
+    make - build automation tool for sgnano
+
+SYNOPSIS
+    make [-f FILE] [-C DIR] [-n] [-s] [-k] [-B] [VAR=VAL ...] [TARGET ...]
+
+DESCRIPTION
+    make reads a Makefile (default: GNUmakefile, makefile, or Makefile),
+    resolves target dependencies using file modification times, and runs
+    recipe commands via SGX spawn. Default CC is set to sgcc.
+
+OPTIONS
+    -f FILE    Read FILE as the makefile
+    -C DIR     Change working directory to DIR before reading makefile
+    -n         Dry run: print commands without executing them
+    -s         Silent mode: do not echo commands
+    -k         Keep going as much as possible after an error
+    -B         Unconditionally rebuild all targets
+    -h         Show help message
+
+FEATURES
+    Variables:     =, :=, ?=, +=, CLI VAR=VAL overrides
+    Auto vars:     $@, $<, $^, $+, $*
+    Functions:     $(subst ...), $(patsubst ...), $(notdir ...),
+                   $(dir ...), $(basename ...)
+    Rules:         Explicit rules, pattern rules (%.sgx: %.c), .PHONY
+    Conditionals:  ifeq, ifneq, ifdef, ifndef, else, endif
+    Directives:    include, -include
+    Recipe flags:  @ (quiet), - (ignore error), + (always execute)
+
+SEE ALSO
+    sgcc(1), vdiff(1), man(1)

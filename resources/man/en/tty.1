@@ -1,0 +1,21 @@
+TTY(1)                      sgnano User Commands                      TTY(1)
+
+NAME
+    tty - print the file name of the terminal connected to stdout
+
+SYNOPSIS
+    tty [-s]
+
+DESCRIPTION
+    Prints '/dev/tty0' and returns 0 when stdout is a terminal; otherwise
+    prints 'not a tty' and returns 1.
+
+OPTIONS
+    -s      Silent; return exit status only
+
+EXAMPLES
+    tty
+    tty -s && echo interactive
+
+SEE ALSO
+    stty(1), who(1), mesg(1), man(1)

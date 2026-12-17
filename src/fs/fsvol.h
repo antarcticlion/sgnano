@@ -84,6 +84,7 @@ bool fs_set_meta(fsvol_t *v, const char *path, uint8_t attr, uint32_t mtime,
 // バイト数は fs_free_result
 bool fs_free(fsvol_t *v, usbfat_write_done_fn done);
 uint64_t fs_free_result(const fsvol_t *v);
+uint64_t fs_total_bytes(const fsvol_t *v);
 // 書いている途中で打ち切る（done(false, "cancelled")）。データを書いている間なら、ディスクは元のまま（どこからも指されていない）
 void fs_cancel(fsvol_t *v);
 

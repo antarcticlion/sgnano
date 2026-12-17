@@ -1,0 +1,29 @@
+IPC(1)                      sgnano User Commands                      IPC(1)
+
+NAME
+    ipcs, ipcrm, shm, mq, sem - POSIX-style IPC commands
+
+SYNOPSIS
+    ipcs
+    ipcrm [-a | -m NAME | -q NAME | -s NAME]
+    shm create NAME SIZE | write NAME OFF TEXT... | read NAME [OFF [LEN]] |
+        dump NAME [OFF [LEN]] | info | rm NAME
+    mq create NAME [MAXMSG [MSGSIZE]] | send [-p PRIO] NAME TEXT... |
+       recv [-t SEC] NAME | rm NAME
+    sem create NAME [VAL] | post NAME | wait [-t SEC] NAME | value NAME |
+        rm NAME
+
+DESCRIPTION
+    sgnano provides named shared memory (up to 2 MB), priority message queues
+    (priority 0..31, up to 256 KB), named semaphores, and mutexes accessible
+    from sgsh, mruby, MicroPython, SG BASIC, and SGX programs (ABI 5.42).
+
+EXAMPLES
+    shm create /demo 4096
+    shm write /demo 0 "hello ipc"
+    shm read /demo 0 9
+    ipcs
+    ipcrm -a
+
+SEE ALSO
+    sgsh(1), jobs(1)

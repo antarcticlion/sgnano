@@ -1,0 +1,34 @@
+FIND(1)                     sgnano User Commands                     FIND(1)
+
+NAME
+    find - search for files in a directory hierarchy
+
+SYNOPSIS
+    find [PATH...] [EXPRESSION]
+
+DESCRIPTION
+    find recursively walks each PATH (default '.') and prints entries that
+    match EXPRESSION. Predicates are combined with implicit AND unless -o
+    (OR) is used.
+
+PREDICATES
+    -name PATTERN       Base name matches shell wildcard (* ? [...])
+    -iname PATTERN      Case-insensitive -name
+    -path PATTERN       Full path matches wildcard
+    -ipath PATTERN      Case-insensitive -path
+    -type f|d           Match regular files (f) or directories (d)
+    -maxdepth N         Descend at most N directory levels
+    -mindepth N         Do not print entries at depth less than N
+    -size [+|-]N[ckM]   File size (> / < / == N units: c=B, k=KiB, M=MiB)
+    -empty              Empty file (0 bytes) or empty directory
+    -not, !             Negate the following predicate
+    -a, -o              Logical AND (default) / logical OR
+    -print              Print matching path (default)
+
+EXAMPLES
+    find S:/bin -maxdepth 1 -name '*.sgx'
+    find A:/ -iname '*.mp3'
+    find A:/work -type f -size +100k
+
+SEE ALSO
+    ls(1), grep(1), df(1), man(1)

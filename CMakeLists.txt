@@ -13,8 +13,8 @@ project(sgnano C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 
 # 製品版の名前とビルド ID（2026-11-17、α1 の A1/A2）。開発中は -dirty が付く。
-set(SGNANO_RELEASE_NAME "Alpha-3 Release Technology Preview 2026.12.1" CACHE STRING "product display name")
-set(SGNANO_RELEASE_ID "alpha3-2026.12.1" CACHE STRING "release ID")
+set(SGNANO_RELEASE_NAME "Alpha-3 Release Technology Preview 2026.12.2" CACHE STRING "product display name")
+set(SGNANO_RELEASE_ID "alpha3-2026.12.2" CACHE STRING "release ID")
 execute_process(COMMAND git rev-parse --short HEAD
                 WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
                 OUTPUT_VARIABLE SGNANO_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -119,10 +119,12 @@ add_executable(sgnano
     src/filer/fsplit.c
     src/filer/fload.c
     src/filer/ftext.c
+    src/filer/fdisasm.c
     src/filer/flicense.c
     src/filer/fja.c
     src/filer/fstr.c
     src/sgx/sgx.c
+    src/sgx/cpu_guess.c
     src/sgx/sgx_file_select.c
     src/sgx/sgx_char_select.c
     src/ipc/ipc.c
@@ -659,7 +661,7 @@ target_link_libraries(sgnano sgbasic_fw)
 
 # sgsh（2026-11-01）: ファイラーの x で呼ぶシェル（csh のサブセット、端末は VT220 の上位互換）。SG BASIC と同じく SGX のプログラムの段取りで走る
 # （src/sgx/sgx.c の sgx_session_start_builtin）。コードはフラッシュ（ld/placement.cmake）、メモリは PSRAM
-add_library(sgsh STATIC src/shell/sh_main.c src/shell/sh_cmds.c src/shell/sh_arc.c src/shell/sh_ipc.c src/shell/sh_edit.c src/shell/sh_term.c src/shell/sh_mem.c src/shell/sh_child.c src/shell/sh_lang.c)
+add_library(sgsh STATIC src/shell/sh_main.c src/shell/sh_cmds.c src/shell/sh_posix.c src/shell/sh_arc.c src/shell/sh_ipc.c src/shell/sh_edit.c src/shell/sh_term.c src/shell/sh_mem.c src/shell/sh_child.c src/shell/sh_lang.c)
 target_include_directories(sgsh PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/shell ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR}/sdk/sgx/include)
 target_compile_options(sgsh PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -ffunction-sections -fdata-sections)
 target_link_libraries(sgnano sgsh)
@@ -1005,3 +1007,14 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/tracker_image.c
     COMMENT "embed tracker.sgx into the firmware")
 target_sources(sgnano PRIVATE ${CMAKE_BINARY_DIR}/generated/tracker_image.c)
 add_dependencies(sgnano tracker)
+
+# comrun の像をビルドしてファームに埋め込む（2026-12-15）。
+# .com を S:/bin/comrun.sgx が無くても走らせる（シェルの .com・run、ファイラーの Enter）。
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/comrun_image.c
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/generated
+    COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/scripts/embed_sgx.py ${CMAKE_BINARY_DIR}/sgx/comrun.sgx
+            ${CMAKE_BINARY_DIR}/generated/comrun_image.c comrun_image
+    DEPENDS comrun ${CMAKE_BINARY_DIR}/sgx/comrun.sgx
+    COMMENT "embed comrun.sgx into the firmware")
+target_sources(sgnano PRIVATE ${CMAKE_BINARY_DIR}/generated/comrun_image.c)
+add_dependencies(sgnano comrun)

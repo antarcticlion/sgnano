@@ -1,0 +1,23 @@
+READ(1)                     sgnano User Commands                     READ(1)
+
+NAME
+    read - read a line from standard input into shell variables
+
+SYNOPSIS
+    read [-r] [-p PROMPT] [VAR...]
+
+DESCRIPTION
+    Reads one line from standard input (or terminal), splits it by $IFS
+    (default: space/tab), and assigns fields to VARs. The last VAR receives
+    the remainder of the line. If no VAR is given, assigns to REPLY.
+
+OPTIONS
+    -r          Do not treat backslash as an escape character
+    -p PROMPT   Display PROMPT when reading from terminal
+
+EXAMPLES
+    read -p 'Name: ' name
+    read a b < file.txt
+
+SEE ALSO
+    sgsh(1), test(1), getopts(1), man(1)

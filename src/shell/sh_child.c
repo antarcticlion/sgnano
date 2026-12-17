@@ -7,6 +7,7 @@
 #include "ruby/rbchild.h"
 #include "python/pyrun.h"
 #include "sgx/sgx.h"
+#include "sgx/comrun_image.h"
 #include "rtos/m33beatos.h" // mb_sleep_us（子の stop_req でシェルを止めない眠り）
 int sgbasic_builtin_main(const void *api, int argc,
                          char **argv); // src/basic/fw/sgb_fw.c
@@ -455,11 +456,10 @@ static int run_ruby(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
 static void wait_prog(int id, child_io_t *c, bool bg, bool drain) {
     uint32_t stop_ms = 0;
     while (sgx_prog_alive(id)) {
-        if (drain) {
+        if (drain)
             drain_fg(c);
-            if (c->in_want)
-                fill_input(c);
-        }
+        if (((!bg) && c->in_want))
+            fill_input(c);
         const bool asked = ((bg ? c->stop : sh_intr()));
         if (asked) {
             c->stop = (!bg);
@@ -547,20 +547,39 @@ static int run_sgx(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
     rbterm_sink_t sk;
     const rbterm_sink_t *sp = NULL;
     char *cap = NULL;
-    if ((!bg))
+    const bool has_in = ((c->io->in != NULL) || (c->in_pipe != NULL));
+    const bool to_tty = (((!bg) && io_out_tty(c->io)) && (!c->out_pipe));
+    if (to_tty) {
         cap = sgx_capture_start();
-    else
-        sp = sink_begin(c, bg, child_in, (&sk));
+        if (has_in)
+            rbterm_set_sink(NULL, child_in, c);
+    } else {
+        sp = sink_begin(c, bg, (has_in ? child_in : NULL), (&sk));
+    }
+    const char *com_av[8];
+    int com_argc = 0;
+    if (o->lang == SH_LANG_COM) {
+        if (o->path) com_av[com_argc++] = o->path;
+        for (int i = 0; ((o->argv && (i < o->argc)) && (com_argc < 8)); i++)
+            if (o->argv[i]) com_av[com_argc++] = o->argv[i];
+    }
     const int id =
-        ((o->image ? sgx_spawn_image(o->image, o->image_n, o->name, dir,
-                                     o->argc, o->argv, sp)
-                   : sgx_spawn_program(o->path, dir, o->argc, o->argv, sp)));
+        ((o->lang == SH_LANG_COM)
+             ? sgx_spawn_image(comrun_image, comrun_image_size, "comrun", dir,
+                               com_argc, (const char *const *)com_av, sp)
+             : (o->image ? sgx_spawn_image(o->image, o->image_n, o->name, dir,
+                                           o->argc, o->argv, sp)
+                         : sgx_spawn_program(o->path, dir, o->argc, o->argv,
+                                             sp)));
     if ((id < 0)) {
-        if ((!bg)) {
+        if (to_tty) {
+            rbterm_set_sink(NULL, NULL, NULL);
             sh_child_owns_screen = false;
             (void)rbterm_capture_end(NULL);
             if (cap)
                 sh_free(cap);
+        } else {
+            sink_failed(bg);
         }
         child_err(
             c, bg, "%s: could not start (%s)\n", (o->name ? o->name : "sgx"),
@@ -570,9 +589,10 @@ static int run_sgx(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
     // 背景の SGX の出力は sh_bg_poll（シェルのタスク）が流す。ここで読むと環の
     // 読み手が 2 つになり、端末（term_out）とキー（sh_intr）を背景のタスクから
     // 触ってしまう（2026-11-06 の精査で直した）
-    wait_prog(id, c, bg, false);
+    wait_prog(id, c, bg, ((!bg) && (!to_tty)));
     const int code = prog_finish(id);
-    if ((!bg)) {
+    if (to_tty) {
+        rbterm_set_sink(NULL, NULL, NULL);
         bool over = false;
         const unsigned n = rbterm_capture_end((&over));
         // 【2026-11-16】下ろし忘れていた（2026-11-04 から）: 子が終わったあと
@@ -584,6 +604,9 @@ static int run_sgx(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
         // なので、前が CR でない LF を CR LF にして流す
         flush_sgx_capture(cap, n, over);
         sh_free(cap);
+    } else if ((!bg)) {
+        rbterm_set_sink(NULL, NULL, NULL);
+        child_return_to_shell();
     }
     return code;
 }
@@ -596,6 +619,7 @@ static int run_lang(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
     case SH_LANG_BASIC:
         return run_basic(o, c, bg);
     case SH_LANG_SGX:
+    case SH_LANG_COM:
         return run_sgx(o, c, bg);
     default:
         return run_ruby(o, c, bg);
@@ -609,7 +633,9 @@ static bool lang_of_ext(const char *path, int *lang) {
         int lang;
     } E[] = {{".py", SH_LANG_PYTHON}, {".rb", SH_LANG_RUBY},
              {".mrb", SH_LANG_RUBY},  {".bas", SH_LANG_BASIC},
-             {".sgb", SH_LANG_BASIC}, {".sgx", SH_LANG_SGX}};
+             {".sgb", SH_LANG_BASIC}, {".sgx", SH_LANG_SGX},
+             {".com", SH_LANG_COM},   {".68k", SH_LANG_COM},
+             {".x", SH_LANG_COM}};
     for (unsigned k = 0; (k < (sizeof E / sizeof E[0])); (k++))
         if (ext_is(path, E[k].ext)) {
             *lang = E[k].lang;
@@ -630,7 +656,7 @@ static const char *lang_label(const sh_lang_opts_t *o, char *lab, size_t n) {
     const bool has_path = ((o->path && (*o->path)));
     if (((!has_path) && (o->name && (o->name[0] == '-')))) {
         static const char *const cmd[] = {"mruby", "micropython", "sgbasic",
-                                          "sgx"};
+                                          "sgx", "comrun"};
         const unsigned li = (unsigned)o->lang;
         snprintf(lab, n, "%s %s",
                  ((li < (sizeof cmd / sizeof cmd[0])) ? cmd[li] : "run"),
@@ -695,8 +721,8 @@ static bool run_file_check(const char *abs, int *lang, sgx_stat_t *st,
                            io_t *io) {
     if ((!lang_of_ext(abs, lang))) {
         io_eprintf(io,
-                   "run: %s: only .rb / .mrb / .py / .bas / .sgb / .sgx are "
-                   "supported yet\n",
+                   "run: %s: only .rb / .mrb / .py / .bas / .sgb / .sgx / "
+                   ".com / .68k / .x are supported yet\n",
                    abs);
         return false;
     }
@@ -710,7 +736,8 @@ static bool run_file_check(const char *abs, int *lang, sgx_stat_t *st,
     }
     // .sgx は置き場へ直に読む（2026-11-06、ABI 4.0）ので丸ごと読む言語の 1MB の
     // 上限は無い（像の上限はローダーが SGX_LOAD_MAX で見る）
-    if ((((*lang) != SH_LANG_SGX) && (st->size > (1024u * 1024u)))) {
+    if ((((*lang) != SH_LANG_SGX) && ((*lang) != SH_LANG_COM) &&
+         (st->size > (1024u * 1024u)))) {
         io_eprintf(io, "run: %s: the file is too large (1 MB at most)\n", abs);
         return false;
     }
@@ -733,16 +760,17 @@ int sh_job_start_file(const char *abs, int argc, char **argv,
         return 1;
     const bool rb = ((lang == SH_LANG_RUBY));
     const bool sx = ((lang == SH_LANG_SGX));
+    const bool com = ((lang == SH_LANG_COM));
 
     char name[64];
     sh_basename(abs, name, sizeof name);
     const char *av[1] = {abs};
     const char *const *pargv = (const char *const *)argv;
     int pargc = argc;
-    if (((rb || sx) && (pargc > 0))) {
+    if (((rb || sx || com) && (pargc > 0))) {
         pargv++;
         pargc--;
-    } // Ruby の ARGV・SGX の argv はファイル名を含まない
+    } // Ruby の ARGV・SGX/comrun の argv はファイル名を含まない
     sh_lang_opts_t o = {
         .lang = (sh_lang_t)lang,
         .path = abs,
@@ -762,6 +790,45 @@ int sh_child_run(const char *abs, int argc, char **argv, io_t *io) {
     const sh_launch_mode_t mode = sh_next_launch_mode;
     sh_next_launch_mode = SH_LAUNCH_FG;
     return sh_job_start_file(abs, argc, argv, mode, io);
+}
+
+// comrun 組み込みコマンドから、拡張子を問わず comrun に渡して走らせる（2026-12-15）。
+// `.com` / `.68k` / `.x` 以外の sgcc フラット (.bin) や OS-9 の拡張子なしモジュールも comrun で走らせる。
+int sh_child_run_comrun(const char *abs, int argc, char **argv, io_t *io) {
+    const sh_launch_mode_t mode = sh_next_launch_mode;
+    sh_next_launch_mode = SH_LAUNCH_FG;
+    if (sh_system_mode) {
+        io_eprintf(io, "comrun: a program cannot be started from Kernel#system\n");
+        return 1;
+    }
+    sgx_stat_t st;
+    if ((!sh_stat(abs, (&st)))) {
+        io_eprintf(io, "comrun: %s: no such file\n", abs);
+        return 1;
+    }
+    if (st.is_dir) {
+        io_eprintf(io, "comrun: %s: is a directory\n", abs);
+        return 1;
+    }
+    char name[64];
+    sh_basename(abs, name, sizeof name);
+    const char *const *pargv = (const char *const *)argv;
+    int pargc = argc;
+    if (pargc > 0) { // argv[0] はファイル名（comrun の argv にはパスと後ろの引数だけを渡す）
+        pargv++;
+        pargc--;
+    }
+    sh_lang_opts_t o = {
+        .lang = SH_LANG_COM,
+        .path = abs,
+        .size = st.size,
+        .name = name,
+        .cwd = sh_cwd(),
+        .argv = pargv,
+        .argc = pargc,
+    };
+    sh_next_launch_mode = mode;
+    return sh_lang_run((&o), io);
 }
 
 // ---- パイプの段（2026-11-03）----
@@ -1531,10 +1598,21 @@ static const char *start_sgx(sh_job_t *j, const sh_lang_opts_t *o,
     if (fg_direct)
         sgx_fg_take_screen(j);
     const rbterm_sink_t *sp = ((fg_direct ? NULL : sk));
-    const int id = ((
-        o->image ? sgx_spawn_image(o->image, o->image_n, o->name, dir, o->argc,
-                                   o->argv, sp)
-                 : sgx_spawn_program(o->path, dir, o->argc, o->argv, sp)));
+    const char *com_av[8];
+    int com_argc = 0;
+    if (o->lang == SH_LANG_COM) {
+        if (o->path) com_av[com_argc++] = o->path;
+        for (int i = 0; ((o->argv && (i < o->argc)) && (com_argc < 8)); i++)
+            if (o->argv[i]) com_av[com_argc++] = o->argv[i];
+    }
+    const int id =
+        ((o->lang == SH_LANG_COM)
+             ? sgx_spawn_image(comrun_image, comrun_image_size, "comrun", dir,
+                               com_argc, (const char *const *)com_av, sp)
+             : (o->image ? sgx_spawn_image(o->image, o->image_n, o->name, dir,
+                                           o->argc, o->argv, sp)
+                         : sgx_spawn_program(o->path, dir, o->argc, o->argv,
+                                             sp)));
     if ((id >= 0)) {
         j->prog_id = id;
         return NULL;
@@ -1666,7 +1744,7 @@ static int job_start_lang(const sh_lang_opts_t *o, const char *label,
         return 1;
     rbterm_sink_t sk = {.out = child_out, .in = child_in, .user = j->c};
     const char *why;
-    if ((o->lang == SH_LANG_SGX))
+    if (((o->lang == SH_LANG_SGX) || (o->lang == SH_LANG_COM)))
         why = start_sgx(j, o, mode, (&sk));
     else if ((o->lang == SH_LANG_BASIC))
         why = start_basic(j, o, (&sk));

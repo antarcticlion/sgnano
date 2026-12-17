@@ -1,0 +1,27 @@
+DF(1)                       sgnano User Commands                       DF(1)
+
+NAME
+    df - report drive disk space usage
+
+SYNOPSIS
+    df [-h|-k|-m] [-T] [DRIVE...]
+
+DESCRIPTION
+    df displays the total size, used space, available space, usage percentage,
+    and volume label for each mounted drive (USB FAT12/16/32, exFAT, NTFS,
+    FDD, CD, and internal flash S:). When DRIVE arguments (such as A:/ or S:)
+    are given, only those drives are shown.
+
+OPTIONS
+    -h      Print sizes in human-readable format (e.g. 4.0M, 298G)
+    -k      Print sizes in 1K blocks (default)
+    -m      Print sizes in 1M blocks
+    -T      Include the filesystem type column (FAT12, FAT32, exFAT, NTFS...)
+
+EXAMPLES
+    df -h -T
+    df -m S:
+    df -h A:/ B:/
+
+SEE ALSO
+    ls(1), find(1), mem(8), man(1)

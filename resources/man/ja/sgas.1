@@ -1,0 +1,48 @@
+SGAS(1)                   sgnano ユーザーコマンド                     SGAS(1)
+
+名前
+    sgas - ARMv8-M・x86・6502・Z80・68000 向けの自前アセンブラ
+
+書式
+    sgas [オプション] <input.s> [-o <出力>]
+
+説明
+    sgas は外部依存のない MIT ライセンスのアセンブラです。既定の
+    ターゲット m33-sgx は ARMv8-M Mainline（Cortex-M33 Thumb-2）の
+    ソースを再配置可能な .sgx 実行ファイル（--raw なら生 Thumb-2）へ
+    組み立て、RP2350 DCP（CP4）の組み込みマクロ 95 種とユーザーの
+    .macro/.endm に対応します。ほかに 16 ビット Intel 構文の x86 を
+    DOS .COM、6502/65C02 を CP/M-65 再配置可能 .COM、Z80 を CP/M-80
+    .COM、Motorola 68000 をビッグエンディアンのフラットバイナリへ
+    組み立てます。詳しくは docs/sgas_manual.md を見てください。
+
+オプション
+    -o <file>             出力ファイル名（既定: <入力>.sgx/.com/.bin）
+    --target=<name>       m33-sgx（既定）、x86、6502、z80、68000
+    --cpu=<name>          x86: 8086（既定）、186、286
+                          6502: 6502（既定）、65c02
+                          z80: z80、68000: 68000
+    --fpu=<name>          x86 のみ: none（既定）、8087、287
+    --raw                 生バイナリ（Thumb-2、または起点 0 のフラット）
+    -e <sym>              ARM の入口シンボル（既定: _start、無ければ main）
+    --list-targets        ターゲット一覧を表示
+    --list-dcp            組み込み RP2350 DCP マクロ一覧を表示
+    -h, --help            ヘルプを表示
+    --version             版を表示
+
+ターゲット
+    m33-sgx   ARMv8-M Thumb-2 / FPv5-SP / RP2350 DCP -> .sgx または --raw
+    x86       Intel 8086/186/286（+8087/287）-> DOS .COM または --raw
+    6502      MOS 6502/65C02 -> CP/M-65 再配置可能 .COM または --raw
+    z80       Zilog Z80 -> CP/M-80 .COM または --raw
+    68000     Motorola 68000 -> フラットバイナリ（起点 0 または先頭の .org）
+
+注意
+    x86 は Intel 構文です（裸のシンボルはメモリ参照、番地の即値は
+    offset sym）。x86 のマクロと再配置可能オブジェクトには未対応です。
+    6502・Z80・68000 はそれぞれの一般的な記法に従います。68010 以降と
+    65816 の命令はエラーになります。どのターゲットもラベル、式、共通の
+    データ・整列ディレクティブに対応します。
+
+関連
+    sgcc(1), comrun(1), man(1)

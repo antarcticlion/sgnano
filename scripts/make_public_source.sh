@@ -19,7 +19,7 @@ PATHS=(
   CMakeLists.txt pico_sdk_import.cmake Doxyfile Doxyfile.public
   src ld sdk apps third_party tools patches boards
   docs/design docs/BUILDING.md
-  resources/locale resources/banner resources/SystemSettings resources/smf2vgm resources/sid resources/update
+  resources/locale resources/man resources/banner resources/SystemSettings resources/smf2vgm resources/sid resources/update
   resources/bench/LICENSE.md resources/bench/SOUNDFONT_LICENSE.txt
   resources/bench/skyward_pulse.vgz resources/bench/skyward_pulse.mp3
   samples
@@ -35,6 +35,7 @@ DROP=(
   src/basic/docs/SGNANO-HANDOFF.md
   src/sgnanoime/docs/handoff_sgnano_integration.md
   src/sgnanoime/docs/handoff_to_textsim.md
+  third_party/micropython/tools/dfu.py  # LGPL-3.0-only（2026-12-15 に削除済み。再取り込み時の保険）
 )
 for d in "${DROP[@]}"; do rm -rf "${OUT:?}/$d"; done
 

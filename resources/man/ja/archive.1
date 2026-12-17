@@ -1,0 +1,25 @@
+ARCHIVE(1)                 sgnano ユーザーコマンド                ARCHIVE(1)
+
+名前
+    zip, unzip, 7z, tar, gzip, bzip2, xz, lzma - 書庫・圧縮コマンド
+
+書式
+    zip [-r] [-q] [-0..-9] [-Z store|deflate|bzip2|lzma] archive.zip path...
+    unzip [-l] [-q] [-j] [-d dir] archive.zip [name...]
+    7z a|x|e|l archive.7z [path...]
+    tar -c|-x|-t [-z|-j|-J|--lzma] [-v] -f archive [-C dir] [path...]
+    gzip / gunzip [-k] [-f] [-v] [-0..-9] file...
+    bzip2 / bunzip2 [-k] [-f] [-v] file...
+    xz / unxz / lzma / unlzma [-k] [-f] [-v] file...
+
+説明
+    miniz（deflate / zlib / gzip）、libbzip2、LZMA SDK（LZMA / LZMA2 / xz /
+    7z）、自前 tar / ZIP 実装による内蔵書庫ユーティリティです。
+
+例
+    7z l S:/testapp/sgx.7z
+    unzip -l package.zip
+    tar -tzf backup.tar.gz | less
+
+関連項目
+    sgsh(1), less(1)

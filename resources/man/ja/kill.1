@@ -1,0 +1,27 @@
+KILL(1)                   sgnano ユーザーコマンド                    KILL(1)
+
+名前
+    kill - バックグラウンド・一時停止中ジョブを停止・制御する（ビルトイン）
+
+書式
+    kill [-s SIG | -SIG | -l] JOB_ID | %JOB_ID ...
+
+説明
+    sgsh のジョブ制御（ends / suspend / bg）への POSIX 互換コマンドです。
+    TERM / KILL (-9) / STOP / TSTP / CONT の各シグナル指定に対応します。
+
+オプション
+    -l          対応シグナル一覧を表示する
+    -9, -KILL   ジョブを強制停止する
+    -STOP       ジョブを一時停止する
+    -CONT       一時停止中のジョブをバックグラウンドで再開する
+    -TERM       ジョブの終了を要求する（既定）
+
+例
+    kill -l
+    kill -STOP %1
+    kill -CONT %1
+    kill -9 %1
+
+関連項目
+    jobs(1), sgsh(1), man(1)

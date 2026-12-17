@@ -1,0 +1,24 @@
+UMASK(1)                    sgnano User Commands                    UMASK(1)
+
+NAME
+    umask - get or set the file mode creation mask
+
+SYNOPSIS
+    umask [-S] [MODE]
+
+DESCRIPTION
+    Displays or updates the shell's umask value (default 0022). On FAT/exFAT
+    filesystems it is stored as a no-op; it is reserved for future POSIX
+    filesystem support (e.g. UFS/ext4).
+
+OPTIONS
+    -S      Print mask in symbolic form (e.g. u=rwx,g=rx,o=rx)
+    MODE    Octal mask value (0000..0777)
+
+EXAMPLES
+    umask
+    umask -S
+    umask 027
+
+SEE ALSO
+    chmod(1), sgsh(1), man(1)

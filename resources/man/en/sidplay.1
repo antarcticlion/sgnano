@@ -1,0 +1,50 @@
+SIDPLAY(1)                  sgnano User Commands                  SIDPLAY(1)
+
+NAME
+    sidplay - Commodore 64 SID player and WAV / MP3 exporter
+
+SYNOPSIS
+    sidplay [-wav|-mp3|-info] [options] <song.sid> [output]
+
+DESCRIPTION
+    sidplay emulates the Commodore 64 SID chip (6581/8580) and 6510 CPU,
+    using the 6502 core and SID core in the firmware, to play .sid files.
+    It can play interactively, write a WAV file, or convert to MP3 using
+    S:/bin/wav2mp3.sgx.  Song lengths can be read from a HVSC
+    Songlengths.md5 list.
+
+    Output to S: is refused for WAV/MP3 export; write to an external drive.
+
+OPTIONS
+    -wav                Write WAV (default 96 kHz / 24 bit)
+    -mp3                Write MP3 (default 44.1 kHz / 16 bit source, 320 kbps)
+    -info               Print information and exit
+    -s N                Select sub-song N (0 = default)
+    -a                  Export all sub-songs (numbered output files)
+    -t SEC              Play length in seconds (default 180)
+    --fade SEC          Fade-out length (default 3)
+    --no-silence        Do not stop early on silence
+    -m 6581|8580        SID model (default from file)
+    -c pal|ntsc         Clock (default from file)
+    --rate HZ           Sample rate (8000..192000)
+    --bits 16|24        WAV sample size
+    --bitrate KBPS      MP3 bitrate (default 320)
+    --mute 1,2,3        Mute voice 1, 2 and/or 3
+    -h, --help          Show usage
+
+KEYS (PLAYBACK)
+    Space               Pause / resume
+    Left/Right          Previous / next sub-song
+    1 2 3               Mute voice 1 / 2 / 3
+    + / -               Volume down / up
+    m                   Toggle SID model (6581 / 8580)
+    Esc / q             Quit
+    Esc during export   Cancel and remove the partial output
+
+EXAMPLES
+    sidplay A:/music/tune.sid
+    sidplay -wav -a --rate 96000 --bits 24 A:/music/tune.sid
+    sidplay -mp3 -s 1 --bitrate 320 A:/music/tune.sid A:/music/tune.mp3
+
+SEE ALSO
+    wav2mp3(1), mplay(1), sgsh(1)

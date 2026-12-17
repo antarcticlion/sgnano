@@ -1,0 +1,29 @@
+CPUGUESS(1)                 sgnano User Commands                 CPUGUESS(1)
+
+NAME
+    cpuguess - guess the CPU of a program binary
+
+SYNOPSIS
+    cpuguess [file...]
+
+DESCRIPTION
+    cpuguess is an sgsh built-in command.  It reads each file (or standard
+    input when no file is given) and calls the SGX ABI cpu_guess routine
+    (ABI 5.45 and later; 5.47 adds 68000).
+
+    Output is one of: x86, 6502, z80, 68000, unknown.  With one input only
+    the CPU name is printed.  With multiple files each line is
+    "file: cpu".  The exit status is 0 when all inputs are recognized and
+    1 when any input is unknown.
+
+    The guess is heuristic: it recognizes DOS .COM, CP/M-65 relocatable
+    .COM (6502/65C02), CP/M-80 .COM (8080/Z80), and 68000 images (sgcc
+    flat image, OS-9 module, CP/M-68K .68K and Human68k .X).  Use
+    comrun --cpu=... to force a CPU when the guess is ambiguous.
+
+EXAMPLES
+    cpuguess A:/hello.com
+    cpuguess A:/a.com A:/b.x A:/c.68k
+
+SEE ALSO
+    comrun(1), sgcc(1), sgas(1), sgsh(1)

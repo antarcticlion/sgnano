@@ -2,6 +2,7 @@
 // ワイルドカード・~）、パイプとリダイレクト（stdin / stdout / stderr を分ける）、制御の文（if・while・foreach・repeat・@・break・continue）
 #include "archive/arcfw.h"
 #include "sh_int.h"
+#include "sgx/cpu_guess.h"
 #include "filer/filer.h"
 #include "mem/vmem.h"
 #include "ruby/rbfs.h"
@@ -1064,10 +1065,25 @@ static void finish_word(wbuild_t *w, words_t *out, bool any_quote) {
         return;
     const char *s = sb_str((&w->b)), *q = sb_str((&w->q));
     bool glob = false;
-    for (uint32_t i = 0; (i < w->b.n); (i++))
-        if (((q[i] == '0') &&
-             (((s[i] == '*') || (s[i] == '?')) || (s[i] == '['))))
+    for (uint32_t i = 0; (i < w->b.n); (i++)) {
+        if (q[i] != '0')
+            continue;
+        if ((s[i] == '*') || (s[i] == '?')) {
             glob = true;
+            break;
+        }
+        if (s[i] == '[') {
+            // 閉じ ']' がある場合だけ文字クラスグロブとして展開（単独の '[' コマンドを壊さない）
+            for (uint32_t j = (i + 1u); (j < w->b.n); (j++)) {
+                if ((q[j] == '0') && (s[j] == ']')) {
+                    glob = true;
+                    break;
+                }
+            }
+            if (glob)
+                break;
+        }
+    }
     if ((!glob))
         words_add(out, s, w->b.n);
     else
@@ -1446,9 +1462,13 @@ static bool lang_file_name(const char *s, bool *sgx) {
         return true;
     }
     return (
-        (((((!strcmp(e, "rb")) || (!strcmp(e, "mrb"))) || (!strcmp(e, "py"))) ||
-          (!strcmp(e, "bas"))) ||
-         (!strcmp(e, "sgb"))));
+        ((((((!strcmp(e, "rb")) || (!strcmp(e, "mrb"))) ||
+            (!strcmp(e, "py"))) ||
+           (!strcmp(e, "bas"))) ||
+          (!strcmp(e, "sgb"))) ||
+         (!strcmp(e, "com")) ||
+         (!strcmp(e, "68k")) ||
+         (!strcmp(e, "x"))));
 }
 
 // ---- PATH（2026-11-02）: $path（配列）か環境変数 PATH（; か : 区切り）からコマンドを探す ----
@@ -1468,11 +1488,15 @@ static bool shell_script_name(const char *s) {
     const char *dot = strrchr(s, '.'), *slash = strrchr(s, '/');
     if (((!dot) || (slash && (dot < slash))))
         return true; // 拡張子なし = シェルスクリプト
-    return ((ext_eq_ci(dot, ".sh") || ext_eq_ci(dot, ".sgsh")));
+    return (
+        (ext_eq_ci(dot, ".sh") || ext_eq_ci(dot, ".sgsh")) ||
+        ext_eq_ci(
+            dot,
+            ".csh")); // .CSH もシェルスクリプト（ファイラーの A:/crossbench の台本。2026-12-17）
 }
 static bool find_in_dir(const char *dir, const char *name, char *abs,
                         unsigned max) {
-    static const char *const exts[] = {"",     ".sh", ".sgsh", ".sgx", ".rb",
+    static const char *const exts[] = {"",     ".sh", ".sgsh", ".csh", ".sgx", ".rb",
                                        ".mrb", ".py", ".bas",  ".sgb"};
     const size_t dl = strlen(dir);
     for (unsigned i = 0; (i < (sizeof exts / sizeof exts[0])); (i++)) {
@@ -1535,7 +1559,8 @@ bool sh_find_path(const char *name, char *abs, unsigned max) {
     if (path_from_env(name, abs, max))
         return true;
     return ((find_in_dir("S:/bin", name, abs, max) ||
-             find_in_dir("S:/sbin", name, abs, max)));
+             find_in_dir("S:/sbin", name, abs, max)) ||
+            find_in_dir("A:/bin", name, abs, max));
 }
 
 // パスで書いた名前か（/ か \ を含む・X: で始まる）
@@ -1754,6 +1779,10 @@ static unsigned stream_lang_bit(const char *path) {
     if (((!strcmp(e, "bas")) || (!strcmp(e, "sgb"))))
         return 4u;
     if ((!strcmp(e, "sgx")))
+        return 8u;
+    if ((!strcmp(e, "com")))
+        return 8u;
+    if (((!strcmp(e, "68k")) || (!strcmp(e, "x"))))
         return 8u;
     return 0;
 }
@@ -2298,9 +2327,9 @@ static long ar_op(char op, long a, long b) {
             sh_err("Mod by 0.");
         return (((b == -1) ? 0 : (a % b)));
     case '<':
-        return (long)(ua << (ub & 63u));
+        return (long)(ua << (ub & ((sizeof(long) * 8u) - 1u)));
     case '>':
-        return ((a >> (ub & 63u)));
+        return ((a >> (ub & ((sizeof(long) * 8u) - 1u))));
     default:
         return b;
     }
@@ -3440,6 +3469,9 @@ static void hs_psram_free(void *p) {
 static uint32_t hs_psram_largest(void) {
     return (uint32_t)pmem_free_largest();
 }
+static int hs_cpu_guess(const void *data, uint32_t len) {
+    return cpu_guess_binary((const uint8_t *)data, len);
+}
 
 // 圧縮と書庫（ABI 5.12、2026-11-17）: Ruby の system から書庫のコマンドを使えるように（無いと空の関数を呼んで止まった）。
 // パスはシェルが絶対に直して渡す。止める頼みは Ruby の ESC
@@ -3585,6 +3617,7 @@ static const sgx_api_t sys_api = {
     .arc_extract = hs_arc_extract,
     .arc_create = hs_arc_create,
     .arc_why = hs_arc_why,
+    .cpu_guess = hs_cpu_guess,
 };
 
 int rb_out_write(const void *buf, int n); // src/ruby/mrb/rbcore_mrb.c
@@ -3652,9 +3685,9 @@ static bool sys_init_headless(void) {
     sh_setvar1("prompt", "%/%# ");
     sh_setvar1("shell", "sgsh");
     sh_setvar1("cwd", cwd);
-    char *pathv[2] = {"S:/bin", "S:/sbin"};
-    sh_setvar("path", 2, pathv);
-    sh_setenv("PATH", "S:/bin;S:/sbin");
+    char *pathv[3] = {"S:/bin", "S:/sbin", "A:/bin"};
+    sh_setvar("path", 3, pathv);
+    sh_setenv("PATH", "S:/bin;S:/sbin;A:/bin");
     return true;
 }
 
@@ -4025,6 +4058,7 @@ static void sh_reset_state(void) {
     goto_label[0] = 0;
     sh_pipe_reset(); // 前のシェルの PSRAM の番地を捨てる（2026-11-03）
     sh_jobs_reset(); // ジョブ表を初期化（2026-11-24）
+    sh_posix_reset(); // POSIX ビルトインの状態を初期化（2026-12-14）
 }
 
 // ヒープ・受け場・行の編集・端末を用意する。だめなら false
@@ -4061,9 +4095,9 @@ static void sh_init_defaults(int argc, char **argv) {
     sh_setvar1("savehist", "200");
     sh_setvar1("shell", "sgsh");
     sh_setvar1("cwd", cwd);
-    char *pathv[2] = {"S:/bin", "S:/sbin"};
-    sh_setvar("path", 2, pathv);
-    sh_setenv("PATH", "S:/bin;S:/sbin");
+    char *pathv[3] = {"S:/bin", "S:/sbin", "A:/bin"};
+    sh_setvar("path", 3, pathv);
+    sh_setenv("PATH", "S:/bin;S:/sbin;A:/bin");
     (void)SA->mkdir("S:/bin");
     (void)SA->mkdir("S:/sbin");
     sh_setenv("HOME", "S:/");
@@ -4149,14 +4183,40 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
     if ((!sh_init_heap()))
         return 1;
     shell_active = true;
-    sh_init_defaults(argc, argv);
+    // argv[1] がファイルなら .CSH のスクリプトとして source して抜ける（2026-12-17）。
+    // フォルダ（ふつうの起動）なら、そこを始めのフォルダにする対話シェル。
+    char script[SH_PATH], script_dir[SH_PATH];
+    bool script_mode = false;
+    if (((argc > 1) && argv[1]) && argv[1][0]) {
+        sgx_stat_t sst;
+        if (((SA->stat(argv[1], (&sst)) == 0) && (!sst.is_dir))) {
+            snprintf(script, sizeof script, "%s", argv[1]);
+            sh_dirname(script, script_dir, sizeof script_dir);
+            script_mode = true;
+        }
+    }
+    if (script_mode) {
+        char *dav[2];
+        dav[0] = argv[0];
+        dav[1] = script_dir;
+        sh_init_defaults(2, dav);
+    } else
+        sh_init_defaults(argc, argv);
+    io_t tty = {0};
+    sgx_stat_t st;
+    if (script_mode) {
+        if (((SA->stat(RC_FILE, (&st)) == 0) && (!st.is_dir)))
+            sh_source(RC_FILE, (&tty));
+        const int script_st = sh_source(script, (&tty));
+        sh_bg_shutdown();
+        shell_active = false;
+        return (exit_req ? exit_code : script_st);
+    }
     term_outs("sgsh 1.0 - a csh subset for sgnano.  'help' lists the "
               "commands.  exit / Ctrl-D: back to the filer\r\n");
     hist_load(HIST_FILE);
     const unsigned hist0 = hist_count();
     unsigned added = 0;
-    io_t tty = {0};
-    sgx_stat_t st;
     if (((SA->stat(RC_FILE, (&st)) == 0) && (!st.is_dir)))
         sh_source(RC_FILE, (&tty));
     char line[1024], prompt[600];

@@ -341,6 +341,8 @@ void tuh_msc_umount_cb(uint8_t daddr) {
     if ((i < 0))
         return;
     printf("[msc] %d removed (addr=%u)\n", i, daddr);
+    if ((bench_drive == i))
+        bench_finish("drive removed");
     drives[i].connected = false;
 }
 

@@ -1,0 +1,48 @@
+FUMIT(1)                  sgnano ユーザーコマンド                   FUMIT(1)
+
+名前
+    fumit - 日本語ワープロ（編集・レイアウト・PDF 書き出し）
+
+書式
+    fumit
+
+説明
+    Fumit は日本語ワープロです。編集（モード 4・16x16 の固定幅 ROM
+    フォント）、レイアウト（モード 2・TrueType プレビュー）、binder
+    （scene 一覧）、文字一覧（記号・かな・漢字・GJ）の 4 つの画面を
+    持ちます。
+
+    原稿は A:/Fumit/ に scene ごとのファイル（001.md, 002.md, ...。
+    最大 64 件、1 scene 128KB まで）として保存されます。外部の
+    TrueType フォントはファイラーのメニュー「フォントをインストール」
+    で導入します。設定は S:/SystemSettings/Fonts.cfg です。レイアウト
+    と PDF 書き出しには ipa_mincho・ipa_gothic・ipa_mj と、必要に応じて
+    fallback のフォントを使います。
+
+キー
+    F2          現在の scene を保存
+    F3          文字一覧を開く
+    F5          編集とレイアウトを切り替え
+    F6          binder（scene 一覧）を開く
+    F7          現在の scene を A4 PDF（A:/Fumit/NNN.pdf）へ書き出す
+    F8          横書きと縦書きを切り替え
+    Esc         レイアウトから編集へ戻る、または保存して終了
+    Ctrl+Space  IME のオン／オフ（Space・↑↓で候補、Enter で確定）
+    Ctrl+Z / Ctrl+Y  元に戻す / やり直し
+
+レイアウトと PDF 書き出し
+    簡易 Markdown（見出し #..#、箇条書き - または *、引用 >、コード
+    ブロック ```、**太字**、*斜体*、`コード`）とルビ {漢字|かんじ} に
+    対応します。縦書きでは句読点の位置・行末のぶら下げ・欧文の回転・
+    縦中横を行います。F7 はベクタ文字とフォントのサブセットを埋め込んだ
+    A4 PDF を書き出します。上限は 512 頁、ベクタ文字 16,384 字、1 頁の
+    背景画像 64KB です。
+
+ファイル
+    A:/Fumit/NNN.md       scene
+    A:/Fumit/NNN.pdf      書き出した PDF
+    S:/SystemSettings/Fonts.cfg
+    S:/SystemSettings/SgnanoIME/
+
+関連
+    pdfview(1), man(1), sgsh(1)

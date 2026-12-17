@@ -62,7 +62,7 @@ static bool ready;
 // デフラグ・0 クリアの書き込みは、Ruby のタスク（スタックが PSRAM）ではなく、メインループのアプリ時間
 // （SRAM のスタック）で行う。ここに 1 つだけ預ける（2026-11-02。PSRAM のスタックでフラッシュを書くと固まった）
 static struct {
-    bool on, done;
+    volatile bool on, done;
     uint32_t no;
     const uint8_t *src;
 } wq;
@@ -308,9 +308,10 @@ static void work_write(uint32_t no, const uint8_t *src) {
 #else
     wq.no = no;
     wq.src = src;
-    wq.on = true;
     wq.done = false;
     work_waiting = true;
+    __dmb();
+    wq.on = true;
 #endif
 }
 // アプリ時間に預けた 1 ブロックの書き込みが終わったか（終わっていれば次を預けてよい）
@@ -1087,8 +1088,17 @@ static bool df_work_open(void) {
         df_fat = (uint8_t *)df_sram_alloc();
     if ((!df_io))
         df_io = (uint8_t *)df_sram_alloc();
-    if (((!df_fat) || (!df_io)))
+    if (((!df_fat) || (!df_io))) {
+        if (df_fat) {
+            df_sram_free(df_fat);
+            df_fat = NULL;
+        }
+        if (df_io) {
+            df_sram_free(df_io);
+            df_io = NULL;
+        }
         return false;
+    }
     sysdisk_flash_read(((uint32_t)RSVD_SECS * SEC), df_fat, SYSDISK_BLOCK);
     return true;
 }

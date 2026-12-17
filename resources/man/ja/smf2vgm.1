@@ -1,0 +1,40 @@
+SMF2VGM(1)                sgnano ユーザーコマンド                  SMF2VGM(1)
+
+名前
+    smf2vgm - 標準 MIDI ファイルを SoundFont で VGM / VGZ に変換する
+
+書式
+    smf2vgm <in.mid> [out.vgz] [オプション]
+
+説明
+    smf2vgm は標準 MIDI ファイル（.mid/.smf）と SoundFont 2 ファイルから
+    VGM / VGZ を作ります。出力名を省くと、入力の拡張子を .vgz に替えた
+    名前になります。.vgz は gzip 圧縮され、それ以外の拡張子は平文の
+    VGM です。
+
+    オプションは S:/SystemSettings/smf2vgm.cfg にも書けます。コマンド
+    行のオプションは設定ファイルより優先されます。--sf2 を省くと
+    <ドライブ>:/SoundFonts/ から MuseScore_General_Full.sf2 を先に、
+    次に任意の .sf2 を探します。--chip ym2151 は SoundFont を要しません。
+
+オプション
+    --chip c352|c140|segapcm|auto|ym2151  出力する音源（既定 c352）
+    --sf2 FILE        SoundFont 2（複数指定可、最大 4 本）
+    --title T  --author A  --loop
+    --tail 秒         余韻の長さ（既定 2.0）
+    --compact         1 レイヤー・標本 64KB・64 バンクにまとめる
+    --layers N  --max-sample バイト  --resample
+    --max-banks N  --no-layer-gain  --rom-budget バイト
+    --env-ms ミリ秒  --env-max-ms ミリ秒  --volume-step N
+    --level N         gzip の強さ 1..4095（既定 128）
+    -h, --help        使い方を表示
+
+キー
+    変換中に Esc を押すと中断し、途中まで書いた出力を消します。
+
+例
+    smf2vgm A:/song.mid
+    smf2vgm A:/song.mid A:/song.vgz --chip segapcm --compact
+
+関連
+    vgmplay(1), mplay(1), sgsh(1)

@@ -1,0 +1,22 @@
+HASH(1)                     sgnano User Commands                     HASH(1)
+
+NAME
+    hash - remember or display external command locations
+
+SYNOPSIS
+    hash [-r] [NAME...]
+
+DESCRIPTION
+    Maintains an in-memory cache of resolved SGX command paths. With no
+    arguments, lists remembered entries; with -r, clears the table.
+
+OPTIONS
+    -r      Clear all remembered entries
+
+EXAMPLES
+    hash awk sed
+    hash
+    hash -r
+
+SEE ALSO
+    command(1), sgsh(1), man(1)

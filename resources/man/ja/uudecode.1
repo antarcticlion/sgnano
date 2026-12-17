@@ -1,0 +1,24 @@
+UUDECODE(1)                sgnano ユーザーコマンド               UUDECODE(1)
+
+名前
+    uudecode - uuencode されたテキストを元のバイナリへ復号する
+
+書式
+    uudecode [-p] [-o OUTFILE] [FILE...]
+
+説明
+    FILE または標準入力から uuencode 形式または Base64 形式（begin-base64）
+    のテキストを読み込み、元のバイナリデータへ復号します。既定ではヘッダの
+    begin 行に書かれたファイル名へ書き出します。
+
+オプション
+    -p          ファイルへ書かず標準出力へ書き出す
+    -o OUTFILE  出力先ファイル名を指定する（'-' で標準出力）
+
+例
+    uudecode image.uu
+    uudecode -o restored.bin encoded.uu
+    echo 'hello' | uuencode -m msg.txt | uudecode -p
+
+関連項目
+    uuencode(1), archive(1), man(1)

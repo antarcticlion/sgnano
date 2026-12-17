@@ -1,0 +1,34 @@
+MPLAY(1)                  sgnano ユーザーコマンド                    MPLAY(1)
+
+名前
+    mplay - スペクトラム表示付きの MP3 / Ogg Vorbis / WAV プレイヤー
+
+書式
+    mplay [-loop] [-text] <file.mp3|.ogg|.wav>
+
+説明
+    mplay はファームの音楽 API（SGX ABI 4.4）を使って MP3・Ogg Vorbis・
+    WAV を鳴らします。音楽タスクが復号して PT8211 の音声出力へ送り、
+    mplay はモード 7 のスペクトラムと操作の画面を描きます。
+
+    ファイラーは S:/SystemSettings/FileTypes.cfg の設定で .mp3・.ogg・
+    .wav を mplay で開きます。標準入力からは読めません。
+
+オプション
+    -loop       繰り返し再生する
+    -text       文字だけの画面（ビットマップのスペクトラムなし）
+    -bm         診断用: ビットマップのスペクトラムだけ
+    -tap        診断用: 音声の取り出しだけ
+    -fft        診断用: FFT だけ
+
+キー
+    Space       一時停止 / 再開
+    ← / →       10 秒戻す / 進める
+    + / = / ;   音量を上げる（最大 200%）
+    - / _       音量を下げる
+    r           スペクトラムの周波数範囲を切り替え
+    F1          キーの凡例を表示 / 隠す
+    Esc         終了
+
+関連
+    vgmplay(1), sidplay(1), wav2mp3(1), smf2vgm(1), sgsh(1)

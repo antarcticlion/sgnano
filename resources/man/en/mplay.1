@@ -1,0 +1,34 @@
+MPLAY(1)                    sgnano User Commands                    MPLAY(1)
+
+NAME
+    mplay - MP3 / Ogg Vorbis / WAV player with spectrum display
+
+SYNOPSIS
+    mplay [-loop] [-text] <file.mp3|.ogg|.wav>
+
+DESCRIPTION
+    mplay plays MP3, Ogg Vorbis and WAV files through the firmware music
+    API (SGX ABI 4.4).  The music task decodes and feeds the PT8211 audio
+    output; mplay draws a mode 7 spectrum display and controls.
+
+    The filer uses mplay for .mp3, .ogg and .wav files when configured in
+    S:/SystemSettings/FileTypes.cfg.  It cannot read from standard input.
+
+OPTIONS
+    -loop       Repeat forever
+    -text       Text-only display (no bitmap spectrum)
+    -bm         Diagnostic: bitmap spectrum only
+    -tap        Diagnostic: audio tap only
+    -fft        Diagnostic: FFT only
+
+KEYS
+    Space       Pause / resume
+    Left/Right  Seek -10 s / +10 s
+    + / = / ;   Volume up (max 200%)
+    - / _       Volume down
+    r           Cycle spectrum frequency range
+    F1          Show / hide key legend
+    Esc         Quit
+
+SEE ALSO
+    vgmplay(1), sidplay(1), wav2mp3(1), smf2vgm(1), sgsh(1)

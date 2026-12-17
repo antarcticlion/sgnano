@@ -1,0 +1,43 @@
+COMRUN(1)                   sgnano User Commands                   COMRUN(1)
+
+NAME
+    comrun - run x86 DOS, 6502 CP/M-65, Z80 CP/M-80 and 68000 programs
+
+SYNOPSIS
+    comrun [--cpu=auto|x86|6502|z80|68000] <file> [args...]
+
+DESCRIPTION
+    comrun reads a program file, identifies its CPU with the SGX ABI
+    cpu_guess routine (ABI 5.47), and runs it on a CPU emulator:
+
+      x86    16-bit DOS .COM on the 386 core (486DX model, x87)
+      6502   CP/M-65 relocatable 6502/65C02 .COM
+      z80    CP/M-80 .COM (Z80/8080)
+      68000  sgcc flat image, OS-9/68K module, CP/M-68K .68K, Human68k .X
+
+    Standard input/output/error use the SGX ABI (stdin_read, term_write,
+    term_write_err), so comrun works in shell pipes, redirections and
+    background jobs.  The firmware embeds comrun.sgx: .com, .68k and .x
+    files run from the shell directly, with "run", with the built-in
+    "comrun" command, or from the filer with Enter even without
+    S:/bin/comrun.sgx.
+
+    The exit status of the emulated program is returned to the shell.
+
+OPTIONS
+    --cpu=auto     Choose the CPU with cpu_guess (default)
+    --cpu=x86      Force the x86 DOS .COM emulator (aliases 8086)
+    --cpu=6502     Force the CP/M-65 6502/65C02 emulator (alias 65c02)
+    --cpu=z80      Force the CP/M-80 emulator (alias cpm80)
+    --cpu=68000    Force the 68000 emulator (aliases m68000, m68k, 68k)
+    --             End options
+    -h, --help     Show help
+
+ENVIRONMENT AND GRAPHICS
+    A sgnano-specific graphics bridge (gfx_open, gfx_clear, gfx_pixel,
+    gfx_line, gfx_fill_rect, gfx_palette, gfx_present, gfx_ms, gfx_key,
+    gfx_checksum) draws on a 320x200x8 mode 7 bitmap for flat images.
+    See docs/comrun_guide.md and the per-CPU guides for programming details.
+
+SEE ALSO
+    cpuguess(1), sgcc(1), sgas(1), pcemu(1), pc98emu(1), sgsh(1)

@@ -1,0 +1,26 @@
+DD(1)                     sgnano ユーザーコマンド                      DD(1)
+
+名前
+    dd - ブロック単位でファイルをコピー・変換する
+
+書式
+    dd [if=FILE] [of=FILE] [bs=N] [count=N] [skip=N] [conv=ucase|lcase]
+
+説明
+    入力（既定は標準入力）から出力（既定は標準出力）へブロック単位でコピー
+    します。bs には k/M 接尾辞が使えます。
+
+オプション
+    if=FILE         入力ファイルを指定する
+    of=FILE         出力ファイルを指定する
+    bs=N            ブロックサイズ（既定 512、k/M 可）
+    count=N         コピーするブロック数
+    skip=N          先頭から読み飛ばすブロック数
+    conv=ucase|lcase  英大文字・小文字変換
+
+例
+    dd if=a.bin of=b.bin bs=1k count=4
+    echo abc | dd conv=ucase
+
+関連項目
+    cp(1), split(1), od(1), man(1)

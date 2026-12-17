@@ -1,0 +1,47 @@
+FUMIT(1)                    sgnano User Commands                   FUMIT(1)
+
+NAME
+    fumit - Japanese word processor (edit, layout, PDF export)
+
+SYNOPSIS
+    fumit
+
+DESCRIPTION
+    Fumit is a Japanese word processor with four views: edit (mode 4,
+    fixed-width 16x16 ROM font), layout (mode 2, TrueType preview), binder
+    (scene list), and character list (symbols, kana, kanji and GJ).
+
+    Projects are stored as scenes in A:/Fumit/ (001.md, 002.md, ...; up to
+    64 scenes, 128 KB per scene).  External TrueType fonts must be
+    installed from the filer menu; configuration is in
+    S:/SystemSettings/Fonts.cfg.  The layout and PDF export use the
+    installed ipa_mincho/ipa_gothic/ipa_mj fonts and an optional fallback.
+
+KEYS
+    F2          Save current scene
+    F3          Open character list
+    F5          Toggle edit / layout
+    F6          Open binder (scene list)
+    F7          Export current scene to A4 PDF (A:/Fumit/NNN.pdf)
+    F8          Toggle horizontal / vertical writing
+    Esc         Back to edit, or save and quit
+    Ctrl+Space  Toggle IME (Space/Up/Down choose candidate, Enter commits)
+    Ctrl+Z / Ctrl+Y  Undo / Redo
+
+LAYOUT AND PDF EXPORT
+    Simple Markdown: headings (#..#), bullets (- or *), quotes (>), code
+    blocks (```), **bold**, *italic*, `code`, and ruby {base|reading}.
+    Vertical writing supports punctuation positioning, line-end
+    hanging punctuation, rotated Latin characters and tate-chu-yoko.
+    F7 writes an A4 PDF with vector text and compact font subsets.
+    Limits: up to 512 pages, 16,384 recorded vector characters, and 64 KB
+    background image per page.
+
+FILES
+    A:/Fumit/NNN.md       scenes
+    A:/Fumit/NNN.pdf      exported PDF
+    S:/SystemSettings/Fonts.cfg
+    S:/SystemSettings/SgnanoIME/
+
+SEE ALSO
+    pdfview(1), man(1), sgsh(1)

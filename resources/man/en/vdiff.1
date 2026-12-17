@@ -1,0 +1,34 @@
+VDIFF(1)                    sgnano User Commands                    VDIFF(1)
+
+NAME
+    vdiff - interactive side-by-side 2-pane diff viewer
+
+SYNOPSIS
+    vdiff [OPTIONS] FILE1 FILE2
+
+DESCRIPTION
+    vdiff compares two text files and displays them side by side in two
+    40-column panes separated by sg_box_lines() 1px borders. Modified lines
+    highlight the exact changed character span in reverse video.
+
+OPTIONS
+    -i, --ignore-case        Ignore case differences
+    -w, --ignore-all-space   Ignore whitespace differences
+    -u, --unified            Print unified diff to terminal (non-interactive)
+    --selftest               Render one frame, print summary, and exit 0
+    -h, --help               Show help message
+
+KEYS
+    j/k, Up/Down    Scroll both panes vertically
+    Space, PgDn, f  Page down
+    b, PgUp         Page up
+    h/l, Left/Right Scroll both panes horizontally
+    n / p (or N)    Jump to next / previous diff hunk
+    d               Toggle diff-only mode (2 lines of context)
+    i / w           Toggle ignore-case / ignore-whitespace live
+    g / G           Jump to top / bottom
+    q / ESC         Quit vdiff
+    Mouse / Pad     Wheel/D-pad scroll, A/X jump hunk, B quit
+
+SEE ALSO
+    diff(1), bat(1), cmp(1), man(1)

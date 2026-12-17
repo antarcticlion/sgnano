@@ -1,0 +1,38 @@
+AWK(1)                     sgnano ユーザーコマンド                    AWK(1)
+
+名前
+    awk - パターン走査・テキスト処理言語
+
+書式
+    awk [-F fs] [-v var=val] [-f progfile] 'program' [FILE...]
+
+説明
+    ファイルまたは標準入力を行（レコード）単位で読み込み、フィールド（$1..$NF、
+    行全体は $0）に分割して pattern { action } ルールを実行します。BEGIN / END
+    ブロック、連想配列、制御構文、拡張正規表現（ERE）、数値・文字列の組み込み
+    関数に対応します。
+
+オプション
+    -F fs       入力フィールド区切り FS を指定する（既定は空白文字）
+    -v var=val  BEGIN 実行前に変数 var へ値を代入する
+    -f file     プログラムをファイルから読み込む
+
+主な組み込み変数
+    NR          これまでに読んだ総行数
+    FNR         現在の入力ファイル内での行番号
+    NF          現在行のフィールド数
+    FS, OFS     入力 / 出力フィールド区切り（既定は空白）
+    RS, ORS     入力 / 出力レコード区切り（既定は改行）
+    FILENAME    現在処理中のファイル名
+
+組み込み関数
+    print, printf, sprintf, length, substr, index, split, sub, gsub,
+    tolower, toupper, int, sqrt, sin, cos, log, exp, rand, srand
+
+例
+    awk '{ sum += $1 } END { print sum, sum / NR }' numbers.txt
+    awk -F, '{ print $2, $1 }' data.csv
+    ls -l | awk '/sgx$/ { c++ } END { print c }'
+
+関連項目
+    sed(1), grep(1), sgsh(1), man(1)

@@ -191,16 +191,20 @@ static bool patch_human68k_bpb(uint8_t *dst, uint32_t dst_len) {
 }
 
 // ---- D88 ヘルパー ----
+static bool range_ok(uint32_t off, uint32_t len, uint32_t total) {
+  return ((off <= total) && (len <= (total - off)));
+}
+
 static bool d88_find_disk(const uint8_t *src, uint32_t src_len,
                           unsigned disk_idx, uint32_t *base_out,
                           uint32_t *size_out) {
   uint32_t off = 0u;
   for (unsigned i = 0u; (i <= disk_idx); (i++)) {
-    if (((off + 0x20u) > src_len)) {
+    if ((!range_ok(off, 0x20u, src_len))) {
       return false;
     }
     const uint32_t sz = rd32le(((src + off) + 0x1Cu));
-    if (((sz < 0x2B0u) || ((off + sz) > src_len))) {
+    if (((sz < 0x2B0u) || (!range_ok(off, sz, src_len)))) {
       return false;
     }
     if ((i == disk_idx)) {
@@ -244,13 +248,13 @@ static bool d88_scan(const uint8_t *src, uint32_t base, uint32_t disk_sz,
 
   for (unsigned t = 0u; (t < max_trks); (t++)) {
     const uint32_t to = rd32le((((src + base) + 0x20u) + (t * 4u)));
-    if (((to == 0u) || ((to + 16u) > disk_sz))) {
+    if (((to == 0u) || (!range_ok(to, 16u, disk_sz)))) {
       continue;
     }
     uint32_t pos = to;
     const uint16_t nsec = rd16le((((src + base) + pos) + 4u));
     for (uint16_t s = 0u; (s < nsec); (s++)) {
-      if (((pos + 16u) > disk_sz)) {
+      if ((!range_ok(pos, 16u, disk_sz))) {
         break;
       }
       const uint8_t *sh = (((src + base) + pos));
@@ -260,7 +264,7 @@ static bool d88_scan(const uint8_t *src, uint32_t base, uint32_t disk_sz,
       const uint8_t n = sh[3];
       const uint16_t dsz = rd16le((sh + 14));
       const uint16_t logical_sz = (((n <= 4u) ? (uint16_t)(128u << n) : dsz));
-      if ((((pos + 16u) + dsz) > disk_sz)) {
+      if ((!range_ok(pos, (16u + (uint32_t)dsz), disk_sz))) {
         break;
       }
       if ((((r >= 1u) && (r <= 64u)) && (h <= 1u))) {
@@ -321,13 +325,13 @@ static bool d88_scan(const uint8_t *src, uint32_t base, uint32_t disk_sz,
   memset(dst, 0, total_bytes);
   for (unsigned t = 0u; (t < max_trks); (t++)) {
     const uint32_t to = rd32le((((src + base) + 0x20u) + (t * 4u)));
-    if (((to == 0u) || ((to + 16u) > disk_sz))) {
+    if (((to == 0u) || (!range_ok(to, 16u, disk_sz)))) {
       continue;
     }
     uint32_t pos = to;
     const uint16_t nsec = rd16le((((src + base) + pos) + 4u));
     for (uint16_t s = 0u; (s < nsec); (s++)) {
-      if (((pos + 16u) > disk_sz)) {
+      if ((!range_ok(pos, 16u, disk_sz))) {
         break;
       }
       const uint8_t *sh = (((src + base) + pos));
@@ -335,7 +339,7 @@ static bool d88_scan(const uint8_t *src, uint32_t base, uint32_t disk_sz,
       const uint8_t h = sh[1];
       const uint8_t r = sh[2];
       const uint16_t dsz = rd16le((sh + 14));
-      if ((((pos + 16u) + dsz) > disk_sz)) {
+      if ((!range_ok(pos, (16u + (uint32_t)dsz), disk_sz))) {
         break;
       }
       if (((((c < cyls) && (h < heads)) && (r >= 1u)) && (r <= spt))) {
@@ -491,13 +495,13 @@ static bool nfd_r1_scan(const uint8_t *src, uint32_t src_len, vimg_info_t *info,
 
   for (unsigned t = 0u; (t < 164u); (t++)) {
     const uint32_t to = rd32le(((src + 0x120u) + (t * 4u)));
-    if (((to == 0u) || ((to + 16u) > src_len))) {
+    if (((to == 0u) || (!range_ok(to, 16u, src_len)))) {
       continue;
     }
     const uint16_t nsec = rd16le((src + to));
     const uint16_t ndiag = rd16le(((src + to) + 2u));
     const uint32_t sh_base = ((to + 16u));
-    if (((sh_base + ((uint32_t)nsec * 16u)) > src_len)) {
+    if ((!range_ok(sh_base, ((uint32_t)nsec * 16u), src_len))) {
       break;
     }
     for (uint16_t s = 0u; (s < nsec); (s++)) {
@@ -509,7 +513,7 @@ static bool nfd_r1_scan(const uint8_t *src, uint32_t src_len, vimg_info_t *info,
       const uint8_t retry = sh[10];
       const uint16_t ssz = (((n <= 4u) ? (uint16_t)(128u << n) : 0u));
       const uint32_t adv = (((uint32_t)ssz * ((uint32_t)retry + 1u)));
-      if (((ssz == 0u) || ((data_pos + adv) > src_len))) {
+      if (((ssz == 0u) || (!range_ok(data_pos, adv, src_len)))) {
         break;
       }
       if ((((r >= 1u) && (r <= 64u)) && (h <= 1u))) {
@@ -532,12 +536,12 @@ static bool nfd_r1_scan(const uint8_t *src, uint32_t src_len, vimg_info_t *info,
     // diag データスキップ
     const uint32_t dg_base = ((sh_base + ((uint32_t)nsec * 16u)));
     for (uint16_t d = 0u; (d < ndiag); (d++)) {
-      if (((dg_base + (((uint32_t)d + 1u) * 16u)) > src_len)) {
+      if ((!range_ok(dg_base, (((uint32_t)d + 1u) * 16u), src_len))) {
         break;
       }
       const uint8_t *dg = (((src + dg_base) + ((uint32_t)d * 16u)));
       const uint32_t dlen = rd32le((dg + 8));
-      if (((data_pos + dlen) <= src_len)) {
+      if (range_ok(data_pos, dlen, src_len)) {
         data_pos += dlen;
       }
     }
@@ -579,13 +583,13 @@ static bool nfd_r1_scan(const uint8_t *src, uint32_t src_len, vimg_info_t *info,
   data_pos = hdr_sz;
   for (unsigned t = 0u; (t < 164u); (t++)) {
     const uint32_t to = rd32le(((src + 0x120u) + (t * 4u)));
-    if (((to == 0u) || ((to + 16u) > src_len))) {
+    if (((to == 0u) || (!range_ok(to, 16u, src_len)))) {
       continue;
     }
     const uint16_t nsec = rd16le((src + to));
     const uint16_t ndiag = rd16le(((src + to) + 2u));
     const uint32_t sh_base = ((to + 16u));
-    if (((sh_base + ((uint32_t)nsec * 16u)) > src_len)) {
+    if ((!range_ok(sh_base, ((uint32_t)nsec * 16u), src_len))) {
       break;
     }
     for (uint16_t s = 0u; (s < nsec); (s++)) {
@@ -597,7 +601,7 @@ static bool nfd_r1_scan(const uint8_t *src, uint32_t src_len, vimg_info_t *info,
       const uint8_t retry = sh[10];
       const uint16_t ssz = (((n <= 4u) ? (uint16_t)(128u << n) : 0u));
       const uint32_t adv = (((uint32_t)ssz * ((uint32_t)retry + 1u)));
-      if (((ssz == 0u) || ((data_pos + adv) > src_len))) {
+      if (((ssz == 0u) || (!range_ok(data_pos, adv, src_len)))) {
         break;
       }
       if (((((c < cyls) && (h < heads)) && (r >= 1u)) && (r <= spt))) {
@@ -613,12 +617,12 @@ static bool nfd_r1_scan(const uint8_t *src, uint32_t src_len, vimg_info_t *info,
     }
     const uint32_t dg_base = ((sh_base + ((uint32_t)nsec * 16u)));
     for (uint16_t d = 0u; (d < ndiag); (d++)) {
-      if (((dg_base + (((uint32_t)d + 1u) * 16u)) > src_len)) {
+      if ((!range_ok(dg_base, (((uint32_t)d + 1u) * 16u), src_len))) {
         break;
       }
       const uint8_t *dg = (((src + dg_base) + ((uint32_t)d * 16u)));
       const uint32_t dlen = rd32le((dg + 8));
-      if (((data_pos + dlen) <= src_len)) {
+      if (range_ok(data_pos, dlen, src_len)) {
         data_pos += dlen;
       }
     }
@@ -717,7 +721,7 @@ bool vimg_fdd_probe(const uint8_t *src, uint32_t src_len, const char *name,
     const uint32_t heads = rd32le((src + 24));
     const uint32_t cyls = rd32le((src + 28));
     if (((((hdr_sz < 32u) || (data_sz < 512u)) ||
-          ((hdr_sz + data_sz) > src_len)) ||
+          (!range_ok(hdr_sz, data_sz, src_len))) ||
          ((!valid_bps(ssz)) || ((data_sz % 512u) != 0u)))) {
       set_err(err, err_cap, "FDI: invalid header");
       return false;
@@ -787,7 +791,7 @@ bool vimg_fdd_unpack(const uint8_t *src, uint32_t src_len,
   switch (info->fmt) {
   case VIMG_FMT_RAW_FDD:
   case VIMG_FMT_FDI:
-    if (((info->data_off + info->data_size) > src_len)) {
+    if ((!range_ok(info->data_off, info->data_size, src_len))) {
       set_err(err, err_cap, "truncated image");
       return false;
     }

@@ -1,0 +1,23 @@
+XARGS(1)                  sgnano ユーザーコマンド                   XARGS(1)
+
+名前
+    xargs - 標準入力から引数を組み立ててコマンドを実行する
+
+書式
+    xargs [-0] [-t] [-n MAX] [COMMAND [ARGS...]]
+
+説明
+    標準入力から空白区切り（-0 時は NUL 区切り）で引数を読み込み、COMMAND
+    （既定は echo）へ渡して実行します。
+
+オプション
+    -n MAX  1 回の実行に渡す引数の最大数
+    -0      入力を NUL 区切りとして扱う
+    -t      実行前にコマンドラインを標準エラーへ表示する
+
+例
+    echo 'a b c' | xargs -n 2 echo
+    find S:/bin -name 'u*.sgx' | xargs -n 1 basename
+
+関連項目
+    find(1), sgsh(1), man(1)

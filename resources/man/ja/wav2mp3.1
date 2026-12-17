@@ -1,0 +1,35 @@
+WAV2MP3(1)                sgnano ユーザーコマンド                  WAV2MP3(1)
+
+名前
+    wav2mp3 - WAV / VGM / VGZ を LAME で MP3 に変換する
+
+書式
+    wav2mp3 <in.wav|in.vgm|in.vgz> [out.mp3] [--bitrate kbps] [-q 0..9] [--mono]
+
+説明
+    wav2mp3 は PCM の WAV、またはファームが鳴らした VGM / VGZ を
+    LAME 3.100 で MP3 に符号化します。出力名を省くと、入力と同じフォルダに
+    同じ名前の .mp3 を作ります。大きなファイルは外部のドライブへ
+    書き出してください。
+
+    WAV は 8/16/24/32 bit の PCM または 32 bit float、モノラルまたは
+    ステレオ、32 / 44.1 / 48 kHz に対応します。88.2 / 96 / 176.4 /
+    192 kHz は半分に落とします。VGM / VGZ はファームが 44.1 kHz /
+    16 bit ステレオで 1 回鳴らします。
+
+オプション
+    --bitrate KBPS  CBR のビットレート（既定 320）
+    -q N            LAME の品質 0（最高）〜9（最速）、既定 3
+    --mono          モノラルで符号化
+    -h, --help      使い方を表示
+
+キー
+    Esc             変換を中止し、途中の出力を消す
+
+例
+    wav2mp3 A:/song.wav A:/song.mp3
+    wav2mp3 A:/music.vgz A:/music.mp3 --bitrate 320
+    wav2mp3 A:/voice.wav --mono -q 5
+
+関連
+    mplay(1), sidplay(1), vgmplay(1), sgsh(1)

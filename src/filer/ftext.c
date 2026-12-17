@@ -13,6 +13,7 @@
 #include "filer/ime.h"
 #include "filer/imecand.h"
 #include "filer/fview.h"
+#include "filer/fdisasm.h"
 #include "filer/fchrome.h"
 #include "filer/filer.h"
 #include "filer/sjis.h"
@@ -67,6 +68,14 @@ static struct {
     uint8_t need; // 残りの継続バイト（UTF-8）/ 2バイト目（Shift_JIS）
     uint32_t cp, char_start;
     uint32_t top;
+    // 逆アセンブラ（2026-12-15）: dis のとき top はファイルのバイト位置
+    bool dis;
+    uint8_t dcpu;
+    uint32_t dis_base;
+    uint32_t dis_entry;
+    uint32_t dis_anchor;
+    uint32_t dis_back[32];
+    uint8_t dis_back_n;
     // 検索
     bool input; // パターンを打っている
     int in_dir; // 打っているパターンの向き（1 = /、-1 = ?）
@@ -104,7 +113,7 @@ static void vlog(const char *what) {
     snprintf(m, sizeof m, "[view] %s: %s  top %lu/%lu  loaded %lu/%lu%s",
              T.name, what, (unsigned long)T.top, (unsigned long)total_rows(),
              (unsigned long)fload_loaded(), (unsigned long)fload_size(),
-             (T.dump ? "" : ((T.enc == ENC_SJIS) ? " SJIS" : " UTF-8")));
+             (T.dis ? " DIS" : (T.dump ? "" : ((T.enc == ENC_SJIS) ? " SJIS" : " UTF-8"))));
     fio_log(m);
 }
 
@@ -261,6 +270,8 @@ static void index_chunk(const uint8_t *p, uint32_t n, uint32_t off,
 
 // ---- 行の数と範囲 ----
 static uint32_t total_rows(void) {
+    if (T.dis)
+        return ((fload_loaded() ? 1u : 0u));
     if (T.dump)
         return (((fload_loaded() + 15u) / 16u));
     uint32_t r = T.rows;
@@ -273,6 +284,8 @@ static uint32_t total_rows(void) {
     return r;
 }
 static uint32_t max_top(void) {
+    if (T.dis)
+        return ((fload_loaded() ? (fload_loaded() - 1u) : 0u));
     const uint32_t n = total_rows();
     return (((n > VIEW_ROWS) ? (n - VIEW_ROWS) : 0u));
 }
@@ -485,11 +498,47 @@ static void draw_dump_row(unsigned y, uint32_t r) {
     text_puts(0, y, line, C_BODY);
 }
 
+// 逆アセンブラの 1 行（アドレス・バイト列・命令）を描き、次の命令のファイル位置を返す
+static uint32_t draw_dis_row(unsigned y, uint32_t off) {
+    const uint8_t *data = fload_data();
+    const uint32_t loaded = fload_loaded();
+    if (off >= loaded)
+        return loaded;
+    fdis_insn_t in;
+    fdis_decode((fdis_cpu_t)T.dcpu, (data + off), (loaded - off),
+                (T.dis_base + off), (&in));
+    char bytes[24];
+    int k = 0;
+    if (in.len > 6u) {
+        for (unsigned i = 0; i < 5u; i++)
+            k += snprintf((bytes + k), (sizeof bytes - (unsigned)k), "%02X ",
+                          data[off + i]);
+        k += snprintf((bytes + k), (sizeof bytes - (unsigned)k), "..");
+    } else {
+        for (unsigned i = 0; i < in.len; i++)
+            k += snprintf((bytes + k), (sizeof bytes - (unsigned)k), "%02X ",
+                          data[off + i]);
+    }
+    while ((k < 18) && (k < (int)sizeof bytes - 1))
+        bytes[(k++)] = ' ';
+    bytes[k] = 0;
+    char line[COLS + 48];
+    snprintf(line, sizeof line, "%08lX  %s %s",
+             (unsigned long)(T.dis_base + off), bytes, in.text);
+    line[COLS] = 0;
+    text_puts(0, y, line, C_BODY);
+    return ((off + (in.len ? in.len : 1u)));
+}
+
 // 見出し（0・1 行目）: フルパスと、右に位置（テキストは表示行、16 進はファイル位置）
 static void draw_header(void) {
     char right[40];
     const uint32_t n = total_rows();
-    if (T.dump)
+    if (T.dis)
+        snprintf(right, sizeof right, "%08lX/%08lX %s ",
+                 (unsigned long)(T.dis_base + T.top),
+                 (unsigned long)fload_loaded(), fdis_cpu_label((fdis_cpu_t)T.dcpu));
+    else if (T.dump)
         snprintf(right, sizeof right, "%08lX/%08lX HEX ",
                  (unsigned long)(T.top * 16u), (unsigned long)fload_loaded());
     else {
@@ -506,8 +555,14 @@ static void draw_header(void) {
 static const char *const fkey_label[CH_MODS][12] = {
     // 修飾キーの組み合わせごと（fchrome.h）
     {"1 ヘルプ", "2 FB切替", "3 文字面", "4", "5 色分け", "6 表示頁",
-     "7 書込頁", "8", "9 ﾃｷｽﾄ", "10", "11", "12"},
-    {"1", "2", "3", "4", "5", "6", "7", "8", "9 ﾊﾞｲﾅﾘ", "10", "11", "12"},
+     "7 書込頁", "8 DIS", "9 ﾃｷｽﾄ", "10", "11", "12"},
+    {"1", "2", "3", "4", "5", "6", "7", "8 CPU", "9 ﾊﾞｲﾅﾘ", "10", "11", "12"},
+};
+// 逆アセンブラ表示中は F8 が 16 進へ戻るので、そこだけラベルを替える（2026-12-15）
+static const char *const fkey_label_dis[CH_MODS][12] = {
+    {"1 ヘルプ", "2 FB切替", "3 文字面", "4", "5 色分け", "6 表示頁",
+     "7 書込頁", "8 HEX", "9 ﾃｷｽﾄ", "10", "11", "12"},
+    {"1", "2", "3", "4", "5", "6", "7", "8 CPU", "9 ﾊﾞｲﾅﾘ", "10", "11", "12"},
 };
 
 // 29 行目: 検索のパターン・知らせ・読み込みの進み、無ければキーの案内。右は版
@@ -553,8 +608,9 @@ static void draw_status(void) {
         snprintf(line, sizeof line, "%s%s", load,
                  (T.msg[0]
                       ? T.msg
-                      : (T.dump ? L("16 進  q ESC: 戻る  F1: ヘルプ")
-                                : L("テキスト  q ESC: 戻る  F1: ヘルプ"))));
+                      : (T.dis ? "DIS  q ESC: back  F1: help"
+                               : (T.dump ? L("16 進  q ESC: 戻る  F1: ヘルプ")
+                                         : L("テキスト  q ESC: 戻る  F1: ヘルプ")))));
     }
     chrome_b3(line, a);
     chrome_rev();
@@ -576,6 +632,7 @@ static void draw_help(void) {
         {"n / N", "次 / 前を探す"},
         {"Shift+F9", "16 進で表示する（いま見ている所のまま）"},
         {"F9", "テキストで表示する（いま見ている所のまま）"},
+        {"F8 / Shift+F8", "Disassemble / CPU (M33, x86, 6502, Z80, 68000)"},
         {"F5", "色分けを替える（C/C++・mruby・MicroPython・SG BASIC・なし）"},
         {"F2 / F3", "FB / テキスト面を出す・隠す"},
         {"F6 / F7", "FB の表示ページ / 書き込みページ"},
@@ -613,14 +670,23 @@ static void draw(void) {
     text_clear(
         TATTR(15, 0)); // 本文は背景を塗る（FB の画像の上でも読めるように）
     draw_header();
-    const uint32_t n = total_rows();
-    for (unsigned y = 0; ((y < VIEW_ROWS) && ((T.top + y) < n)); (y++)) {
-        if (T.dump)
-            draw_dump_row((VIEW_TOP + y), (T.top + y));
-        else
-            draw_text_row((VIEW_TOP + y), (T.top + y));
+    if (T.dis) {
+        uint32_t off = T.top;
+        for (unsigned y = 0; (y < VIEW_ROWS); (y++)) {
+            if (off >= fload_loaded())
+                break;
+            off = draw_dis_row((VIEW_TOP + y), off);
+        }
+    } else {
+        const uint32_t n = total_rows();
+        for (unsigned y = 0; ((y < VIEW_ROWS) && ((T.top + y) < n)); (y++)) {
+            if (T.dump)
+                draw_dump_row((VIEW_TOP + y), (T.top + y));
+            else
+                draw_text_row((VIEW_TOP + y), (T.top + y));
+        }
     }
-    chrome_fkeys(fkey_label, T.mods);
+    chrome_fkeys((T.dis ? fkey_label_dis : fkey_label), T.mods);
     draw_status();
     if (T.input) {
         unsigned px, py, pw, ph;
@@ -640,6 +706,8 @@ static int fold(int c) {
 
 static uint32_t
 row_of(uint32_t off) { // ファイル位置 -> その位置を含む表示行（二分探索）
+    if (T.dis)
+        return (((T.dcpu == FDIS_M33) ? (off & ~1u) : off));
     if (T.dump)
         return ((off / 16u));
     uint32_t lo = 0, hi = T.rows;
@@ -653,6 +721,8 @@ row_of(uint32_t off) { // ファイル位置 -> その位置を含む表示行�
     return lo;
 }
 static uint32_t row_off(uint32_t r) {
+    if (T.dis)
+        return r;
     if (T.dump)
         return ((r * 16u));
     return (((r < T.rows) ? T.index[r] : fload_loaded()));
@@ -703,6 +773,8 @@ static void search_step(void) {
                     T.top = row_of((T.s_pos + i));
                     if ((T.top > max_top()))
                         T.top = max_top();
+                    T.dis_back_n = 0;
+                    T.dis_anchor = T.dis_entry;
                     T.dirty = true;
                     vlog("found");
                     return;
@@ -730,6 +802,8 @@ static void search_step(void) {
                     T.top = row_of((from + i));
                     if ((T.top > max_top()))
                         T.top = max_top();
+                    T.dis_back_n = 0;
+                    T.dis_anchor = T.dis_entry;
                     T.dirty = true;
                     vlog("found (backward)");
                     return;
@@ -849,6 +923,20 @@ void ftext_close(void) {
 
 // テキストと 16 進を切り替える。いま見ている先頭の行のファイル位置を、切り替えた先でも先頭に（2026-10-17）
 static void set_dump(bool d) {
+    if (T.dis) {
+        const uint32_t off = T.top;
+        T.dis = false;
+        T.dump = d;
+        T.searching = false;
+        T.scroll_redraw = false;
+        T.dis_back_n = 0;
+        T.top = row_of(off);
+        if ((T.top > max_top()))
+            T.top = max_top();
+        T.dirty = true;
+        vlog((d ? "to hex dump" : "to text"));
+        return;
+    }
     if ((d == T.dump))
         return;
     const uint32_t off = row_off(T.top); // いまの見え方での先頭のファイル位置
@@ -859,6 +947,174 @@ static void set_dump(bool d) {
         T.top = max_top();
     T.dirty = true;
     vlog((d ? "to hex dump" : "to text"));
+}
+
+// 逆アセンブラに入る/出る。入るときは拡張子と先頭の数バイトから CPU を決め、
+// .sgx の頭や CP/M-65 の .COM の頭は飛ばして入口から見せる
+static void set_disasm(bool d) {
+    if ((d == T.dis))
+        return;
+    if ((!d)) {
+        set_dump(true);
+        return;
+    }
+    const uint8_t *data = fload_data();
+    const uint32_t loaded = fload_loaded();
+    uint32_t off = row_off(T.top);
+    fdis_cpu_t cpu = fdis_cpu_detect(T.name, data, loaded);
+    const uint32_t entry = fdis_entry_off(cpu, data, loaded);
+    T.dis = true;
+    T.dump = false;
+    T.dcpu = (uint8_t)cpu;
+    T.dis_base = fdis_addr_base(cpu, T.name);
+    T.dis_entry = entry;
+    T.dis_anchor = entry;
+    T.dis_back_n = 0;
+    if ((loaded == 0u))
+        off = 0u;
+    else {
+        if ((off < entry))
+            off = entry;
+        if ((off >= loaded))
+            off = ((loaded - 1u));
+        if ((cpu == FDIS_M33))
+            off &= ~1u;
+    }
+    T.top = off;
+    T.searching = false;
+    T.scroll_redraw = false;
+    T.msg[0] = 0;
+    T.dirty = true;
+    vlog("to disasm");
+}
+
+static void dis_cycle_cpu(void) {
+    const uint8_t *data = fload_data();
+    const uint32_t loaded = fload_loaded();
+    const fdis_cpu_t cpu = fdis_cpu_next((fdis_cpu_t)T.dcpu);
+    T.dcpu = (uint8_t)cpu;
+    T.dis_base = fdis_addr_base(cpu, T.name);
+    T.dis_entry = fdis_entry_off(cpu, data, loaded);
+    T.dis_anchor = T.dis_entry;
+    T.dis_back_n = 0;
+    if ((loaded > 0u)) {
+        if ((T.top < T.dis_entry))
+            T.top = T.dis_entry;
+        if ((T.top >= loaded))
+            T.top = ((loaded - 1u));
+        if ((cpu == FDIS_M33))
+            T.top &= ~1u;
+    }
+    snprintf(T.msg, sizeof T.msg, "CPU: %s", fdis_cpu_label(cpu));
+    T.dirty = true;
+    T.status_dirty = true;
+}
+
+// 逆アセンブラのスクロール（命令の数で動かす）。T.top は先頭の命令のファイル位置
+static void dis_scroll(int32_t delta) {
+    const uint8_t *data = fload_data();
+    const uint32_t loaded = fload_loaded();
+    if ((!loaded))
+        return;
+    if ((delta > 0)) {
+        uint32_t cur = T.top;
+        for (int32_t i = 0; (i < delta); i++) {
+            if ((cur >= loaded))
+                break;
+            fdis_insn_t in;
+            fdis_decode((fdis_cpu_t)T.dcpu, (data + cur), (loaded - cur),
+                        (T.dis_base + cur), (&in));
+            uint32_t next = ((cur + (in.len ? in.len : 1u)));
+            if ((next >= loaded))
+                break;
+            cur = next;
+        }
+        if ((cur != T.top)) {
+            T.top = cur;
+            T.dis_back_n = 0;
+            T.dirty = true;
+        }
+    } else {
+        for (int32_t i = 0; (i < (-delta)); i++) {
+            if (T.dis_back_n) {
+                T.top = T.dis_back[--T.dis_back_n];
+                continue;
+            }
+            uint32_t n = fdis_prev_list((fdis_cpu_t)T.dcpu, data, loaded,
+                                        T.dis_anchor, T.top, T.dis_back,
+                                        (uint32_t)(sizeof T.dis_back /
+                                                   sizeof T.dis_back[0]));
+            if ((n == 0u) && (T.dis_anchor != T.dis_entry)) {
+                T.dis_anchor = T.dis_entry;
+                n = fdis_prev_list(
+                    (fdis_cpu_t)T.dcpu, data, loaded, T.dis_anchor, T.top,
+                    T.dis_back,
+                    (uint32_t)(sizeof T.dis_back / sizeof T.dis_back[0]));
+            }
+            if (n == 0u)
+                break;
+            T.dis_back_n = (uint8_t)n;
+            T.top = T.dis_back[--T.dis_back_n];
+        }
+        T.dirty = true;
+    }
+}
+
+static void dis_home(void) {
+    T.top = T.dis_entry;
+    if (T.top >= fload_loaded())
+        T.top = (fload_loaded() ? (fload_loaded() - 1u) : 0u);
+    T.dis_anchor = T.dis_entry;
+    T.dis_back_n = 0;
+    T.dirty = true;
+}
+
+static void dis_end(void) {
+    const uint8_t *data = fload_data();
+    const uint32_t loaded = fload_loaded();
+    if ((!loaded))
+        return;
+    uint32_t start;
+    if (T.dcpu == FDIS_M33) {
+        start = ((loaded > 2048u) ? (loaded - 2048u) : 0u);
+        start &= ~1u;
+        T.dis_anchor = T.dis_entry;
+    } else {
+        start = T.dis_entry;
+        if (start >= loaded)
+            start = 0;
+        // 大きすぎるファイルでは末尾の 2KB だけを追う（その先頭より前へは戻れないが、重い走査を避ける）
+        if ((loaded - start) > (256u * 1024u)) {
+            start = loaded - 2048u;
+            T.dis_anchor = start;
+        } else {
+            T.dis_anchor = T.dis_entry;
+        }
+    }
+    T.dis_back_n = 0;
+    uint32_t ring[VIEW_ROWS];
+    unsigned cnt = 0, pos = 0;
+    uint32_t off = start;
+    while ((off < loaded)) {
+        ring[pos] = off;
+        pos = ((pos + 1u) % VIEW_ROWS);
+        if ((cnt < VIEW_ROWS))
+            cnt++;
+        fdis_insn_t in;
+        fdis_decode((fdis_cpu_t)T.dcpu, (data + off), (loaded - off),
+                    (T.dis_base + off), (&in));
+        uint32_t next = ((off + (in.len ? in.len : 1u)));
+        if ((next <= off))
+            break;
+        off = next;
+    }
+    if ((cnt >= VIEW_ROWS))
+        T.top = ring[pos];
+    else if ((cnt > 0u))
+        T.top = ring[0];
+    else
+        T.top = start;
+    T.dirty = true;
 }
 
 // 候補の窓の描き直し（2026-11-15、ユーザー指示: 上下で選ぶたびに全体を描き直していた）。窓が閉じる・小さくなる・動くときだけ
@@ -983,6 +1239,18 @@ static bool command_key(int key) {
     case KEY_F(9): // テキストへ
         set_dump(false);
         return true;
+    case KEY_F(8): // 逆アセンブラへ / 16 進へ戻す（2026-12-15）
+        if (T.dis)
+            set_dump(true);
+        else
+            set_disasm(true);
+        return true;
+    case KEY_SHIFT_F(8): // 逆アセンブラの CPU を巡回（M33 -> x86 -> 6502 -> Z80 -> 68000）
+        if ((!T.dis))
+            set_disasm(true);
+        else
+            dis_cycle_cpu();
+        return true;
     case KEY_F(5): // 色分けの言語を巡回（2026-11-13）
         T.lang = (((T.lang + 1u) % SYN_LANGS));
         T.syn_ls = (~0u);
@@ -1024,6 +1292,19 @@ static bool scroll_key(int key) {
     for (size_t i = 0; (i < (sizeof SCROLL_KEYS / sizeof SCROLL_KEYS[0]));
          (i++)) {
         if ((SCROLL_KEYS[i].key == key)) {
+            if (T.dis) {
+                switch (SCROLL_KEYS[i].op) {
+                case SC_LINE: dis_scroll(1); break;
+                case SC_LINE_UP: dis_scroll(-1); break;
+                case SC_PAGE: dis_scroll(page); break;
+                case SC_PAGE_UP: dis_scroll(-page); break;
+                case SC_HALF: dis_scroll(half); break;
+                case SC_HALF_UP: dis_scroll(-half); break;
+                case SC_TOP: dis_home(); break;
+                case SC_END: dis_end(); break;
+                }
+                return true;
+            }
             scroll(by[SCROLL_KEYS[i].op]);
             return true;
         }
@@ -1110,9 +1391,12 @@ bool ftext_app_time(void) {
     }
     if (fload_active()) {
         const uint32_t before = total_rows();
+        const uint32_t before_loaded = fload_loaded();
         fload_app_time(index_chunk, NULL);
         T.syn_ls = (~0u); // 読み足した: 終わりの論理行が伸びたかもしれない
-        if (((total_rows() != before) && (before < (T.top + VIEW_ROWS))))
+        if ((T.dis ? (fload_loaded() != before_loaded)
+                   : (((total_rows() != before) &&
+                       (before < (T.top + VIEW_ROWS))))))
             T.dirty = true; // 見えている所に行が増えた
         const uint32_t size = fload_size(),
                        pct = ((
@@ -1140,7 +1424,7 @@ bool ftext_app_time(void) {
     // 【2026-11-05】修飾キーの表示は 27〜28 行目だけを描き直す（全体は DRAW_US 待ちで 1 秒近く止まることがあった）
     if (((T.fkey_dirty && (!T.dirty)) && (video_app_us_left() >= 300u))) {
         T.fkey_dirty = false;
-        chrome_fkeys(fkey_label, T.mods);
+        chrome_fkeys((T.dis ? fkey_label_dis : fkey_label), T.mods);
     }
     // 【2026-11-06】スクロールは本文を数行ずつ描く。全体描画の 1ms 待ちを避け、キーに追従させる。
     // 読み込み中・ヘルプ表示中は全体を描き直す（本文の下の状態を正しく戻すため）。

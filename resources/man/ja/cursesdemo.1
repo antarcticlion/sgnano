@@ -1,0 +1,26 @@
+CURSESDEMO(1)             sgnano ユーザーコマンド               CURSESDEMO(1)
+
+名前
+    cursesdemo - sgcurses のデモとセルフテスト
+
+書式
+    cursesdemo [--selftest]
+
+説明
+    cursesdemo は sgcurses（sgnano 拡張の ncurses 互換ライブラリ）の
+    デモです。倍角・回転文字、16 色パレット、標準 box() と
+    sg_box_lines() のセル属性枠、UTF-8 の日本語、内蔵 IME 入力、マウス・
+    ゲームパッドのイベント、PT8211 のビープ音、透過背景を表示します。
+
+    --selftest を付けると非対話で試験画面を描き、
+    「cursesdemo: selftest OK」と出力して終了します。
+
+キー
+    i       IME の入力欄を編集
+    b       C5-E5-G5 のビープ音を鳴らす
+    t       透過背景のオン／オフ
+    q / Esc 終了
+    マウスのクリックとゲームパッドのボタンは Last Event 欄に表示されます。
+
+関連
+    btop(1), bat(1), vdiff(1), man(1), sgsh(1)

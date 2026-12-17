@@ -1,0 +1,24 @@
+UUDECODE(1)                 sgnano User Commands                 UUDECODE(1)
+
+NAME
+    uudecode - decode a file created by uuencode
+
+SYNOPSIS
+    uudecode [-p] [-o OUTFILE] [FILE...]
+
+DESCRIPTION
+    uudecode reads uuencoded or Base64-encoded (begin-base64) text from FILEs
+    or standard input and restores the original binary data. By default, the
+    output is written to the filename recorded in the 'begin' header line.
+
+OPTIONS
+    -p          Write decoded output to standard output instead of a file
+    -o OUTFILE  Write decoded output to OUTFILE ('-' for standard output)
+
+EXAMPLES
+    uudecode image.uu
+    uudecode -o restored.bin encoded.uu
+    echo 'hello' | uuencode -m msg.txt | uudecode -p
+
+SEE ALSO
+    uuencode(1), archive(1), man(1)

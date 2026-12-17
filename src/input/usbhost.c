@@ -225,17 +225,20 @@ static void install_irq_counter(void) {
                            PICO_SHARED_IRQ_HANDLER_LOWEST_ORDER_PRIORITY);
 }
 
+// 【訂正 2026-12-14】TinyUSB master の hcd_rp2040.c は ERROR_DATA_SEQ で panic せず、
+// USB 2.0 §8.6.4 に従い割り込み内で最大 3 回再送（epx_save_context + epx_switch_ep）する。
+// ここで割り込みを止めると TinyUSB 側の自動回復が動かないため無効化しない。
 static void disable_seq_error_panic(void) {
-#if !SGNANO_USB_MINIMAL
-    hw_clear_bits((&usb_hw->inte), USB_INTE_ERROR_DATA_SEQ_BITS);
-#endif
+    // TinyUSB master では hcd_rp2040.c が ERROR_DATA_SEQ を安全に処理するため無効化しない
 }
 
-// たまった「シーケンスエラー」の印を読んで消す（割り込みは止めてあるので誰も消さない）
+// たまった「シーケンスエラー」の印を読んで消す（割り込みが止められている場合のみ）
 static void poll_seq_error(void) {
 #if SGNANO_USB_MINIMAL
     return;
 #endif
+    if ((usb_hw->inte & USB_INTE_ERROR_DATA_SEQ_BITS))
+        return; // hcd_rp2040_irq が割り込み内で処理するため横取りクリアしない
     if ((usb_hw->sie_status & USB_SIE_STATUS_DATA_SEQ_ERROR_BITS)) {
         hw_clear_alias(usb_hw)->sie_status = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS;
         usbkbd_seq_err++;
@@ -405,7 +408,8 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
     usbtab_umount(dev_addr, instance);
     usbmouse_umount(dev_addr, instance);
     usbpad_umount(dev_addr, instance);
-    if ((instance < CFG_TUH_HID))
+    if (((instance < CFG_TUH_HID) &&
+         (usbhost_hid_daddr[instance] == dev_addr)))
         usbhost_hid_daddr[instance] = 0;
 }
 

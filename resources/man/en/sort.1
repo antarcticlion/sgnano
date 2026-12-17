@@ -1,0 +1,23 @@
+SORT(1)                     sgnano User Commands                     SORT(1)
+
+NAME
+    sort - sort lines of text files
+
+SYNOPSIS
+    sort [-n] [-r] [-f] [-u] [FILE]
+
+DESCRIPTION
+    Sorts lines from FILE or standard input and writes the result to stdout.
+
+OPTIONS
+    -n      Compare according to numeric value
+    -r      Reverse the result of comparisons
+    -f      Fold lower case to upper case characters
+    -u      Output only unique lines
+
+EXAMPLES
+    sort -n nums.txt
+    sort -u names.txt
+
+SEE ALSO
+    uniq(1), comm(1), cut(1), man(1)

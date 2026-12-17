@@ -1,0 +1,20 @@
+PASTE(1)                    sgnano User Commands                    PASTE(1)
+
+NAME
+    paste - merge lines of files side by side
+
+SYNOPSIS
+    paste [-d DELIM] FILE...
+
+DESCRIPTION
+    Writes lines consisting of the sequentially corresponding lines from each
+    FILE, separated by DELIM (default TAB).
+
+OPTIONS
+    -d DELIM    Use DELIM character instead of TAB
+
+EXAMPLES
+    paste -d : names.txt scores.txt
+
+SEE ALSO
+    cut(1), comm(1), man(1)

@@ -1,0 +1,26 @@
+DD(1)                       sgnano User Commands                       DD(1)
+
+NAME
+    dd - convert and copy a file by blocks
+
+SYNOPSIS
+    dd [if=FILE] [of=FILE] [bs=N] [count=N] [skip=N] [conv=ucase|lcase]
+
+DESCRIPTION
+    Copies data from input (default stdin) to output (default stdout) using
+    block size bs (supports k/M suffixes).
+
+OPTIONS
+    if=FILE         Read from FILE instead of stdin
+    of=FILE         Write to FILE instead of stdout
+    bs=N            Block size in bytes (default 512)
+    count=N         Copy only N input blocks
+    skip=N          Skip N input blocks at start
+    conv=ucase|lcase  Convert ASCII case
+
+EXAMPLES
+    dd if=a.bin of=b.bin bs=1k count=4
+    echo abc | dd conv=ucase
+
+SEE ALSO
+    cp(1), split(1), od(1), man(1)

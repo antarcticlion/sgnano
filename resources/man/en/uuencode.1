@@ -1,0 +1,24 @@
+UUENCODE(1)                 sgnano User Commands                 UUENCODE(1)
+
+NAME
+    uuencode - encode a binary file into printable ASCII text
+
+SYNOPSIS
+    uuencode [-m] [FILE] NAME
+
+DESCRIPTION
+    uuencode reads binary data from FILE (or standard input when FILE is
+    omitted or '-') and writes an ASCII representation to standard output,
+    labeled with NAME for uudecode(1).
+
+OPTIONS
+    -m      Use Base64 encoding (begin-base64 ... ====) instead of traditional
+            uuencode format (begin ... end)
+
+EXAMPLES
+    uuencode image.png image.png > image.uu
+    echo 'hello' | uuencode -m hello.txt
+    uuencode -m data.bin data.bin | uudecode -p
+
+SEE ALSO
+    uudecode(1), archive(1), man(1)

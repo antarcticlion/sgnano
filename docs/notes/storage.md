@@ -1751,3 +1751,34 @@ INQUIRY・TOC のデータ段が返らない。BOT のリセット（立て直�
 - **原因**: PSRAM のアリーナ（`pmem_*`）は 4 バイト境界・端数の大きさのまま区画を並べていた。書庫の作業場はキャッシュの窓（`0x11...`）、`usbfat` の名前の作業領域は窓を通さない口（`0x15...`）で使う。XIP キャッシュの 1 行は 8 バイトなので、隣り合う 2 つが同じ行に乗ると、行を書き戻したとき隣の 4 バイトが古い値に戻る。
 - **直し**: `src/mem/vmem.c` で、PSRAM の区画は位置も大きさも 8 バイトにそろえる（`line_up`）。書庫だけでなく、キャッシュの窓を使うほかの所（SGX・Ruby・音楽・gfx・IME）と、その隣の区画にも効く。ホスト試験 `test_vmem.py` に足した（直す前は落ちる）。
 - **【未解決】同じ日、A:（exFAT）への展開が止まったままになった**: ボリュームの操作が `OP_WRITE` のまま終わらず、`rbfs.c` の `pick()` の `while (fs_busy(v))` に上限が無いので、書庫のタスクが待ち続けた（遠隔コマンドも答えない。リセットで戻る）。上の化けと同じ原因かは確かめていない。
+
+## 2026-12-17 testapp を A: に置き、S: に格納しない（ユーザー指示）
+
+- **2026-12-17 ユーザー指示**: testapp は A: に移し、S: には格納しない。S: 更新・配布物に testapp を含めず、別アーカイブを用意する。
+- **配布**: `sgnano-alpha3-2026.12.2-testapp.zip`（813,918 B・SHA-256 `61facdace236b5be900c2dc96718d2d4e9a776824a5ed18adb3608f4d212450d`）。展開すると `testapp/` 以下に 197 ファイル（`ruby/`・`python/`・`basic/`・`sgx/`・`sgcalc_demo/`・`vgmchips/`・`media/` の各フォルダと `WTF4CH.mid`・`WTF4CH.vgz`）。A: などの外部ドライブのルートへ展開して `A:/testapp/` で使う。
+- **S: 更新**: `sgnano-alpha3-2026.12.2-s-update.zip` は 79 ファイル（`bin/` 75・`sbin/` 2・`man/` 2）で、testapp を含まない。S: の空きを空けるため、testapp は S: に置かない。
+- **実機**: 検証用に一時的に S: のベース像（alpha3 初期像 + パッチ 1 S: 更新）を使ったが、試験後に元の S: 像（`board_backup/2026-12-17/s_drive_4m.bin`）へ戻す。A: の testapp はそのまま残す。
+
+## 2026-12-17 sgcc/sgas/make を外部ストレージの bin へ（ユーザー指示）
+
+- **2026-12-17 ユーザー指示**: `comrun` は `S:/bin` に置く。`sgcc`・`sgas`・`make` は外部ストレージ（A: など）の `bin/` に格納する。
+- **PATH**: `sgsh` の既定 PATH を `S:/bin;S:/sbin;A:/bin` に変更（`$path` も 3 要素）。`A:/bin` が無い・ドライブが無いときは従来どおり S: だけを使う。`make.sgx` のコマンド探索も `S:/bin`・`S:/sbin` に加えて `A:/bin` を見る。`env` の既定 PATH 表示も `S:/bin S:/sbin A:/bin` に更新。
+- **背景**: S: 更新に `bin/sgcc.sgx`（832,184 B）を含めると、79 ファイル・S: 空き約 45KB まで逼迫した（インストーラ表示: 空き 460 クラスタ、必要 448 クラスタ）。
+- **変更**: `scripts/make_s_update.py` の S: 更新から `bin/sgcc.sgx`・`bin/sgas.sgx`・`bin/make.sgx` を外し、**76 ファイル**にした（`bin/comrun.sgx` は S:/bin に含む）。S: 更新 zip は 506,566 B に縮小。
+- **別アーカイブ**: `sgnano-alpha3-2026.12.2-bin.zip`（545,662 B、SHA-256 `9b6c1d86c4bf41178fa2e5424265cfb2961caec883bec2881505dee8a00f21d5`）。展開すると `bin/sgcc.sgx`（832,184 B）・`bin/sgas.sgx`（181,724 B）・`bin/make.sgx`（26,172 B）。A: などの外部ドライブのルートへ展開し `A:/bin/` で使う。
+- **文書**: `sgcc_manual`・`sgas_manual`・`comrun_guide` の実機の置き場の記載を `A:/bin/...` に更新し、PDF も作り直した。リリースノート・既知の制約・公開 README にも別アーカイブを記載。
+
+## 2026-12-17 A:/bin の PATH と S: 更新 76 ファイル版の実機検証
+
+- **ソース**: `9b1b6cc6`（`shell/make: 既定 PATH に A:/bin を追加`）。ビルド ID `alpha3-2026.12.2+g9b1b6cc6`、クリーンビルド `text=5,023,624 / data=0 / bss=134,084`、`SRAM_FREE_BYTES=180,509`、`[sramfn] OK`、`music overlay: 44 outside callers, 0 not allowed`。実機へ `scripts/flash_chunks.sh` で 38 チャンク書き込み成功、`scripts/check_cores.sh` = `ok`。起動ログで `Alpha-3 Release Technology Preview 2026.12.2`・`build alpha3-2026.12.2+g9b1b6cc6, SGX ABI 5.47`・`EmbFont16 ROM version 2.0` を確認。
+- **A:/bin の PATH（実機）**:
+  - `echo $PATH` → `S:/bin;S:/sbin;A:/bin`、`echo $path[1] $path[2] $path[3]` → `S:/bin S:/sbin A:/bin`。
+  - `which sgcc` → `A:/bin/sgcc.sgx`、`which sgas` → `A:/bin/sgas.sgx`、`which make` → `A:/bin/make.sgx`。`sgcc --version`・`sgas --version`・`make -h` が A:/bin の 3 本で動作。
+  - 試験のため `A:/bin` に `sgcc.sgx`・`sgas.sgx`・`make.sgx` を置いた（A:/bin に元からあった `pdfview.sgx`・`povray.sgx`・`00_fast_sphere.ckp` は残す）。
+- **S: 更新（76 ファイル版）の実機往復**: 検証用 S:（α3 初期像 + パッチ 1 S: 更新、無関係な展開フォルダを掃除した状態、`SYSFSCK files=44 dirs=12 bad=0`）で、
+  - `install.rb`: `2/5 S: の空き 460 クラスタ、増える分 192 クラスタ`、`上書き 5 本、新しく 71 本` → 完了（76 本）。`install_alpha3-2026.12.2.txt` は OK=76 / NG=0。`SYSFSCK files=115 dirs=12 bad=0`。`S:/bin` 79 ファイル。
+  - `restore.rb`: `書き戻し 5 本、消す 71 本` → 完了。`SYSFSCK files=44 dirs=12 bad=0`、`S:/bin` は元の 10 ファイルに復帰。
+  - `install.rb` 再実行: 76/76 OK、`SYSFSCK files=115 dirs=12 bad=0`、`install_alpha3-2026.12.2.txt` OK=76 / NG=0。
+  - **更新後の S: の空き**: `df S:` で `1K-blocks 4084 / Used 3012 / Avail 1072 / Use% 74%`（268 クラスタ、1,097,728 B、約 1.0 MiB）。インストーラ表示の 460 クラスタから 192 クラスタ減と一致。
+  - 更新後 `echo hello | grep hello`・`echo hi | awk '{print $1}'`・`echo $PATH`・`which sgcc` が動作。
+- **試験の注意**: インストーラの実行中・直前に ZMODEM（`zm.py` の get/put）で画面撮影やログ取得をすると、ZMODEM の終端の余分な入力がキーとして解釈され、`install.rb`/`restore.rb` が途中で止まる（削除だけ進み書き込みが終わらないことがある）。インストーラの連続試験では ZMODEM を挟まず、画面は `screen()`、ログの取得は全インストーラ実行の後にまとめて行う。止まった場合は `restore.rb` で戻せること（`SYSFSCK bad=0`）を確認した。

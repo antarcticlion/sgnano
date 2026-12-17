@@ -1,0 +1,21 @@
+LOGGER(1)                   sgnano User Commands                   LOGGER(1)
+
+NAME
+    logger - enter messages into the system UART log
+
+SYNOPSIS
+    logger [-t TAG] [MESSAGE...]
+
+DESCRIPTION
+    Writes a tagged message to the sgnano system log (sgx->log / UART).
+    Reads from stdin if MESSAGE is omitted.
+
+OPTIONS
+    -t TAG  Prefix log entry with [TAG] (default: user)
+
+EXAMPLES
+    logger -t backup 'completed'
+    echo hello | logger
+
+SEE ALSO
+    date(1), sgsh(1), man(1)

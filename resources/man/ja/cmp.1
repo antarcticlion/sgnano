@@ -1,0 +1,21 @@
+CMP(1)                    sgnano ユーザーコマンド                     CMP(1)
+
+名前
+    cmp - 2 つのファイルをバイト単位で比較する
+
+書式
+    cmp [-s] FILE1 FILE2
+
+説明
+    FILE1 と FILE2 をバイト単位で比較します。一致なら 0、相違なら 1、エラーは
+    2 を返します。
+
+オプション
+    -s      出力を抑止し終了ステータスのみ返す
+
+例
+    cmp a.bin b.bin
+    cmp -s a.bin b.bin && echo same
+
+関連項目
+    diff(1), cksum(1), comm(1), man(1)

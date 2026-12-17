@@ -1,0 +1,27 @@
+KILL(1)                     sgnano User Commands                     KILL(1)
+
+NAME
+    kill - send a control action to background or suspended shell jobs
+
+SYNOPSIS
+    kill [-s SIG | -SIG | -l] JOB_ID | %JOB_ID ...
+
+DESCRIPTION
+    POSIX-compatible interface to sgsh job control (ends / suspend / bg).
+    Supports TERM, KILL (-9), STOP, TSTP, and CONT signals.
+
+OPTIONS
+    -l          List supported signal names
+    -9, -KILL   Force stop the job
+    -STOP       Suspend the job
+    -CONT       Resume a suspended job in background
+    -TERM       Request graceful stop (default)
+
+EXAMPLES
+    kill -l
+    kill -STOP %1
+    kill -CONT %1
+    kill -9 %1
+
+SEE ALSO
+    jobs(1), sgsh(1), man(1)

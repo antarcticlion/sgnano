@@ -1,0 +1,21 @@
+LOGGER(1)                 sgnano ユーザーコマンド                  LOGGER(1)
+
+名前
+    logger - システム UART ログへメッセージを書き込む
+
+書式
+    logger [-t TAG] [MESSAGE...]
+
+説明
+    タグ付きのメッセージを sgnano システムログ（UART）へ出力します。MESSAGE を
+    省略すると標準入力から読み込みます。
+
+オプション
+    -t TAG  ログの先頭に [TAG] を付ける（既定: user）
+
+例
+    logger -t backup 'completed'
+    echo hello | logger
+
+関連項目
+    date(1), sgsh(1), man(1)

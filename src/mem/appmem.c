@@ -3,6 +3,7 @@
 #include "mem/vmem.h"
 
 #include <stdio.h>
+#include <string.h>
 
 // アプリが取ったものの記録（返し忘れの掃除と一覧のため）。アリーナ側の区画の上限（MAX_SEG）より小さくする。
 // 【2026-10-09】16 -> 32: ファイラーのコピーで、一覧・下書き・exFAT のキャッシュ・ボリューム 2 つ・環・書き込みの作業領域で 20 を超えた
@@ -160,4 +161,23 @@ FLASH_COLD void app_mem_print(void) {
             printf("[app]  %s %p %7u B  %s\n",
                    (app_blk[i].psram ? "PSRAM" : "SRAM "), app_blk[i].p,
                    (unsigned)app_blk[i].bytes, app_blk[i].name);
+}
+
+FLASH_COLD uint32_t app_mem_walk(vmem_walk_entry_t *out, uint32_t max) {
+    uint32_t total = 0;
+    for (unsigned i = 0; (i < APPMEM_MAX); (i++)) {
+        if ((!app_blk[i].p))
+            continue;
+        if ((out && (total < max))) {
+            vmem_walk_entry_t *e = (&out[total]);
+            memset(e, 0, sizeof *e);
+            e->addr = (uint32_t)(uintptr_t)app_blk[i].p;
+            e->size = (uint32_t)app_blk[i].bytes;
+            e->kind = (uint16_t)(app_blk[i].psram ? 4u : 3u);
+            snprintf(e->name, sizeof e->name, "%s",
+                     (app_blk[i].name ? app_blk[i].name : "(app)"));
+        }
+        total++;
+    }
+    return total;
 }

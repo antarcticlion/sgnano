@@ -1,0 +1,35 @@
+FILER(1)                    sgnano User Commands                    FILER(1)
+
+NAME
+    filer - FD-style file manager for sgnano
+
+DESCRIPTION
+    The built-in filer starts on boot and provides file management across S:
+    (4 MB internal flash FAT12) and external USB drives (FAT12/16/32, exFAT,
+    NTFS, ISO9660, audio CD).
+
+MAIN KEYS
+    F1              Help (6 pages)
+    F2 / Enter      Open / execute selected item
+    F3 / C          Copy
+    F4 / D / Del    Delete (with confirmation)
+    F5 / R          Rename
+    F6 / H / S-F6   Switch to shell (sgsh)
+    F7 / F8         Clear framebuffer / dim framebuffer by 1/2
+    F9 / L          Select drive
+    F10             USB endpoints and LAN status
+    F11 / F12       Clock (NTP) / SGCALC spreadsheet
+    Shift+F3 / M    Move
+    Shift+F5 / K    Create directory
+    Shift+F8 / E    Text editor (MIFES-like, with IME)
+    Shift+F9 / V    Text viewer (Shift+V: hex viewer)
+    Shift+F10       Check S: filesystem (SYSFSCK)
+    Shift+F11       SGNO TRACKER
+    Shift+F12       Reboot (with confirmation)
+    Alt+F5          Save screenshot PNG (also Alt+PrintScreen)
+    Alt+F8          Settings (language / IME / keyboard)
+    Alt+F9 / F10    ZMODEM receive / send
+    Menu / Ctrl-M   Context menu
+
+SEE ALSO
+    sgsh(1), man(1)

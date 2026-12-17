@@ -1,0 +1,22 @@
+DATE(1)                   sgnano ユーザーコマンド                    DATE(1)
+
+名前
+    date - システムの日時を表示する
+
+書式
+    date [-u] [+FORMAT]
+
+説明
+    現在の日時を日本標準時（JST）または協定世界時（-u）で表示します。
+
+オプション
+    -u          JST の代わりに UTC で表示する
+    +FORMAT     書式指定（%Y %m %d %H %M %S %a %s %%）
+
+例
+    date
+    date +%Y-%m-%d
+    date -u +%s
+
+関連項目
+    who(1), sleep(1), sgsh(1), man(1)

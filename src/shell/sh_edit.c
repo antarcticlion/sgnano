@@ -875,7 +875,12 @@ int edit_line(const char *prompt, char *buf, unsigned max, bool use_history) {
             return -1;
         const int res =
             el_key(k, prompt, buf, max, use_history, (&h), (&last_tab));
-        if ((res != EL_GO))
+        if ((res != EL_GO)) {
+            if (ime_drew)
+                term_force_redraw();
+            if (sh_draw_ok())
+                term_flush();
             return res;
+        }
     }
 }
