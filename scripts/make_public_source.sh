@@ -17,7 +17,7 @@ mkdir -p "$OUT"
 # 組むのに要るもの（ここに無いものは入れない。足すときは中身を確かめてから）
 PATHS=(
   CMakeLists.txt pico_sdk_import.cmake Doxyfile Doxyfile.public
-  src ld sdk apps third_party tools patches boards
+  src sgcore ld sdk apps third_party tools patches boards
   docs/design docs/BUILDING.md
   resources/locale resources/man resources/banner resources/SystemSettings resources/smf2vgm resources/sid resources/update
   resources/bench/LICENSE.md resources/bench/SOUNDFONT_LICENSE.txt
@@ -31,6 +31,7 @@ git archive --format=tar "$REV" -- "${PATHS[@]}" | tar -x -C "$OUT"
 DROP=(
   apps/patchimg   # 【2026-12-13】HDD イメージ書き換えの開発用ツール（公開不要）
   scripts/host_harrier
+  scripts/sgcore_tools  # 手元ボード 2 用の書き込み補助（ハードコードパス含む）
   tools/win16drv  # 【2026-12-13】Microsoft Windows 3.0 DDK（プレリリース版、配ってよい許諾が無い）のデータを写した make_res.py を含む
   src/basic/docs/SGNANO-HANDOFF.md
   src/sgnanoime/docs/handoff_sgnano_integration.md

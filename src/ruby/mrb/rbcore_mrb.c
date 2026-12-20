@@ -509,7 +509,7 @@ __attribute__((weak)) unsigned rb_stdin_read(unsigned char *buf, unsigned max) {
     return 0;
 }
 bool rbfile_mrb_init(mrb_state *mrb);
-extern const char rbfile_mrb_prelude[];
+extern const uint8_t rbfile_mrb_prelude_irep[];
 
 bool rb_core_files_init(const char *cwd, char *err, unsigned errn) {
     rb_vm_state_t *vm = rb_cur_vm();
@@ -525,7 +525,7 @@ bool rb_core_files_init(const char *cwd, char *err, unsigned errn) {
 #ifdef SGNANO_SGCORE
     mrb_full_gc(vm->mrb);
 #endif
-    mrb_load_string(vm->mrb, rbfile_mrb_prelude);
+    mrb_load_irep(vm->mrb, rbfile_mrb_prelude_irep);
     if (vm->mrb->exc) {
         mrb_value s = mrb_inspect(vm->mrb, mrb_obj_value(vm->mrb->exc));
         snprintf(err, errn, "prelude: %.*s", (int)RSTRING_LEN(s),

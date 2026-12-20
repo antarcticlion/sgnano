@@ -23,29 +23,29 @@ TTY = os.environ.get("SGNANO_TTY", "/dev/ttyACM0")
 BAUD = int(os.environ.get("SGNANO_BAUD", "921600"))
 
 OPL_FILES = [
-    ("OPL  (YM3526)", "S:/testapp/vgmchips/t_ym3526.vgm"),
-    ("OPL2 (YM3812)", "S:/testapp/vgmchips/t_ym3812.vgm"),
-    ("OPL3 (YMF262)", "S:/testapp/vgmchips/t_ymf262.vgm"),
+    ("OPL  (YM3526)", f"{testapp_dev.TOP}/vgmchips/t_ym3526.vgm"),
+    ("OPL2 (YM3812)", f"{testapp_dev.TOP}/vgmchips/t_ym3812.vgm"),
+    ("OPL3 (YMF262)", f"{testapp_dev.TOP}/vgmchips/t_ymf262.vgm"),
 ]
 OPM_FILES = [
-    ("OPM  (YM2151)", "S:/testapp/vgmchips/t_ym2151.vgm"),
-    ("X68k (OPM+OKI)", "S:/testapp/vgmchips/t_x68k.vgz"),
+    ("OPM  (YM2151)", f"{testapp_dev.TOP}/vgmchips/t_ym2151.vgm"),
+    ("X68k (OPM+OKI)", f"{testapp_dev.TOP}/vgmchips/t_x68k.vgz"),
 ]
 OPN_FILES = [
-    ("OPN  (YM2203)", "S:/testapp/vgmchips/t_ym2203.vgm"),
-    ("OPNA (YM2608+R)", "S:/testapp/vgmchips/t_ym2608_rhythm.vgm"),
-    ("OPNB (YM2610+A)", "S:/testapp/vgmchips/t_ym2610_adpcm.vgm"),
-    ("OPN2 (YM2612)", "S:/testapp/vgmchips/t_ym2612.vgm"),
-    ("SSG  (AY8910)", "S:/testapp/vgmchips/t_ay8910.vgm"),
+    ("OPN  (YM2203)", f"{testapp_dev.TOP}/vgmchips/t_ym2203.vgm"),
+    ("OPNA (YM2608+R)", f"{testapp_dev.TOP}/vgmchips/t_ym2608_rhythm.vgm"),
+    ("OPNB (YM2610+A)", f"{testapp_dev.TOP}/vgmchips/t_ym2610_adpcm.vgm"),
+    ("OPN2 (YM2612)", f"{testapp_dev.TOP}/vgmchips/t_ym2612.vgm"),
+    ("SSG  (AY8910)", f"{testapp_dev.TOP}/vgmchips/t_ay8910.vgm"),
 ]
 PCM2_FILES = [
-    ("C352 (32ch PCM)", "S:/testapp/vgmchips/t_c352.vgm"),
-    ("K054539 (8ch)", "S:/testapp/vgmchips/t_k054539.vgm"),
-    ("OKIM6295 (4ch)", "S:/testapp/vgmchips/t_okim6295.vgz"),
+    ("C352 (32ch PCM)", f"{testapp_dev.TOP}/vgmchips/t_c352.vgm"),
+    ("K054539 (8ch)", f"{testapp_dev.TOP}/vgmchips/t_k054539.vgm"),
+    ("OKIM6295 (4ch)", f"{testapp_dev.TOP}/vgmchips/t_okim6295.vgz"),
 ]
-MP3_FILE = "S:/testapp/vgmchips/t_mp3.mp3"
-DUAL_FILE = "S:/testapp/vgmchips/t_opm_c352.vgm"
-NON_OPL_FILE = "S:/testapp/vgmchips/t_sn76489.vgm"
+MP3_FILE = f"{testapp_dev.TOP}/vgmchips/t_mp3.mp3"
+DUAL_FILE = f"{testapp_dev.TOP}/vgmchips/t_opm_c352.vgm"
+NON_OPL_FILE = f"{testapp_dev.TOP}/vgmchips/t_sn76489.vgm"
 ALL_MODS = ("ymfm.opl", "ymfm.opm", "ymfm.opn", "vgm.pcm2", "codec.mp3")
 
 
@@ -408,7 +408,7 @@ def main():
         hog_out = dev.cmd("SRAMHOG ON", until="@SG\tOK\tSRAMHOG", timeout=3.0)
         assert "@SG\tOK\tSRAMHOG\tON" in hog_out, f"SRAMHOG ON failed: {hog_out}"
         try:
-            py_out = dev.cmd("PYRUN S:/testapp/python/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
+            py_out = dev.cmd(f"PYRUN {testapp_dev.TOP}/python/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
             assert "@SG\tOK\tPYRUN" in py_out, f"[fallback py] PYRUN failed: {py_out}"
             py_log = dev.wait_for("ON-DEVICE SGMOD TESTS PASSED!", timeout=35.0)
             assert "ymfm.opl loaded in FLASH fallback" in py_log, f"[fallback py] expected OPL FLASH fallback:\n{py_log}"
@@ -446,8 +446,8 @@ def main():
         print("PASS Test 6 (post-fallback SRAM recovery for OPL/OPM/PCM2): returned to SRAM + 0B leak")
         passed += 1
 
-        # Test 7: 実機単体 MicroPython テスト (S:/testapp/python/test_sgmod.py) の通常 SRAM ロード実行検証（全 5 モジュール + 同時ロード）
-        py_out = dev.cmd("PYRUN S:/testapp/python/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
+        # Test 7: 実機単体 MicroPython テスト (test_sgmod.py) の通常 SRAM ロード実行検証（全 5 モジュール + 同時ロード）
+        py_out = dev.cmd(f"PYRUN {testapp_dev.TOP}/python/test_sgmod.py", until="@SG\tOK\tPYRUN", timeout=4.0)
         assert "@SG\tOK\tPYRUN" in py_out, f"PYRUN failed: {py_out}"
         py_log = dev.wait_for("ON-DEVICE SGMOD TESTS PASSED!", timeout=35.0)
         # 【2026-12-05】codec.mp3 は SRAM でもフラッシュの版でもよい（Python の間は常駐モジュールが SRAM に

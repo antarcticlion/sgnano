@@ -4,31 +4,44 @@
 アナログ RGB の画面、PT8211 の 4 声ウェーブテーブル音源「Zack」、USB キーボード・マウス・ストレージを備え、
 電源を入れるとファイラーが立ち上がり、その場で mruby・MicroPython・SG BASIC のプログラムを書いて走らせられます。
 
-> いまは **α版** です。最新は **α3 パッチ 2 `alpha3-2026.12.2`**（pre-release）です。
-> ファームウェアのバイナリ（UF2）に加え、**α3 からファームウェアのソースコード（MIT）も公開しています**（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
-> SGX の ABI は **5.x を凍結**しています（追加のみ）。文書も順次更新します。
+> いまは **α版** です。最新は **α4 正式版 `alpha4-2026.12`**（pre-release）です。
+> ファームウェアのバイナリ（UF2）に加え、**ファームウェアのソースコード（MIT）も公開しています**（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)）。
+> SGX の ABI は **5.x を凍結**しています（追加のみ、現在は **5.51**）。文書も順次更新します。
 
 ![起動バナー](images/boot_banner.jpg)
 
 *起動バナー。星は [`sgnano_remote`](https://github.com/antarcticlion/sgnano_remote) のアイコンです。*
 
+## sgcore（ヘッドレス構成）
+
+**sgcore** は、sgnano から画面・音・MIDI を省き、2 コア完全 SMP（[`M33BEATOS`](https://github.com/antarcticlion/M33BEATOS) SMP）とシリアルコンソールに特化したヘッドレス版ファームウェアです。市販の RP2350A / RP2350B / RP2354 ボード単体でそのまま動き、シリアル端末上のシェル（`sgsh`）・ZMODEM ファイル転送・3 言語（mruby / MicroPython / SG BASIC）・外部実行ファイル（SGX ABI 5.51）・書庫 6 形式・USB ストレージ（FAT/exFAT/NTFS）・空き GPIO / PIO0〜2・[`mculink`](https://github.com/antarcticlion/mculink)・`Startup.cfg` 自動起動を利用できます。
+
+- **4 種類の UF2 を配布**: 3 言語入りの通常版（ファーム枠 2.5 MB、RP2350A / RP2350B）と、SGX 専用の言語無し軽量版（ファーム枠 1.0 MB・実測 564 KB、RP2350A / RP2350B。**内蔵 2 MB フラッシュの RP2354 でも `S:` 1.0 MB を確保可能**）。
+- **PSRAM なし（SRAM 単体）にも対応**: PSRAM の CS ピンはファームを分けず `sgcore.cfg`（`psram` コマンド）で指定します。PSRAM 非搭載ボードでもそのまま起動し、通常版（空き 278 KB 連続）・言語無し版（空き 297 KB 連続）ともに実用的に動作します。
+- 詳しくは [`docs/sgcore_manual.md`](docs/sgcore_manual.md)（[PDF 版](docs/sgcore_manual.pdf)）を参照してください。
+
+## sgnano_remote（PC 側管理・シリアルコンソールアプリ）
+
+[**`sgnano_remote`**](https://github.com/antarcticlion/sgnano_remote) は、`sgnano` および `sgcore` を PC（Windows 10/11 x64・Linux）から UART 経由で操作するための Qt6 デスクトップアプリです。
+
+- **2 タブ統合 UI**: 2 画面のリモートファイラー（内蔵 ZMODEM・4 MB 超ファイルの自動分割/結合・`S:` 検査修復）と、**VT220 基準 + EmbFont16 実機互換アトリビュート描画のシリアルコンソール**を 1 ウィンドウ内でタブ切り替えできます。
+- ポートの自動ハンドオフ機能により、ファイラーでのファイル転送とシリアルコンソールでのシェル操作をポート競合なくシームレスに行き来できます。
+
 ## ダウンロードと書き込み
 
-**最新は α3 パッチ 2 [alpha3-2026.12.2](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.2)（pre-release）です。**
-α3 の最初の版は [alpha3-2026.12](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12)、パッチ 1 は [alpha3-2026.12.1](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.1) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
+**最新は α4 正式版 [alpha4-2026.12](https://github.com/antarcticlion/sgnano/releases/tag/alpha4-2026.12)（pre-release）です。**
+α3 の最初の版は [alpha3-2026.12](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12)、パッチ 2 は [alpha3-2026.12.2](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.2) です。配布物は [Releases](https://github.com/antarcticlion/sgnano/releases) にあります。
 
 | 何を入れるか | ファイル |
 |---|---|
-| **α3 パッチ 2 のファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-firmware.uf2) |
-| **α3 パッチ 2 の S: 更新**（`alpha3-2026.12.1` の S: 更新が入っている S: 向け） | [S: 更新 zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-s-update.zip) |
-| **`sgcc`・`sgas`・`make`**（A: などの外部ドライブの `bin/` 用。S: には置かない） | [bin zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-bin.zip) |
-| **テストアプリ一式**（A: などの外部ドライブ用。S: には置かない） | [testapp zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-testapp.zip) |
-| **α3 の一式**（初回・S: も新しくするとき。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2)（その後、パッチ 1 とパッチ 2 の S: 更新を順に適用） |
-| **パッチ 1 の S: 更新**（初回の全体 UF2 のあとに必要） | [S: 更新 zip（2026.12.1）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.1/sgnano-alpha3-2026.12.1-s-update.zip) |
-| **IME の辞書**（α1 と同じ） | [IME の辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
-| 文書・SDK（zip） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-sdk.zip) |
-| 見本（zip） | [見本（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip) |
-| ハッシュ・マニフェスト | [SHA256SUMS](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/SHA256SUMS)・[manifest.json](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/manifest.json) |
+| **α4 本流 `sgnano` ファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-firmware.uf2) |
+| **ヘッドレス `sgcore` 通常版**（3 言語あり・2.5 MB 枠） | [RP2350A UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-rp2350a.uf2)・[RP2350B UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-rp2350b.uf2) |
+| **ヘッドレス `sgcore` 言語無し軽量版**（SGX 専用・1.0 MB 枠・RP2354 対応） | [RP2350A UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-nolang-rp2350a.uf2)・[RP2350B UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-nolang-rp2350b.uf2) |
+| **外部ツール・TUI**（`sgcc`・`sgas`・`make`・`iconv`・`bat`・`btop`・`cursesdemo`、外部ドライブの `bin/` 用） | [bin zip](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-bin.zip) |
+| **文書・SDK（zip）**（ABI 5.51、`sgcore_manual.pdf`・詳細解説を含む） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-sdk.zip) |
+| **ハッシュ・マニフェスト** | [SHA256SUMS](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/SHA256SUMS)・[manifest.json](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/manifest.json) |
+| **初回 `sgnano` 導入用（α3 一式＋S: 更新）**（S: 初期化あり） | [全体 UF2（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2) → [S: 更新（12.1）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.1/sgnano-alpha3-2026.12.1-s-update.zip) → [S: 更新（12.2）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-s-update.zip) → 上の α4 ファーム UF2 |
+| **テストアプリ一式・見本・IME 辞書** | [testapp zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-testapp.zip)・[見本（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip)・[IME 辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
 
 1. **初回**は BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **α3 の全体 UF2** をコピーします。**S: は初期化されます。**
    設定やファイルは先にファイラーで USB メモリへ控えてください。初回は全体 UF2 のあと、外部ドライブからパッチ 1・パッチ 2 の `install.rb` を順に実行します。
@@ -105,6 +118,16 @@ C で組んだ外部実行ファイル（SGX）、PDF ビュアーやワープ�
 | ![将棋](images/shogi.jpg)<br>**将棋**（mruby の見本）。 | ![SGCALC](images/sgcalc.jpg)<br>**SGCALC**。mruby / MicroPython / SG BASIC のマクロ。 |
 | ![CD のスペクトログラム](images/cd.jpg)<br>**CD のスペクトログラム**。44.1kHz ステレオ、128x128 を 2 面。 | ![時計](images/clock.jpg)<br>**時計**（F11）。NTP で合わせた日本時間。 |
 | ![シェル](images/shell.jpg)<br>**シェル sgsh**。csh のサブセット、組み込みコマンド 70 個。 | ![About](images/about.jpg)<br>**About**（F1 のあと → を 5 回）。ビルド ID・ABI・フォント・言語数。 |
+
+## α4（alpha4-2026.12）で変わったこと
+
+本流 `sgnano`・`sgcore` RP2350B + PSRAM + USB MSC・`sgcore` RP2350A（PSRAM なし）の **3 台実機体制** で検証した正式版です。詳細は [α4 のリリースノート](https://github.com/antarcticlion/sgnano/releases/tag/alpha4-2026.12) を参照してください。
+
+- **ヘッドレス・フル SMP 構成 `sgcore` の正式投入（4 種 UF2）**: 通常版（3 言語・2.5 MB 枠、RP2350A/B）＋言語無し軽量版（SGX 専用・1.0 MB 枠、RP2350A/B・RP2354 対応）。PSRAM CS は `sgcore.cfg` で統合設定でき、PSRAM なし（SRAM 単体）環境でも実機動作します
+- **SGX ABI 5.48〜5.51**: C 標準関数・ヒープのファーム統合、複数 PIO 選択、MCU 間リンク層 **`MCULink`**（3 言語＋SGX 結合）を追加
+- **mruby プレリュード事前コンパイル**: `rbfile_prelude` / `rbsocket_prelude` を `mrbc -B` で事前コンパイルし、起動高速化とヒープ消費削減を実現（SRAM 単体 RP2350A でも `.rb` ソース実行＋`File.write`/`File.read` が動作）
+- **開発ツール・TUI 強化**: `sgcc` の最適化オプション（`-O0`/`-O1`/`-Os`）、`iconv.sgx` / SDK 移植、`sgcore` 上での全 5 CPU（M33/x86/6502/Z80/68000）コンパイル＋`S:/bin/comrun.sgx` 実行確認、`btop` 両コア負荷グラフ・端末サイズ追従、`less`/`bat`/`cursesdemo` 改善
+- **新規・更新ドキュメント**: [`docs/sgcore_manual.md`](docs/sgcore_manual.md)（[PDF](docs/sgcore_manual.pdf)）、[`docs/sgnano_architecture_guide.md`](docs/sgnano_architecture_guide.md)（[PDF](docs/sgnano_architecture_guide.pdf)）、[`docs/sgx_abi.md`](docs/sgx_abi.md)（ABI 5.51）
 
 ## α3（alpha3-2026.12）で変わったこと
 
@@ -309,7 +332,9 @@ USB メモリの `<ドライブ>:/SoundFonts/` に置いてください（S: の
 |---|---|---|
 | [`antarcticlion/sgnano`](https://github.com/antarcticlion/sgnano) | このリポジトリ。ファームのバイナリ（UF2）・文書・見本・SGX の SDK・基板データ | バイナリは無償配布、SDK と見本は MIT、文書は CC BY-SA 4.0、基板は CERN-OHL-P-2.0 |
 | [`antarcticlion/EmbFont16`](https://github.com/antarcticlion/EmbFont16) | フォント ROM の形式・ビルダー（v2.0、57,404 字） | MIT（字形は GNU Unifont などのライセンス） |
-| [`antarcticlion/sgnano_remote`](https://github.com/antarcticlion/sgnano_remote) | PC からファイルを管理する道具（v0.1.0。**デバッグプローブが必須**。UART の遠隔コマンドと ZMODEM で話す。起動バナーの星はこのアイコン） | MIT |
+| [`antarcticlion/sgnano_remote`](https://github.com/antarcticlion/sgnano_remote) | PC からファイルを管理・シリアル操作する道具（v0.2.0。**デバッグプローブ等の UART が必須**。2 画面ファイラー＋ZMODEM＋VT220/EmbFont16 シリアルコンソールタブ。`sgnano` / `sgcore` 両対応。起動バナーの星はこのアイコン） | MIT |
+| [`antarcticlion/M33BEATOS`](https://github.com/antarcticlion/M33BEATOS) | RP2350（Cortex-M33）専用のリアルタイム OS（1 コア / 2 コア SMP、tickless、遅延 FP/DCP 保存、QMI 関所。`sgcore` の SMP カーネルとして採用） | MIT |
+| [`antarcticlion/mculink`](https://github.com/antarcticlion/mculink) | MCU 同士を片方向 SPI×2 / PIO でつなぐ非同期全二重リンク層 C11 ライブラリ（X1〜X16・DVP8。`sgnano` / `sgcore` の ABI 5.51 `MCULink` で採用） | MIT |
 | [`antarcticlion/sgnano_doomgeneric`](https://github.com/antarcticlion/sgnano_doomgeneric) | Doom（`DOOM.SGX`。doomgeneric と Freedoom） | GPL-2.0 |
 | [`antarcticlion/sgnano_wav2mp3`](https://github.com/antarcticlion/sgnano_wav2mp3) | VGM / VGZ を WAV / MP3 に書き出す `wav2mp3.sgx`（LAME） | LGPL-2.0-or-later |
 | [`antarcticlion/sgnano_povray`](https://github.com/antarcticlion/sgnano_povray) | POV-Ray 3.7 の `povray.sgx`（ファームにリンクしない独立した SGX） | AGPL-3.0-or-later |

@@ -299,18 +299,31 @@ static rbfs_err_t list_raw(const char *abs, usbfat_list_t *lst) {
 }
 
 static bool list_alloc(usbfat_list_t *lst) {
+    static const struct {
+        unsigned max;
+        unsigned pool;
+    } tiers[] = {
+        {LIST_MAX, LIST_POOL},
+        {256u, 16u * 1024u},
+        {128u, 8u * 1024u},
+    };
+    for (unsigned i = 0; (i < (sizeof tiers / sizeof tiers[0])); (i++)) {
+        memset(lst, 0, sizeof *lst);
+        lst->ents = pmem_alloc((tiers[i].max * sizeof(usbfat_dirent_t)), 4,
+                               VMEM_HEAP_HIGH, "ruby dir ents");
+        lst->pool =
+            pmem_alloc(tiers[i].pool, 4, VMEM_HEAP_HIGH, "ruby dir names");
+        if ((lst->ents && lst->pool)) {
+            lst->max = tiers[i].max;
+            lst->pool_size = tiers[i].pool;
+            return true;
+        }
+        if (lst->ents)
+            pmem_free(lst->ents);
+        if (lst->pool)
+            pmem_free(lst->pool);
+    }
     memset(lst, 0, sizeof *lst);
-    lst->ents = pmem_alloc((LIST_MAX * sizeof(usbfat_dirent_t)), 4,
-                           VMEM_HEAP_HIGH, "ruby dir ents");
-    lst->pool = pmem_alloc(LIST_POOL, 4, VMEM_HEAP_HIGH, "ruby dir names");
-    lst->max = LIST_MAX;
-    lst->pool_size = LIST_POOL;
-    if ((lst->ents && lst->pool))
-        return true;
-    if (lst->ents)
-        pmem_free(lst->ents);
-    if (lst->pool)
-        pmem_free(lst->pool);
     return false;
 }
 static void list_free(usbfat_list_t *lst) {

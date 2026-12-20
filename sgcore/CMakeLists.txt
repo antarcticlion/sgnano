@@ -4,9 +4,14 @@
 # PSRAM の CS ピンはファームを分けず S:/SystemSettings/sgcore.cfg（psram = gp0|gp8|gp19|gp47|none）で指定する
 cmake_minimum_required(VERSION 3.13)
 set(SGCORE_CHIP "B" CACHE STRING "RP2350 package: A (QFN60) or B (QFN80)")
-set(SGCORE_FW_KB "2560" CACHE STRING "Firmware region in KB (512..4096 in 512 KB steps)")
+option(SGCORE_NO_LANGS "Build without SG BASIC, MicroPython, and mruby (SGX-only minimal)" OFF)
+if(SGCORE_NO_LANGS)
+    set(SGCORE_FW_KB "1024" CACHE STRING "Firmware region in KB (512..4096 in 512 KB steps)")
+else()
+    set(SGCORE_FW_KB "2560" CACHE STRING "Firmware region in KB (512..4096 in 512 KB steps)")
+endif()
 option(SGCORE_NO_PSRAM "Never look for a PSRAM (to test the SRAM-only mode)" OFF)
-set(SGCORE_VERSION "alpha4-2026.12-rc1" CACHE STRING "Version shown by 'board'")
+set(SGCORE_VERSION "alpha4-2026.12" CACHE STRING "Version shown by 'board'")
 
 if(NOT SGCORE_FW_KB MATCHES "^(512|1024|1536|2048|2560|3072|3584|4096)$")
     message(FATAL_ERROR "sgcore: SGCORE_FW_KB must be 512..4096 in 512 KB steps (got ${SGCORE_FW_KB})")
@@ -41,9 +46,15 @@ add_subdirectory(${M33BEATOS_PATH} m33beatos)
 # コア間の呼び出しの割り込みは flash.c と分け合う
 target_compile_definitions(m33beatos PRIVATE MB_IPI_EXTERNAL=1)
 
-set(NAME sgcore-rp2350${chip})
+if(SGCORE_NO_LANGS)
+    set(NAME sgcore-nolang-rp2350${chip})
+    set(_sgcore_lang_srcs nolang_stubs.c)
+else()
+    set(NAME sgcore-rp2350${chip})
+    set(_sgcore_lang_srcs lang_stubs.c py_run.c rb_run.c)
+endif()
 add_executable(sgcore main.c console.c mem.c psram_probe.c flash.c disk.c
-    term.c rbterm_headless.c api.c cmds.c stubs.c lang_stubs.c
+    term.c rbterm_headless.c api.c cmds.c stubs.c ${_sgcore_lang_srcs}
     userio_sgcore.c ${ROOT}/src/gpio/mculink_fw.c
     ${ROOT}/../mculink/src/core/ml_crc32.c
     ${ROOT}/../mculink/src/core/ml_ring.c
@@ -51,7 +62,7 @@ add_executable(sgcore main.c console.c mem.c psram_probe.c flash.c disk.c
     ${ROOT}/../mculink/src/core/ml_link.c
     ${ROOT}/../mculink/src/ports/rp2/ml_port_rp2_pio.c
     ${ROOT}/../mculink/src/ports/rp2/ml_port_rp2_native.c
-    clock.c xfer.c remote.c sgx_run.c py_run.c rb_run.c
+    clock.c xfer.c remote.c sgx_run.c
     ${ROOT}/src/filer/zmodem.c
     ${ROOT}/src/psram/psram.c
     ${ROOT}/src/storage/sysdisk.c
@@ -80,8 +91,9 @@ target_compile_definitions(sgcore PRIVATE SGNANO_SGCORE=1 SGNANO_SYSDISK_DYNAMIC
     SGCORE_FW_BYTES=${SGCORE_FW_BYTES}u
     SGCORE_PSRAM_CS_DEFAULT=-1 ${SGCORE_TEST_DEFS}
     SGCORE_UART_TX=${TX} SGCORE_UART_RX=${RX}
-    SGCORE_VERSION="${SGCORE_VERSION}"
+    SGCORE_VERSION="${SGCORE_VERSION}$<$<BOOL:${SGCORE_NO_LANGS}>:-nolang>"
     PICO_STACK_SIZE=0x1000
+    $<$<BOOL:${SGCORE_NO_LANGS}>:SGCORE_NO_LANGS=1>
     $<$<BOOL:${SGCORE_NO_PSRAM}>:SGCORE_NO_PSRAM=1>)
 target_compile_options(sgcore PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter
     -ffunction-sections -fdata-sections)
@@ -119,6 +131,7 @@ set_source_files_properties(${_lz}/Sha256.c PROPERTIES COMPILE_OPTIONS "-w;-U__A
 target_include_directories(sgcore PRIVATE ${_lz} ${_bz} ${ROOT}/third_party/miniz)
 target_compile_definitions(sgcore PRIVATE Z7_ST "LZMA2_UNPACK_SIZE_MAX=(1<<18)" BZ_NO_STDIO)
 
+if(NOT SGCORE_NO_LANGS)
 # SG BASIC（組み込み SGX アプリとして動作）
 set(_sgb ${ROOT}/src/basic)
 file(GLOB _sgb_src ${_sgb}/src/vm/*.c ${_sgb}/src/compiler/*.c)
@@ -190,6 +203,7 @@ set_source_files_properties(${ROOT}/src/ruby/rbfh.c ${_rb_alloc} PROPERTIES
 set_source_files_properties(${_rb_alloc} PROPERTIES COMPILE_OPTIONS "-w;-Os")
 target_compile_definitions(sgcore PRIVATE SGNANO_RUBY=1 SGNANO_RUBY_MRUBY=1)
 target_link_libraries(sgcore ${_mrb_out}/rp2350/lib/libmruby.a pico_rand)
+endif() # NOT SGCORE_NO_LANGS
 pico_enable_stdio_uart(sgcore 0) # console.c が UART を受け持つ
 pico_enable_stdio_usb(sgcore 0)
 set_target_properties(sgcore PROPERTIES OUTPUT_NAME ${NAME})

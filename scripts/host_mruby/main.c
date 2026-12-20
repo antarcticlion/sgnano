@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <mruby.h>
 #include <mruby/compile.h>
+#include <mruby/irep.h>
 #include <mruby/string.h>
 #include "rbfh.h"
 #include "alloc.h"
@@ -71,7 +72,7 @@ bool rbipc_mrb_init(mrb_state *mrb);
 // POSIX IPC（2026-12-12）: ホストでは持ち主は 1 つ、止める頼みは来ない
 const void *rb_ipc_owner(void) { static char own; return &own; }
 bool rb_stop_requested(void) { return false; }
-extern const char rbfile_mrb_prelude[];
+extern const uint8_t rbfile_mrb_prelude_irep[];
 void rbm_host_dump(void);
 
 // ---- 本体と共通の口のホストの版 ----
@@ -140,7 +141,7 @@ int main(int argc, char **argv) {
     rbtime_mrb_init(mrb);
     rbfile_mrb_init(mrb);
     rbipc_mrb_init(mrb);
-    mrb_load_string(mrb, rbfile_mrb_prelude);
+    mrb_load_irep(mrb, rbfile_mrb_prelude_irep);
     if (report(mrb)) { printf("prelude failed\n"); return 2; }
     mrb_ccontext *c = mrb_ccontext_new(mrb);
     mrb_ccontext_filename(mrb, c, argv[2]);

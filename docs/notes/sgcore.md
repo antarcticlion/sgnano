@@ -332,3 +332,67 @@ SGX のプログラム・言語（mruby・MicroPython・SG BASIC）・書庫・U
    - **ボード 2（`sgcore` PSRAM 8 MB・SMP）**: `scripts/test_sgcore_ipc_torture.py` **9/11 PASS**（T1: Py×3 + Rb×2 + Bas×2 の **7 並列競合 1300/1300 完全一致**、T2a/T2b: 5 段ネストロック保持クラッシュ復帰 + EPERM、T3: unlink 済みゾンビ SHM 世代分離、T5: 32 枠枯渇＆断片化再利用 `LEFT=0`、T7: **256 KB SHM 4 並列 SMP 非キャッシュ一貫性**、T8: `ipcs` 空・リーク `dSRAM=0 KB / dPSRAM=3 KB`・`fsck 0 problems`）。
    - **ボード 1（本流 `sgnano` RC1）**: `scripts/test_sgnano_ipc_torture.py` **7/10 PASS**（T1 7 並列 1300/1300・T2a/T2b・T3・T5・T8a/T8b `SYSFSCK bad=0` PASS。FB 2.4 MB 常駐時は T4 の 6 本目・T7 の 4 本目の Ruby インスタンスが PSRAM 上限で安全に拒否される限界を確認）。
    - 未確認・残り: `test_sgcore_release.py` の `cursesdemo` 自動出力判定の微調整、ボード 1 の `test_launch.py` / `stress_sgx.sh`、および最終配布前の `-dirty` 除去ビルド（`REMINDERS.txt` 整理または worktree ビルド）。
+
+
+## 2026-12-21 α4 本番テスト・履歴ヒープ修正・mruby プレリュード事前コンパイル化
+
+`alpha4-2026.12-rc1` を GitHub pre-release 公開（`990104c`）した後、α4 正式版へ向けた本番テストで以下を検出・修正・実証した。
+
+1. **SRAM 単体モードでのシェル履歴 OOM（`src/shell/sh_edit.c`）**:
+   - 現象: (a) `reboot` / `bootsel` 時の `sh_flush_history()` → `hist_save()` が `sbuf_t` の倍増再確保で `sh_oom()` を呼び、再起動自体を中断していた。(b) 200 行近い履歴ファイル `S:/SystemSettings/.sgsh_history` を 44 KB の SRAM 単体シェルヒープへ `hist_load()` すると残りが 5 KB を切り、`job_new_lang` → `child_io_new` が `sgsh: out of memory` で失敗していた。
+   - 対処: `hist_save()` を必要バイト数事前計算＋`sh_alloc()`（不足時は古い行から段階トリム、`sh_oom()` を絶対に呼ばない）へ変更。また `sh_mem_total_bytes() < 128 KB` のときは `hist_add()` の保持上限を 24 行に抑え、`hist_load()` は空きヒープの半分を超える履歴ファイルを読み飛ばすように修正。ホスト `scripts/test_sh.py` **74 scenes, 0 NG**、実機で `psram none` ⇔ `psram gp47` + `reboot` の正常動作を確認。
+2. **mruby プレリュードの事前コンパイル（`mrbc -B` → `mrb_load_irep`）と SRAM 単体 mruby 実証**:
+   - 実装: `rbfile_mrb_prelude`（`src/ruby/mrb/rbfile_prelude.rb` → `rbfile_prelude_irep.h`、8,667 B）および本流向け `socket_prelude`（`src/ruby/mrb/rbsocket_prelude.rb` → `rbsocket_prelude_irep.h`、355 B）をホスト `mrbc -B`（`scripts/gen_mrb_preludes.sh`）で事前コンパイルし、`rbcore_mrb.c`・`rbsocket_mrb.c`・`scripts/host_mruby/main.c` で `mrb_load_irep()` 読み込みへ変更。さらに `sgcore/rb_run.c` の `RB_HEAP_INIT_SRAM` を `224 KB` → `160 KB`（フォールバック 144/128/112 KB）へ調整し、ファイル I/O 用に SRAM 約 102 KB を残す構成とした。
+   - ホスト試験: `scripts/test_mruby.py` **23/23 全件 OK**（`fs_compat.rb` 74/74 行 CRuby 一致含む）。
+   - ビルド: `sgcore-rp2350a.elf`・`sgcore-rp2350b.elf`・`sgnano.elf`（`SRAM_FREE_BYTES=167168`、`sramfn OK`）すべて成功。
+   - **ボード 2 実機 SRAM 単体モード（`psram none`、空き 278 KB 連続）の結果**:
+     - **事前コンパイル済み `.mrb`（`File.write`/`File.read`/`File.delete` 込み）**: `MRB_SRAM_OK sum=5050 arr=20,40,60 io=hello_sram` — **PASS**。
+     - **インライン `-e` ソース実行**: `mruby -e "puts 'RB_EVAL_OK ' + (1..100).sum.to_s"` → `RB_EVAL_OK 5050` — **PASS**（小規模ソースならオンボードコンパイルも動作）。
+     - **`.rb` ソースファイル＋`File.write`**: オンボードコンパイルで追加ヒープを消費するため `File.write` 時に `Errno::ENOMEM`（ファイル書込みを伴う用途は事前コンパイル `.mrb` または PSRAM を使用）。
+     - `psram gp47` + `reboot` 復帰後: `SRAM 291 KB free` / `PSRAM 7678 KB free` / `fsck 0 problems`。
+3. **ボード 1（本流 `sgnano`）本番テスト結果**:
+   - `scripts/stress_sgx.sh`: **PASS**（60,763 ms / 59.1 fps / max_clean 103 / 54 rounds / 6,912 KB R/W / errors 0 / verify_ng 0）。
+   - `scripts/test_device.py`: **20 pass, 0 fail, 0 skip**。
+   - `scripts/test_launch.py`: **`RESULT 134/134 START`**（SGX 50 + Ruby 32 + Python 27 + BASIC 25、アプリ実リーク 0）。
+   - `A:/bin` 実機起動: `sgcc.sgx`・`sgas.sgx`・`make.sgx`・`iconv.sgx -l` すべて OK、`SYSFSCK bad=0`。
+4. **`rbfs.c` `list_alloc()` の段階フォールバック（96 KB → 24 KB → 12 KB）とボード 3（RP2350A・8 MB フラッシュ・PSRAM なし）実機検証**:
+   - 現象: `src/ruby/rbfs.c` の `list_alloc()` が `stat` / `File.open` / `File.write` のたびに 96 KB（1,024 件 / 64 KB）を一括確保していたため、SRAM 単体モードで `.rb` ソースをオンボードコンパイルした直後の `File.write` が `Errno::ENOMEM` になっていた。
+   - 対処: `list_alloc()` に 96 KB → 24 KB（256 件 / 16 KB）→ 12 KB（128 件 / 8 KB）の段階フォールバックを追加。ホスト `scripts/test_mruby.py` **23/23 全件 OK**、`sgcore-rp2350a.elf`・`sgcore-rp2350b.elf`・`sgnano.elf` すべてビルド OK。
+   - **ボード 3（RP2350A rev 3、8 MB QSPI フラッシュ `0x174020`、PSRAM なし、UART1 GP26/GP27）実機検証結果**:
+     - `board`: `RP2350A rev 3, 2 cores at 150.0 MHz`, `flash 8 MB (firmware 2.5 MB, S: 5.5 MB)`, `PSRAM none`, `free pins GP2-GP25, GP28, GP29, PIO0, PIO1, PIO2`。
+     - `mem -v`: **SRAM 360 KB total / 278 KB free / 278 KB largest（284,928 B 連続）**。
+     - **mruby `.rb` ソース＋`File.write` / `File.read` / `File.delete`**: `MRB_RP2350A_OK sum=5050 arr=20,40,60 io=rp2350a_sram` — **PASS**（SRAM 単体で `.rb` ソース実行＋ファイル I/O まで完走）。
+     - **mruby `-e` インライン実行**: `RB_EVAL_A_OK 5050` — **PASS**。
+     - **SG BASIC**: `12345` — **PASS**。
+     - **MicroPython**: `S:` ファイル書き出し・`Startup.cfg` キオスク自動起動（`KIOSK_A_OK`） — **PASS**。
+     - **PSRAM 未搭載基板での安全フォールバック（`psram gp0` + `reboot`）**: `[psram] id 00 00 00` → `CS GP0: no PSRAM answered; running from SRAM only` — **PASS**（ハングせず安全に SRAM 単体へフォールバック）。
+     - 最終 `fsck`: `S: 5 files, 5 folders, 5580 KB free, 0 problems`。
+
+5. **言語無し版 `sgcore-nolang`（RP2350A / RP2350B の 2 種類、ファーム枠 1 MB）の新設と実機テスト**:
+   - 実装: `sgcore/CMakeLists.txt` に `SGCORE_NO_LANGS=ON` オプション（既定ファーム枠 `SGCORE_FW_KB=1024` = **1 MB**）と `sgcore/nolang_stubs.c` を追加、`scripts/build_sgcore.sh` で `a` / `b` / `a-nolang` / `b-nolang` の 4 種をビルド可能にした。
+   - サイズ: `sgcore-nolang-rp2350a.elf` / `sgcore-nolang-rp2350b.elf` とも **`text 577,596 B`（564 KB、1 MB 枠に対し余裕 471 KB）**、`bss 123,556 B`（3 言語版より −11 KB）、UF2 `1,143,808 B`。RP2354（内蔵 2 MB フラッシュ）でも `S:` を 1 MB 確保できる。
+   - **ボード 3（RP2350A rev 3、8 MB フラッシュ、PSRAM なし）での SGX ベース実機テスト結果**:
+     - 起動・メモリ: `flash 8 MB (firmware 1.0 MB, S: 7.0 MB)`、**SRAM 379 KB total / 297 KB free / 297 KB largest（304,512 B 連続、3 言語版比 +19 KB）**。
+     - **ZMODEM (`rz`/`sz`)**: 外部 SGX アプリ 8 本（`hello`/`cat`/`grep`/`sort`/`wc`/`awk`/`bat`/`df`）を `S:/bin/` へ一括転送 **8/8 PASS（rc=0）**。
+     - **SGX 実行・パイプライン・並列**: `hello.sgx` PASS、`df.sgx`（`S:/ 7,156 KB`）PASS、4 段パイプライン `cat | grep apple | sort | wc -l`（`2`）PASS、`awk.sgx`（`AWK_SUM=65`）PASS、`bat.sgx` 非ページャ出力 PASS、バックグラウンド実行 `hello.sgx & ; wait` PASS。
+     - **言語無効化の確認**: `micropython` / `mruby` / `sgbasic` すべてクラッシュせず安全なエラーメッセージで終了（PASS）。
+     - **キオスク自動起動**: `Startup.cfg` で `S:/bin/hello.sgx` を指定し `reboot` 後の自動実行を確認（PASS）。
+     - **書庫圧縮（SRAM 単体限界）**: `zip`/`7z`/`gzip`/`bzip2`/`xz` の圧縮は 297 KB SRAM 単体では `not enough memory` で安全拒否（圧縮作業には PSRAM 推奨）。
+     - **リーク・整合性**: 全試験後 `mem -v` **297 KB → 297 KB（`dSRAM = 0 KB`）**、`fsck` **`0 problems`**。
+   - 未確認: `sgcore-nolang-rp2350b.elf` のボード 2（PSRAM 8 MB + USB MSC）での実機検証。
+
+6. **ボード 2（`sgcore` RP2350B + PSRAM 8 MB + USB MSC）での `sgcc` / `sgas` / `make` / `iconv` / 全 5 CPU 実機検証**:
+   - `B:/bin/` へ ZMODEM（`scripts/zm.py put --remote-dir B:/bin`）で `make.sgx`・`iconv.sgx`・`sgas.sgx`・`sgcc.sgx`（計 1.15 MB）を 15.4 秒（73.4 KB/s）で転送。
+   - **ネイティブ Cortex-M33（SGX）**:
+     - `sgcc` `-O0` / `-O1` / `-Os` コンパイル＋実行（`malloc`/`double`/`printf`/`argc`/`argv`、`M33_OK sum=5050 d=3.14 arg=hello`）: 各 **2.3 秒・すべて PASS**。
+     - 分割コンパイル `-c`＋リンク（`a.o` + `b.o` → `ab.sgx`、`LINK_OK 42`）: **PASS**。
+     - `make.sgx` + `sgcc` 2 ファイルビルド＆実行（`MAKE_OK 123`）: **PASS**。
+   - **クロス 4 CPU コンパイル＋`cpuguess`＋`S:/bin/comrun.sgx` 実機実行（すべて `CPU_OK <cpu> 5050`）**:
+     - **x86 (`--target=x86`)**: **2.6 秒**、`cpuguess = x86` — **PASS**。
+     - **6502 (`--target=6502`)**: **2.9 秒**、`cpuguess = 6502` — **PASS**。
+     - **Z80 (`--target=z80`)**: **3.0 秒**、`cpuguess = z80` — **PASS**。
+     - **68000 (`--target=68000`)**: **3.0 秒**、`cpuguess = 68000` — **PASS**。
+   - **`sgas --target=x86`＋`S:/bin/comrun.sgx`**: `SGAS_X86_OK` — **PASS**。
+   - **`iconv.sgx` UTF-8 ⇔ Shift_JIS 往復**: `cmp` 一致（`CMP=0`）＋`こんにちは世界` 確認 — **PASS**。
+   - **気づき**: `sgcore` では組み込み `comrun_image_size == 0` のためシェル組み込み `comrun` 呼び出しが `No such device` となる（`S:/bin/comrun.sgx` を直接指定すれば全 4 CPU 正常動作）。
+   - 後片付け後 `fsck`: `S: 79 files, 5 folders, 13192 KB free, 0 problems`。

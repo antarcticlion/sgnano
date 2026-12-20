@@ -162,7 +162,9 @@
 ### 2.10 ヘッドレス構成 `sgcore`（α4）
 
 - **PSRAM CS ピンの初回既定は `none`（SRAM 単体起動）です。** PSRAM 搭載ボードで使うときは、`S:/SystemSettings/sgcore.cfg` の `psram = gp0`（WeAct 等）/ `gp47`（Waveshare 等）/ `gp8` / `gp19` を指定するか、シェルで `psram gp47` 等を実行してから `reboot` してください。
-- **SRAM 単体モードでの `mruby` は事前コンパイル済みバイトコード（`.mrb`）のみ対応** とする制約があります（ソース `.rb` の実行はパーサ／コード生成のピークメモリが SRAM 枠を超えるため PSRAM 搭載環境が必要です。`prelude` の `irep` 事前コンパイル対応は `TODO.txt` に積んでいます）。MicroPython・SG BASIC・外部 SGX は SRAM 単体モードで動作します。
+- **SRAM 単体モードでのメモリ制約**: MicroPython・SG BASIC・外部 SGX・mruby（事前コンパイル済み `.mrb` および小〜中規模 `.rb` ソース＋`File.write`/`File.read`）が RP2350A（PSRAM なし）で動作します。大規模な `.rb` ソースのオンボードコンパイルや、`zip`/`7z`/`gzip`/`bzip2`/`xz` による書庫圧縮は 278〜297 KB の SRAM 枠を超える場合があるため、PSRAM 構成を推奨します。
+- **`sgcore` での `comrun` 呼び出し**: `sgcore` には埋め込み `comrun` 像が含まれないため、x86 / 6502 / Z80 / 68000 バイナリを実行するときは `S:/bin/comrun.sgx <file>` のように外部バイナリを直接指定してください。
+- **言語無し版（`sgcore-nolang`、ファーム枠 1 MB）**: SG BASIC / MicroPython / mruby を含まない SGX 専用軽量構成です（RP2354 2 MB フラッシュ対応）。3 言語コマンドは安全なエラーを返して終了します。
 
 ---
 

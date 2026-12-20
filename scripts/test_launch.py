@@ -110,7 +110,7 @@ def wait_ready(s, timeout=25):
 def list_files(s, kinds=KINDS):
     names = []
     for k in kinds:  # 種類ごとのフォルダ（testapp_dev.py が展開する）
-        t = cmd(s, 'LIST S:/testapp/' + k, 2.5)
+        t = cmd(s, 'LIST ' + testapp_dev.TOP + '/' + k, 2.5)
         for l in t.split('\n'):
             f = l.split('\t')
             if len(f) >= 7 and f[1] == 'LIST' and f[2] == 'F':
@@ -189,7 +189,7 @@ def main():
             continue
         i += 1
         ext = os.path.splitext(name)[1].lower()
-        path = 'S:/testapp/' + name
+        path = testapp_dev.TOP + '/' + name
         ok = False
         for attempt in range(5):
             if not wait_ready(s, 15):

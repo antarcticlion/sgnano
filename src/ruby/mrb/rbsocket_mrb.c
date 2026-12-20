@@ -8,6 +8,7 @@
 #include <mruby/class.h>
 #include <mruby/compile.h>
 #include <mruby/data.h>
+#include <mruby/irep.h>
 #include <mruby/string.h>
 #include <mruby/variable.h>
 #include <stdio.h>
@@ -417,18 +418,7 @@ static mrb_value tcp_start_tls(mrb_state *mrb, mrb_value self) {
     return mrb_obj_value(mrb_data_object_alloc(mrb, cls_ssl, t, (&tls_type)));
 }
 
-static const char socket_prelude[] =
-    "class Socket\n"
-    "  def self.tcp(host, port, timeout: 10)\n"
-    "    s = TCPSocket.new(host, port, timeout)\n"
-    "    return s unless block_given?\n"
-    "    begin\n"
-    "      yield s\n"
-    "    ensure\n"
-    "      s.close unless s.closed?\n"
-    "    end\n"
-    "  end\n"
-    "end\n";
+#include "rbsocket_prelude_irep.h"
 
 bool rbsocket_mrb_init(mrb_state *mrb) {
     struct RClass *sock = mrb_define_class(mrb, "Socket", mrb->object_class);
@@ -463,6 +453,6 @@ bool rbsocket_mrb_init(mrb_state *mrb) {
     mrb_define_method(mrb, cls_ssl, "peeraddr", ssl_peeraddr, MRB_ARGS_NONE());
     mrb_define_method(mrb, cls_ssl, "available", ssl_available,
                       MRB_ARGS_NONE());
-    mrb_load_string(mrb, socket_prelude);
+    mrb_load_irep(mrb, rbsocket_mrb_prelude_irep);
     return ((mrb->exc == NULL));
 }

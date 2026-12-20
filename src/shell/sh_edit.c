@@ -109,21 +109,27 @@ static char **hist;
 static unsigned h_first, h_count,
     h_number0 = 1; // h_number0: hist[h_first] の番号
 
+static unsigned hist_limit(void) {
+    // SRAM 単体等の小ヒープ（44 KB）で履歴がシェルヒープを食い潰さないよう上限を抑える
+    return ((sh_mem_total_bytes() < (128u * 1024u)) ? 24u : HMAX);
+}
+
 void hist_add(const char *line) {
     if ((!line[0]))
         return;
     if ((h_count && (!strcmp(hist[(((h_first + h_count) - 1u) % HMAX)], line))))
         return; // 続けて同じものは 1 つに
-    char *d = sh_alloc((strlen(line) + 1u));
-    if ((!d))
-        return;
-    strcpy(d, line);
-    if ((h_count == HMAX)) {
+    const unsigned lim = hist_limit();
+    while ((h_count >= lim)) {
         sh_free(hist[h_first]);
         h_first = (((h_first + 1u) % HMAX));
         h_count--;
         h_number0++;
     }
+    char *d = sh_alloc((strlen(line) + 1u));
+    if ((!d))
+        return;
+    strcpy(d, line);
     hist[((h_first + h_count) % HMAX)] = d;
     h_count++;
 }
@@ -151,6 +157,9 @@ void hist_load(const char *path) {
     if ((((SA->stat(path, (&s)) || s.is_dir) || (s.size == 0)) ||
          (s.size > (512u * 1024u))))
         return;
+    if (((sh_mem_total_bytes() < (128u * 1024u)) &&
+         ((s.size + 1u) > (sh_mem_free_bytes() / 2u))))
+        return;
     char *b = sh_alloc((s.size + 1u));
     if ((!b))
         return;
@@ -174,14 +183,37 @@ void hist_load(const char *path) {
     sh_free(b);
 }
 void hist_save(const char *path, unsigned keep) {
-    sbuf_t b = {0};
-    const unsigned from = (((h_count > keep) ? (h_count - keep) : 0u));
-    for (unsigned i = from; (i < h_count); (i++)) {
-        sb_adds((&b), hist_at(i));
-        sb_addc((&b), '\n');
+    unsigned from = (((h_count > keep) ? (h_count - keep) : 0u));
+    // SRAM 単体等の小ヒープで sbuf 倍増による sh_oom を起こさないよう、
+    // 必要バイト数を先に数えて sh_alloc で確保し、収まらなければ古い行から削る
+    // （reboot / bootsel の中断を防ぐ）。
+    while (true) {
+        size_t total = 0;
+        for (unsigned i = from; (i < h_count); (i++))
+            total += strlen(hist_at(i)) + 1u;
+        if ((total == 0u)) {
+            SA->write_file(path, "", 0u);
+            return;
+        }
+        char *buf = sh_alloc(total);
+        if (buf) {
+            char *p = buf;
+            for (unsigned i = from; (i < h_count); (i++)) {
+                const char *s = hist_at(i);
+                const size_t n = strlen(s);
+                memcpy(p, s, n);
+                p += n;
+                (*p++) = '\n';
+            }
+            SA->write_file(path, buf, (uint32_t)total);
+            sh_free(buf);
+            return;
+        }
+        if ((from >= h_count))
+            return;
+        unsigned rem = h_count - from;
+        from += ((rem > 1u) ? (rem / 2u) : 1u);
     }
-    SA->write_file(path, sb_str((&b)), b.n);
-    sb_free((&b));
 }
 
 // ---- 行の編集 ----

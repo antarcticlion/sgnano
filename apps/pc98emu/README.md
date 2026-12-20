@@ -52,7 +52,7 @@ RBRUN A:/pc98emu/pc98emu.sgx -26k A:/pc98emu/fd98_144.img
 | `opna.c` | YM2608B/YM2203 のレジスタ、タイマー、IRQ12、PC-9801-86 PCM FIFO、簡易ミキサ |
 | `opna_synth.c` | NP2kai 由来（MIT）の YM2608B/YM2203 合成、Core 0 非同期 |
 | `bios98.c` | 96KB の自前 HLE BIOS（IPL、INT 18h/1Bh/1Ch/1Fh） |
-| `jis_tbl.c` | JIS X 0208（94×94）→ Unicode BMP の変換表 |
+| `jis_tbl.c` | JIS X 0208（94×94）→ Unicode BMP の変換（ファームの `sjis_to_ucs` を呼ぶ） |
 | `pc98emu.c` | SGX フロントエンド（画面、入力、音声ストリーム、ディスク接続） |
 
 - CPU: `apps/lib/cpu/cpu386.c`（386SX、24bit、リアル/プロテクト、2 段ページング、A20）
@@ -360,10 +360,8 @@ PC/AT の `INT 10h/13h/15h/16h`、POST/セットアップ、ビープ、メモ�
     BSD-3。ヤマハ ROM ではなく合成代替。生成は
     `scripts/embed_ym2608_rhythm.py`。
 - **未確認のデータ**:
-  - `apps/pc98emu/jis_tbl.c` は JIS X 0208 → Unicode の表だが、**出所・生成
-    スクリプト・ライセンスの記載がない**。値は仕様由来だが、公開前には
-    「Unicode の `JIS0208.TXT` から生成した」等の記録を付けるか、生成スクリプトを
-    作り直すこと。
+  - 【解消 2026-12-18】`jis_tbl.c` の表の出所: 自前の表をやめ、ファームの
+    `sjis_to_ucs`（ABI 5.40）を呼ぶ形にした。
   - PCM86 の音量・周波数表はハードウェア仕様由来の小さな表。生成元の記録はない。
 - **GPL/LGPL は使っていない**（プロジェクトの方針）。`ymfm` / Tetorica ROM は
   BSD-3、NP2kai の EGC・音源合成は MIT で互換。実機 BIOS ROM も同梱していない。
@@ -381,9 +379,7 @@ PC/AT の `INT 10h/13h/15h/16h`、POST/セットアップ、ビープ、メモ�
 2. **`PROVENANCE.md` を分ける**（または §12 を独立）。
    - 独自実装であること、参考にしたハードウェア資料、外部部品とライセンス、
      JIS 表の生成元、公開前の類似チェックの結果を書く。
-3. **`jis_tbl.c` の生成元を明記**し、`scripts/gen_pc98_jis.py` を置く。
-   - Unicode の `JIS0208.TXT` など再配布可能な元から生成する。
-   - 生成物の SHA-256 と生成コマンドをヘッダに書く。
+3. 【不要 2026-12-18】`jis_tbl.c` の生成元の明記（表をやめた）。
 4. **`COMPATIBILITY.md`（対応ソフト一覧）**を作る。
    - FreeDOS(98)、MASL/森ベンチ、PMD/FMDSP、その他試したソフトの
      バージョン・イメージ・結果（起動/表示/音/キー）・既知の問題。

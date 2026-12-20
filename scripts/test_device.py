@@ -159,8 +159,9 @@ def need(cond, why):
 
 @scene('filer_list', 'normal')
 def t_filer(d, a):
-    d.remote('FCD S:/testapp', 20)
-    scr = d.wait_screen(r'^ S:\\testapp', 10); need(scr, 'the path line did not become S:\\testapp')
+    d.remote('FCD ' + testapp_dev.TOP, 20)
+    want_path = testapp_dev.TOP.replace('/', '\\')
+    scr = d.wait_screen(r'^ ' + re.escape(want_path), 10); need(scr, 'the path line did not become ' + want_path)
     need('SGNANO FILER Rev' in scr[29], 'no filer status line')
 
 
@@ -174,7 +175,7 @@ def t_help(d, a):
 
 @scene('shift_f_keys', 'regression')     # α1.1 の不具合: 一覧で Shift+F1〜F12 が効かなかった
 def t_shiftf(d, a):
-    d.remote('FSEL S:/testapp/ruby/MANDEL.RB', 30)   # 属性はファイルの上で（.. では開かない）
+    d.remote('FSEL ' + testapp_dev.TOP + '/ruby/MANDEL.RB', 30)   # 属性はファイルの上で（.. では開かない）
     # 【2026-11-28】カーソルが MANDEL.RB に来たのを画面（0・1 行目のフルパス）で確かめてから送る。決まった 1.5 秒だけ待っていて、
     # 一覧の読み直しが遅れた回に Shift+F1 が届かず 1 回落ちた（単独では 3/3 で通った）
     need(d.wait_screen(r'MANDEL\.RB', 8), 'the cursor did not move to MANDEL.RB')
@@ -276,26 +277,26 @@ def _run_prog(d, path, timeout):
 
 @scene('run_ruby', 'normal')
 def t_rb(d, a):
-    scr, c0, c1, st = _run_prog(d, 'S:/testapp/ruby/MANDEL.RB', 60)
+    scr, c0, c1, st = _run_prog(d, testapp_dev.TOP + '/ruby/MANDEL.RB', 60)
     need(any(re.search(r'コンパイル [0-9.]+ 秒  実行 [0-9.]+ 秒', r) for r in scr), 'no timing on the status line')
     need(any('\tRSTAT\t' in l and '実行' in l for l in st), 'RSTAT not in the fixed form: %s' % st)
 
 
 @scene('run_python', 'normal')
-def t_py(d, a): _run_prog(d, 'S:/testapp/python/mandel.py', 60)
+def t_py(d, a): _run_prog(d, testapp_dev.TOP + '/python/mandel.py', 60)
 
 
 @scene('run_basic', 'normal')
-def t_bas(d, a): _run_prog(d, 'S:/testapp/basic/mandel.bas', 60)
+def t_bas(d, a): _run_prog(d, testapp_dev.TOP + '/basic/mandel.bas', 60)
 
 
 @scene('run_sgx', 'normal')
-def t_sgx(d, a): _run_prog(d, 'S:/testapp/sgx/mandel.sgx', 60)
+def t_sgx(d, a): _run_prog(d, testapp_dev.TOP + '/sgx/mandel.sgx', 60)
 
 
 @scene('fifo_stall_after_end', 'regression')   # #70: 終わって「何かキー」を待つ間に関所を下ろしていた
 def t_70(d, a):
-    _, c0, c1, _ = _run_prog(d, 'S:/testapp/ruby/MANDEL.RB', 60)
+    _, c0, c1, _ = _run_prog(d, testapp_dev.TOP + '/ruby/MANDEL.RB', 60)
     need(c1['recover'] == c0['recover'] and c1['underrun'] == c0['underrun'], 'underrun/recover grew: %s -> %s' % (c0, c1))
     need(c1['fifo_stall'] - c0['fifo_stall'] <= 2, 'fifo_stall grew by %d' % (c1['fifo_stall'] - c0['fifo_stall']))
 
@@ -345,7 +346,7 @@ def t_set(d, a):
 
 @scene('context_menu', 'normal')
 def t_menu(d, a):
-    d.remote('FSEL S:/testapp/ruby/MANDEL.RB', 30); time.sleep(1.5)
+    d.remote('FSEL ' + testapp_dev.TOP + '/ruby/MANDEL.RB', 30); time.sleep(1.5)
     before = d.screen()
     d.keys('{MENU}', gap=1.5); need(d.screen() != before, 'the menu key changed nothing')
     d.keys('{ESC}', gap=1.0); need(d.to_list(), 'did not close the context menu')

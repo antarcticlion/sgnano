@@ -26,7 +26,7 @@
 #define RB_STACK_PSRAM (64u * 1024u)
 #define RB_STACK_SRAM (16u * 1024u)
 #define RB_HEAP_INIT_PSRAM (128u * 1024u)
-#define RB_HEAP_INIT_SRAM (224u * 1024u)
+#define RB_HEAP_INIT_SRAM (160u * 1024u)
 #define RB_TICK_STACK (4u * 1024u)
 
 // ARM VFP (-mfloat-abi=softfp) で s16-s31 を保存する自前 setjmp / longjmp
@@ -678,8 +678,8 @@ int rb_child_open_ex(const rb_child_opts_t *o, const char **why) {
     s->stack_bytes = (psram_bytes ? RB_STACK_PSRAM : RB_STACK_SRAM);
     s->heap = pmem_alloc(s->heap_bytes, 8u, VMEM_PLANE, "mruby heap");
     if (((!s->heap) && (!psram_bytes))) {
-        static const uint32_t fb[] = {(240u * 1024u), (224u * 1024u),
-                                      (192u * 1024u)};
+        static const uint32_t fb[] = {(144u * 1024u), (128u * 1024u),
+                                      (112u * 1024u)};
         for (unsigned i = 0; ((i < 3u) && (!s->heap)); (i++)) {
             s->heap_bytes = fb[i];
             s->heap = pmem_alloc(s->heap_bytes, 8u, VMEM_PLANE, "mruby heap");

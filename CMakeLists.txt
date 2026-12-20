@@ -13,8 +13,8 @@ project(sgnano C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 
 # 製品版の名前とビルド ID（2026-11-17、α1 の A1/A2）。開発中は -dirty が付く。
-set(SGNANO_RELEASE_NAME "Alpha-4 Release Candidate 1 (2026.12)" CACHE STRING "product display name")
-set(SGNANO_RELEASE_ID "alpha4-2026.12-rc1" CACHE STRING "release ID")
+set(SGNANO_RELEASE_NAME "Alpha-4 Release Technology Preview 2026.12" CACHE STRING "product display name")
+set(SGNANO_RELEASE_ID "alpha4-2026.12" CACHE STRING "release ID")
 execute_process(COMMAND git rev-parse --short HEAD
                 WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
                 OUTPUT_VARIABLE SGNANO_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
