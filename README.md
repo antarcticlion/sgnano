@@ -47,14 +47,12 @@
 | **初回 `sgnano` 導入用（α3 一式＋S: 更新）**（S: 初期化あり） | [全体 UF2（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2) → [S: 更新（12.1）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.1/sgnano-alpha3-2026.12.1-s-update.zip) → [S: 更新（12.2）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-s-update.zip) → 上の α4 ファーム UF2 |
 | **テストアプリ一式・見本・IME 辞書** | [testapp zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-testapp.zip)・[見本（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip)・[IME 辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
 
-1. **初回**は BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **α3 の全体 UF2** をコピーします。**S: は初期化されます。**
-   設定やファイルは先にファイラーで USB メモリへ控えてください。初回は全体 UF2 のあと、外部ドライブからパッチ 1・パッチ 2 の `install.rb` を順に実行します。
-2. **パッチ 2 へ更新するとき**は、**ファーム UF2** を書き込み、**パッチ 2 の S: 更新**を外部ドライブから `install.rb` で入れます（`alpha3-2026.12.1` の S: 更新が入っている必要があります）。
-   ファームだけでは新しいシェルコマンドやマニュアルページは入りません。S: の設定やファイルは残ります。
-3. 日本語の漢字変換には **IME の辞書**が要ります。USB のドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
-4. Fumit のレイアウト・PDF と TrueType の見本には **IPA のフォント**が要ります（配布物には入っていません）。USB メモリに置き、
-   ファイラーのコンテキストメニュー「フォントをインストール」で入れてください。
-5. フォント ROM は α1・α2・α3 と同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
+1. **本流 `sgnano` を初回導入するとき**は、BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **α3 の全体 UF2** をコピーします（**S: は初期化されます**。設定やファイルは先に USB メモリへ控えてください）。続いて外部ドライブから `alpha3-2026.12.1` → `alpha3-2026.12.2` の S: 更新（`install.rb`）を順に適用し、最後に **α4 のファーム UF2** を書き込みます。
+2. **本流 `sgnano` を α3 パッチ 2 から α4 へ更新するとき**は、**α4 のファーム UF2** を書き込むだけで完了します（S: の設定・ファイル・フォント ROM はそのまま残ります）。外部ツール（`sgcc`・`sgas`・`make`・`iconv`・`bat`・`btop`・`cursesdemo`）は **bin zip** を外部ドライブのルート（`A:/bin/` 等）へ展開してください。
+3. **ヘッドレス `sgcore` を書き込むとき**は、ボードのチップと用途に合わせて **4 種の `sgcore` UF2**（RP2350A / RP2350B の通常版 2.5 MB 枠または言語無し軽量版 1.0 MB 枠）のいずれかを `RPI-RP2` へコピーします。初回起動時に残余フラッシュ全体が自動で `S:`（FAT12）にフォーマットされます。PSRAM 搭載ボードではシリアルシェルで `psram gp0`（WeAct 等）または `psram gp47`（Waveshare 等）を実行して `reboot` してください（詳しくは [`docs/sgcore_manual.md`](docs/sgcore_manual.md)）。
+4. 本流 `sgnano` で日本語の漢字変換を使うには **IME の辞書**が要ります。USB ドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
+5. Fumit のレイアウト・PDF と TrueType の見本には **IPA のフォント**が要ります（配布物には入っていません）。USB メモリに置き、ファイラーのコンテキストメニュー「フォントをインストール」で入れてください。
+6. フォント ROM は α1〜α4 で同じ（EmbFont16 v2.0）です。v1 の ROM では文字が出ません。
 
 SHA-256 は各 Release の `SHA256SUMS` にあります。
 
@@ -79,10 +77,10 @@ SHA-256 は各 Release の `SHA256SUMS` にあります。
 
 | フォルダ | 中身 |
 |---|---|
-| `src/`・`boards/`・`ld/`・`patches/`・`third_party/`・`tools/` | ファームウェア本体のソースコードとビルド一式（α3 から公開。組み方は [`docs/BUILDING.md`](docs/BUILDING.md)） |
-| `docs/` | 3 言語のコーディングガイド、SGX の ABI、`Machine` の対応表、キー操作の早見表、ジョブ管理の詳細（α3）、遠隔コマンド、ビルド手順、開発の記録（`docs/notes/`） |
+| `src/`・`sgcore/`・`boards/`・`ld/`・`patches/`・`third_party/`・`tools/` | 本流 `sgnano` およびヘッドレス `sgcore` ファームウェアのソースコードとビルド一式（組み方は [`docs/BUILDING.md`](docs/BUILDING.md)） |
+| `docs/` | `sgcore` マニュアル、`sgnano` システム詳細解説、3 言語のコーディングガイド、SGX の ABI（5.51）、`Machine` の対応表、CPU 別ガイド・`sgcc`/`sgas` マニュアル、実装仕様書（`docs/design/`）、ビルド手順、開発の記録（`docs/notes/`） |
 | `samples/` | mruby・MicroPython・SG BASIC の見本（3 言語で同じものがそろったテスト用アプリ、ベンチマーク、デモ） |
-| `sdk/sgx/` | C で外部実行ファイル（`.sgx`）を組むための SDK（ABI はα版の間に変わることがあります） |
+| `sdk/sgx/` | C で外部実行ファイル（`.sgx`）を組むための SDK（SGX ABI 5.51。5.x は後方互換の追加のみ） |
 | `apps/` | SGX の見本（`hello`）と CPU の計測 `cpubench`（α2 から。alpha2-2026.11.2 から 1 コア + 2 コア）。Doom と wav2mp3 のソースは別のリポジトリ（`sgnano_doomgeneric`・`sgnano_wav2mp3`） |
 | `hardware/` | C ボードのガーバーと KiCad のプロジェクト（回路図・基板、α2 から） |
 | `resources/bench/` | cpubench の負荷の曲（VGZ・MP3、CC BY-SA 4.0） |
@@ -161,7 +159,7 @@ C で組んだ外部実行ファイル（SGX）、PDF ビュアーやワープ�
 - **SGX ABI 5.47**（5.43〜5.47 の追加）。古い `5.x` のプログラムはそのまま動きます
 - 詳細は [α3 パッチ 2 のリリースノート](https://github.com/antarcticlion/sgnano/releases/tag/alpha3-2026.12.2) と [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) 第 12 章へ
 
-## 機能一覧（α3）
+## 機能一覧（α4）
 
 RP2350B の 1 チップ（Cortex-M33 x 2、SRAM 520KB）に、PSRAM 8MB とフラッシュ 16MB を足しただけの機械に入っているものです。
 ファームウェアだけで、OS・画面・音・USB・ファイルシステム・ネットワーク・3 つの言語・シェル・アプリまでを持ちます。
@@ -248,14 +246,14 @@ RP2350B の 1 チップ（Cortex-M33 x 2、SRAM 520KB）に、PSRAM 8MB とフ�
 | **mruby 4.0.0** | 正規表現（Onigmo）・`Set`・`Method`・`ObjectSpace`・`eval`・`binding`・`Data`・`JSON`・`Enumerator::Lazy`・`Bigint`・`Rational`・`Complex`・`require`。CRuby に近い `File` / `Dir` / `IO`、`Time`、REPL、`.mrb` へのコンパイル |
 | **MicroPython 1.29.0** | 倍精度（DCP）、`json` `io` `os` `hashlib` `binascii` `heapq` `cmath` `random` `framebuf` `socket` `fft`、`open()`・`import`、REPL |
 | **SG BASIC** | Microsoft BASIC に倣う。字句は flex・構文は bison、`.sgb` へのコンパイル |
-| `Machine`（3 言語で同じ） | 画面モード・FB とビットマップの描画・ローレゾ（BG・オブジェクト・Mode 7・ラスタ）・テキストの属性と位置・キー・マウス・パッド・タブレット・音とシーケンサーと音楽・ファイル・画像・フォント・書庫・**GPIO**・**PIO2**（命令メモリと SM をユーザーに開放）・ADC・MIDI・時刻 |
+| `Machine`（3 言語で同じ） | 画面モード・FB とビットマップの描画・ローレゾ（BG・オブジェクト・Mode 7・ラスタ）・テキストの属性と位置・キー・マウス・パッド・タブレット・音とシーケンサーと音楽・ファイル・画像・フォント・書庫・**GPIO**・**PIO**（本流は PIO2、`sgcore` は PIO0〜2 をユーザー開放）・**MCULink**・ADC・MIDI・時刻 |
 | **シェル sgsh** | **csh のサブセット**（変数・環境変数・`if` / `while` / `foreach` / `switch` / `goto`・別名・履歴・補完・`*?[]`）。**VT220 の上位互換の端末**、組み込みのコマンド 70 個（圧縮と書庫を含む）、リダイレクトとパイプ（**言語のプログラムを並列のパイプに**）、**OS/2 風のジョブ制御**（`start`・`detach`・`fg`・`bg`・`suspend`・`ends`・Ctrl-Z。同じ言語のプログラムを何本も同時に） |
 
 ### 外部実行ファイル（SGX）
 
-- C（C++ も）で組んだ `.sgx` を PSRAM に読み込み、RTOS のタスクとして走らせる。**再配置できる**ので何本でも同時に（最大 8 本・24 タスク）
-- ファームの機能を関数の表で使う（**SGX ABI 5.36**。5.x は追加だけで、古いプログラムもそのまま動く）: 画面・描画・ローレゾ・テキスト・入力・音・音楽・
-  ファイル・好きな位置から読む口・ブロックストア・タスクと同期・**Core 0 のタスク**・ほかのプログラムの spawn・ソケットと TLS・FFT・圧縮・IME・フォント・画像・GPIO / PIO2 / ADC / MIDI
+- C（C++ も）で組んだ `.sgx` を PSRAM（`sgcore` の SRAM 単体モードでは SRAM）に読み込み、RTOS のタスクとして走らせる。**再配置できる**ので何本でも同時に（最大 8 本・24 タスク）
+- ファームの機能を関数の表で使う（**SGX ABI 5.51**。5.x は追加だけで、古いプログラムもそのまま動く）: 画面・描画・ローレゾ・テキスト・入力・音・音楽・
+  ファイル・好きな位置から読む口・ブロックストア・タスクと同期・**Core 0 のタスク**・ほかのプログラムの spawn・ソケットと TLS・FFT・圧縮・IME・フォント・画像・C 標準関数とヒープ共有・`iconv`・GPIO / 複数 PIO / MCULink / ADC / MIDI
 - オーバーレイ、FB のページを作業場に借りる口、倍精度は DCP。**SDK は `sdk/sgx/`**（MIT）
 
 ### アプリ
@@ -266,8 +264,9 @@ RP2350B の 1 チップ（Cortex-M33 x 2、SRAM 520KB）に、PSRAM 8MB とフ�
 | **Fumit**（日本語ワープロ） | Scrivener に倣う。scene と binder、Markdown の簡易レイアウト、太字・斜体・コード・**ルビ**、**縦書き**（縦中横）、文字一覧、**PDF の書き出し**（選べるベクタの文字・フォントのサブセット） |
 | **SGCALC**（表計算） | 数式・書式・グラフ。**mruby / MicroPython / SG BASIC のマクロ** |
 | **SGNO TRACKER** | 4 トラックのトラッカー。SMF の読み込み |
+| **開発ツール・エミュレータ** | 自前 C99 コンパイラ `sgcc`（M33 / x86 / 6502 / Z80 / 68000、`-O0`/`-O1`/`-Os`）・アセンブラ `sgas`・`make`・`iconv`・5 CPU 実行環境 `comrun`（`cpuguess`） |
+| **TUI・道具** | `btop`（両コア負荷グラフ）・`bat`・`vdiff`・`less`・`man`・`defrag`・`enfrag`（S:）・`mem`・`ps`・`more`・`cpubench`（Dhrystone・Linpack を画面と音の負荷の下で、1 コア / 2 コア） |
 | プレイヤーと変換 | `mplay`（MP3 / OGG / WAV）・`vgmplay`・`sidplay`（C64 の SID）・`smf2vgm`・`wav2mp3` |
-| 道具 | `defrag`・`enfrag`（S:）・`mem`・`ps`・`more`・`cpubench`（Dhrystone・Linpack を画面と音の負荷の下で、1 コア / 2 コア） |
 | 見本 | 画面モード 0〜9 のテスト用アプリを **4 つの言語（Ruby・Python・BASIC・C）でそろえたもの**、jumps（横スクロールのゲーム）、将棋、TrueType のデモ、オブジェクトの回転のデモ、BG 4 面のデモ |
 | 別のリポジトリ | **Doom**（`DOOM.SGX`、Freedoom、BGM は OPL2）・**POV-Ray 3.7** |
 
@@ -281,7 +280,7 @@ RP2350B の 1 チップ（Cortex-M33 x 2、SRAM 520KB）に、PSRAM 8MB とフ�
 
 ## CPU の計測（cpubench、alpha2-2026.11.2）
 
-α3 の値は全件の試しで取り直します。以下は α2 パッチ 2 の値です。
+参考値として、α2 パッチ 2（`alpha2-2026.11.2`）での実測値を載せています。
 
 
 [`apps/cpubench`](apps/cpubench/) で、画面モードと音楽の負荷の下で Dhrystone 2.1 と Linpack（n = 100）を測った結果です
@@ -334,7 +333,7 @@ USB メモリの `<ドライブ>:/SoundFonts/` に置いてください（S: の
 
 | リポジトリ | 中身 | ライセンス |
 |---|---|---|
-| [`antarcticlion/sgnano`](https://github.com/antarcticlion/sgnano) | このリポジトリ。ファームのバイナリ（UF2）・文書・見本・SGX の SDK・基板データ | バイナリは無償配布、SDK と見本は MIT、文書は CC BY-SA 4.0、基板は CERN-OHL-P-2.0 |
+| [`antarcticlion/sgnano`](https://github.com/antarcticlion/sgnano) | このリポジトリ。本流 `sgnano` および `sgcore` のソースコード・バイナリ（UF2）・文書・見本・SGX の SDK・基板データ | ファームウェアソース・SDK と見本は MIT、バイナリは無償配布、文書は CC BY-SA 4.0、基板は CERN-OHL-P-2.0 |
 | [`antarcticlion/EmbFont16`](https://github.com/antarcticlion/EmbFont16) | フォント ROM の形式・ビルダー（v2.0、57,404 字） | MIT（字形は GNU Unifont などのライセンス） |
 | [`antarcticlion/sgnano_remote`](https://github.com/antarcticlion/sgnano_remote) | PC からファイルを管理・シリアル操作する道具（v0.2.0。**デバッグプローブ等の UART が必須**。2 画面ファイラー＋ZMODEM＋VT220/EmbFont16 シリアルコンソールタブ。`sgnano` / `sgcore` 両対応。起動バナーの星はこのアイコン） | MIT |
 | [`antarcticlion/M33BEATOS`](https://github.com/antarcticlion/M33BEATOS) | RP2350（Cortex-M33）専用のリアルタイム OS（1 コア / 2 コア SMP、tickless、遅延 FP/DCP 保存、QMI 関所。`sgcore` の SMP カーネルとして採用） | MIT |
