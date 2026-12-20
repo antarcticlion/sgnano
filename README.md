@@ -20,6 +20,10 @@
 - **PSRAM なし（SRAM 単体）にも対応**: PSRAM の CS ピンはファームを分けず `sgcore.cfg`（`psram` コマンド）で指定します。PSRAM 非搭載ボードでもそのまま起動し、通常版（空き 278 KB 連続）・言語無し版（空き 297 KB 連続）ともに実用的に動作します。
 - 詳しくは [`docs/sgcore_manual.md`](docs/sgcore_manual.md)（[PDF 版](docs/sgcore_manual.pdf)）を参照してください。
 
+![sgcore の動作例（RP2350A ボード単体＋デバッグプローブ）](images/sgcore_board.jpg)
+
+*`sgcore` の実機動作例。PSRAM 非搭載の市販 RP2350A ボード単体とデバッグプローブ（UART / SWD）だけの最小構成で、2 コア SMP シェル・3 言語・SGX が動作します。*
+
 ## sgnano_remote（PC 側管理・シリアルコンソールアプリ）
 
 [**`sgnano_remote`**](https://github.com/antarcticlion/sgnano_remote) は、`sgnano` および `sgcore` を PC（Windows 10/11 x64・Linux）から UART 経由で操作するための Qt6 デスクトップアプリです。
