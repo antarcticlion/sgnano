@@ -71,6 +71,8 @@
 | `sgcore-alpha4-2026.12-nolang-rp2350a.uf2` | ヘッドレス `sgcore` 言語無し軽量版（RP2350A / RP2354、SGX 専用、1.0 MB 枠） |
 | `sgcore-alpha4-2026.12-nolang-rp2350b.uf2` | ヘッドレス `sgcore` 言語無し軽量版（RP2350B、SGX 専用、1.0 MB 枠） |
 | `sgnano-alpha4-2026.12-bin.zip` | 外部開発ツール・TUI（`bin/`: `sgcc.sgx`・`sgas.sgx`・`make.sgx`・`iconv.sgx`・`bat.sgx`・`btop.sgx`・`cursesdemo.sgx`） |
+| `sgnano-alpha4-2026.12-samples.zip` | 3 言語（mruby / MicroPython / SG BASIC）見本プログラム一式 |
+| `sgnano-alpha4-2026.12-testapp.zip` | テストアプリ一式（外部ドライブの `A:/testapp/` 展開用、SGX 48 本を α4 ビルドへ更新済み） |
 | `sgnano-alpha4-2026.12-docs.zip` | 文書一式（`sgcore_manual.pdf`・`sgnano_architecture_guide.pdf`・`sgx_abi.pdf` 5.51・各種ガイド・設計仕様・マニュアルページ・`LICENSE`/`LICENSES/`） |
 | `sgnano-alpha4-2026.12-sdk.zip` | SGX SDK 一式（ABI 5.51、`sgcurses`・`iconv` を含む） |
 | `SHA256SUMS` / `manifest.json` | 配布物の SHA-256 ハッシュとメタデータ |
