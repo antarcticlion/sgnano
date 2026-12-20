@@ -63,7 +63,9 @@
 
 | ファイル | 中身 |
 |---|---|
+| `sgnano-alpha4-2026.12-full.uf2` | **本流 `sgnano` 全体 UF2**（ファーム＋最新 `S:` システムドライブ＋EmbFont16 v2.0 フォント ROM のフルセット。初回導入向け・S: は初期化されます） |
 | `sgnano-alpha4-2026.12-firmware.uf2` | 本流 `sgnano` ファームウェア本体（S: とフォント ROM は残ります） |
+| `sgnano-alpha4-2026.12-system-font.uf2` | 本流 `sgnano` 後半 8 MB（`S:` 4 MB ＋ EmbFont16 v2.0 フォント ROM 4 MB） |
 | `sgcore-alpha4-2026.12-rp2350a.uf2` | ヘッドレス `sgcore` 通常版（RP2350A、3 言語あり、2.5 MB 枠） |
 | `sgcore-alpha4-2026.12-rp2350b.uf2` | ヘッドレス `sgcore` 通常版（RP2350B、3 言語あり、2.5 MB 枠） |
 | `sgcore-alpha4-2026.12-nolang-rp2350a.uf2` | ヘッドレス `sgcore` 言語無し軽量版（RP2350A / RP2354、SGX 専用、1.0 MB 枠） |

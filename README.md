@@ -38,16 +38,17 @@
 
 | 何を入れるか | ファイル |
 |---|---|
+| **α4 本流 `sgnano` 全体（フルセット）**（初回・S: とフォント ROM もまとめて入れる。**S: は初期化されます**） | [全体 UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-full.uf2) |
 | **α4 本流 `sgnano` ファームだけ**（S: とフォントは残る） | [ファーム UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-firmware.uf2) |
+| **α4 本流 `sgnano` S: とフォント ROM**（後半 8 MB だけ書き換えるとき） | [S: とフォント UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-system-font.uf2) |
 | **ヘッドレス `sgcore` 通常版**（3 言語あり・2.5 MB 枠） | [RP2350A UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-rp2350a.uf2)・[RP2350B UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-rp2350b.uf2) |
 | **ヘッドレス `sgcore` 言語無し軽量版**（SGX 専用・1.0 MB 枠・RP2354 対応） | [RP2350A UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-nolang-rp2350a.uf2)・[RP2350B UF2](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgcore-alpha4-2026.12-nolang-rp2350b.uf2) |
 | **外部ツール・TUI**（`sgcc`・`sgas`・`make`・`iconv`・`bat`・`btop`・`cursesdemo`、外部ドライブの `bin/` 用） | [bin zip](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-bin.zip) |
 | **文書・SDK（zip）**（ABI 5.51、`sgcore_manual.pdf`・詳細解説を含む） | [文書](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-docs.zip)・[SDK](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/sgnano-alpha4-2026.12-sdk.zip) |
 | **ハッシュ・マニフェスト** | [SHA256SUMS](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/SHA256SUMS)・[manifest.json](https://github.com/antarcticlion/sgnano/releases/download/alpha4-2026.12/manifest.json) |
-| **初回 `sgnano` 導入用（α3 一式＋S: 更新）**（S: 初期化あり） | [全体 UF2（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-full.uf2) → [S: 更新（12.1）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.1/sgnano-alpha3-2026.12.1-s-update.zip) → [S: 更新（12.2）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-s-update.zip) → 上の α4 ファーム UF2 |
 | **テストアプリ一式・見本・IME 辞書** | [testapp zip](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12.2/sgnano-alpha3-2026.12.2-testapp.zip)・[見本（α3）](https://github.com/antarcticlion/sgnano/releases/download/alpha3-2026.12/sgnano-alpha3-2026.12-samples.zip)・[IME 辞書](https://github.com/antarcticlion/sgnano/releases/download/alpha1-2026.11/sgnano-alpha1-2026.11-ime-dict.zip) |
 
-1. **本流 `sgnano` を初回導入するとき**は、BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **α3 の全体 UF2** をコピーします（**S: は初期化されます**。設定やファイルは先に USB メモリへ控えてください）。続いて外部ドライブから `alpha3-2026.12.1` → `alpha3-2026.12.2` の S: 更新（`install.rb`）を順に適用し、最後に **α4 のファーム UF2** を書き込みます。
+1. **本流 `sgnano` を初回導入するとき（または S: も丸ごと新しくするとき）**は、BOOTSEL を押しながら USB を PC につなぎ、出てきた `RPI-RP2` に **α4 の全体 UF2**（`sgnano-alpha4-2026.12-full.uf2`）をコピーするだけです。ファーム本体・最新 `S:`（POSIX コマンド・マニュアルページ・62 言語ロケール）・EmbFont16 v2.0 フォント ROM が一括で入ります（**S: は初期化されます**。既存の設定やファイルは先に USB メモリへ控えてください）。
 2. **本流 `sgnano` を α3 パッチ 2 から α4 へ更新するとき**は、**α4 のファーム UF2** を書き込むだけで完了します（S: の設定・ファイル・フォント ROM はそのまま残ります）。外部ツール（`sgcc`・`sgas`・`make`・`iconv`・`bat`・`btop`・`cursesdemo`）は **bin zip** を外部ドライブのルート（`A:/bin/` 等）へ展開してください。
 3. **ヘッドレス `sgcore` を書き込むとき**は、ボードのチップと用途に合わせて **4 種の `sgcore` UF2**（RP2350A / RP2350B の通常版 2.5 MB 枠または言語無し軽量版 1.0 MB 枠）のいずれかを `RPI-RP2` へコピーします。初回起動時に残余フラッシュ全体が自動で `S:`（FAT12）にフォーマットされます。PSRAM 搭載ボードではシリアルシェルで `psram gp0`（WeAct 等）または `psram gp47`（Waveshare 等）を実行して `reboot` してください（詳しくは [`docs/sgcore_manual.md`](docs/sgcore_manual.md)）。
 4. 本流 `sgnano` で日本語の漢字変換を使うには **IME の辞書**が要ります。USB ドライブのルートに `SgnanoIME/` ごと置いてください（S: の 4MB には入りません）。
