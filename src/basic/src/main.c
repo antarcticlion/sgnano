@@ -396,18 +396,21 @@ int sgbasic_main(int argc, char **argv) {
         return 2;
     }
     { // COMMAND$: プログラムの後ろの語を空白でつなぐ
-        char cmdline[BASIC_MAX_STR + 1];
-        size_t cl = 0;
-        cmdline[0] = 0;
-        for (int i = 0; ((i < ncmd) && (cl < BASIC_MAX_STR)); (i++)) {
-            if (i)
-                cmdline[(cl++)] = ' ';
-            for (const char *p = cmd_args[i]; ((*p) && (cl < BASIC_MAX_STR));
-                 (p++))
-                cmdline[(cl++)] = (*p);
-            cmdline[cl] = 0;
+        char *cmdline = (char *)malloc(BASIC_MAX_STR + 1u);
+        if (cmdline) {
+            size_t cl = 0;
+            cmdline[0] = 0;
+            for (int i = 0; ((i < ncmd) && (cl < BASIC_MAX_STR)); (i++)) {
+                if (i)
+                    cmdline[(cl++)] = ' ';
+                for (const char *p = cmd_args[i];
+                     ((*p) && (cl < BASIC_MAX_STR)); (p++))
+                    cmdline[(cl++)] = (*p);
+                cmdline[cl] = 0;
+            }
+            vm_set_command_line(cmdline);
+            free(cmdline);
         }
-        vm_set_command_line(cmdline);
     }
 
     SgTarget *target =
@@ -418,31 +421,40 @@ int sgbasic_main(int argc, char **argv) {
 #else
         sg_target_posix();
 #endif
-    VM vm;
-    vm_init((&vm), target);
+    VM *vm = (VM *)malloc(sizeof(*vm));
+    if ((!vm)) {
+        printf("%s: out of memory\n", SG_BASIC_NAME);
+        free(eval_buf);
+        return 1;
+    }
+    vm_init(vm, target);
     Program *program = program_new();
-    CompilerHost host = {program, (&vm), false};
-    compiler_install_host((&vm), (&host));
+    CompilerHost host = {program, vm, false};
+    compiler_install_host(vm, (&host));
 
     if ((target->text_width && (target->text_width(target->ctx) > 0)))
-        vm.width = target->text_width(target->ctx);
+        vm->width = target->text_width(target->ctx);
     // -e / -c はバナーを出さない。-i はこれから対話するので、-q でなければ出す
-    vm.quiet = (((quiet_opt ||
+    vm->quiet = (((quiet_opt ||
                   ((!interactive_opt) && ((eval_buf != NULL) || check_opt))) ||
                  (!target->is_tty(target->ctx))));
-    vm.long_errors = false;
+    vm->long_errors = false;
     for (int i = 1; (i < argc); (i++))
         if ((!strcmp(argv[i], "--long-errors")))
-            vm.long_errors = true;
+            vm->long_errors = true;
     for (int i = 1; (i < argc); (i++)) {
         if (((!strcmp(argv[i], "-w")) || (!strcmp(argv[i], "--width")))) {
             char *end = NULL;
             long w = strtol(argv[(i + 1)], (&end), 10);
             if (((((!end) || (*end)) || (w < 16)) || (w > 4096))) {
                 printf("%s: invalid width\n", argv[0]);
+                free(eval_buf);
+                program_free(program);
+                vm_destroy(vm);
+                free(vm);
                 return 2;
             }
-            vm.width = (int)w;
+            vm->width = (int)w;
         }
     }
 
@@ -453,26 +465,32 @@ int sgbasic_main(int argc, char **argv) {
     if (compile_opt) {
         if ((!loadfile)) {
             printf("%s: -C requires a program file\n", argv[0]);
+            free(eval_buf);
+            program_free(program);
+            vm_destroy(vm);
+            free(vm);
             return 2;
         }
-        int rc = compile_mode(program, (&vm), loadfile, output);
+        int rc = compile_mode(program, vm, loadfile, output);
+        free(eval_buf);
         program_free(program);
-        vm_destroy((&vm));
+        vm_destroy(vm);
+        free(vm);
         return rc;
     }
 
-    if ((!vm.quiet)) {
-        vm_puts((&vm), SG_BASIC_BANNER);
+    if ((!vm->quiet)) {
+        vm_puts(vm, SG_BASIC_BANNER);
         if (((!eval_buf) && (!loadfile)))
-            vm_ready((&vm));
+            vm_ready(vm);
     }
 
     int rc = 0;
     bool have_program = false;
     if (eval_buf) {
-        if ((setjmp(vm.error_jmp) != 0)) {
-            vm_show_error((&vm));
-            vm_recover((&vm));
+        if ((setjmp(vm->error_jmp) != 0)) {
+            vm_show_error(vm);
+            vm_recover(vm);
             rc = 1;
             goto done;
         }
@@ -482,18 +500,18 @@ int sgbasic_main(int argc, char **argv) {
             goto done;
         }
         if ((!check_opt)) {
-            Code *code = compiler_compile(program, (&vm));
-            vm_set_code((&vm), code);
+            Code *code = compiler_compile(program, vm);
+            vm_set_code(vm, code);
         }
         have_program = true;
     } else if (loadfile) {
-        if ((setjmp(vm.error_jmp) != 0)) {
-            vm_show_error((&vm));
-            vm_recover((&vm));
+        if ((setjmp(vm->error_jmp) != 0)) {
+            vm_show_error(vm);
+            vm_recover(vm);
             rc = 1;
             goto done;
         }
-        if ((!load_startup(program, (&vm), loadfile))) {
+        if ((!load_startup(program, vm, loadfile))) {
             printf("%s: cannot load %s\n", SG_BASIC_NAME, loadfile);
             rc = 1;
             goto done;
@@ -503,41 +521,42 @@ int sgbasic_main(int argc, char **argv) {
 
     if (check_opt) {
         if (eval_buf) {
-            if ((setjmp(vm.error_jmp) != 0)) {
-                vm_show_error((&vm));
+            if ((setjmp(vm->error_jmp) != 0)) {
+                vm_show_error(vm);
                 rc = 1;
                 goto done;
             }
-            (void)compiler_compile(program, (&vm));
+            (void)compiler_compile(program, vm);
         }
         printf("Syntax OK\n");
         goto done;
     }
 
     if (have_program) {
-        double start = monotonic_seconds((&vm));
-        bool ran = vm_run((&vm), true);
-        double elapsed = ((monotonic_seconds((&vm)) - start));
-        if ((ran && vm.normal_end)) {
-            if ((vm.out_col != 0))
-                vm_newline((&vm));
-            vm_printf((&vm), "EXECUTION TIME: %.3f SEC\n", elapsed);
+        double start = monotonic_seconds(vm);
+        bool ran = vm_run(vm, true);
+        double elapsed = ((monotonic_seconds(vm) - start));
+        if ((ran && vm->normal_end)) {
+            if ((vm->out_col != 0))
+                vm_newline(vm);
+            vm_printf(vm, "EXECUTION TIME: %.3f SEC\n", elapsed);
         }
         if (interactive_opt) {
-            if ((!vm.quiet))
-                vm_ready((&vm));
-            rc = direct_loop((&vm), program, (&host));
+            if ((!vm->quiet))
+                vm_ready(vm);
+            rc = direct_loop(vm, program, (&host));
         } else {
-            files_close_all((&vm));
+            files_close_all(vm);
         }
     } else {
-        rc = direct_loop((&vm), program, (&host));
+        rc = direct_loop(vm, program, (&host));
     }
 
 done:
     free(eval_buf);
     program_free(program);
-    vm_destroy((&vm));
+    vm_destroy(vm);
+    free(vm);
     return rc;
 }
 

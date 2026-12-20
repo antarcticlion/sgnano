@@ -119,19 +119,43 @@ typedef enum {
 } fix_kind_t;
 
 typedef struct {
-    fix_kind_t kind;
+    fix_kind_t kind : 8;
+    int8_t line;
+    int16_t chunk;          // スクリプト配置時の断片番号（-1 = 固定番地）
     uint32_t off;
-    char *sym;
+    char *sym; // c->names の中
     int32_t addend;
-    int line;
-    int chunk;          // スクリプト配置時の断片番号（-1 = 固定番地）
     uint32_t chunk_off;
 } fix_t;
+#define FIX_BLK 256 // 伸ばすときに写さないよう、塊で足していく
 
 typedef struct {
     char name[48];
     const sgcc_node_t *node; // switch の case/default
 } sw_label_t;
+
+typedef struct { // -O1 / -Os の飛び越し
+    uint32_t at;   // 命令の場所
+    uint32_t to;   // 飛び先
+    int label;
+    uint8_t kind;  // 0 = 無条件、1 = 条件つき、2 = 表の中の番地、3 = 消した
+    uint8_t now;   // いまの長さ
+    uint8_t cc;
+    bool ret;      // 飛び先が RET
+} zo_j_t;
+typedef struct {
+    const char *name;
+    const void *node;
+    int label;
+} zo_key_t;
+typedef struct { // 関数ごと
+    char frame[16];   // 置き場の記号
+    char label[16];   // 引数をレジスタで受ける入り口
+    const char *fast; // 呼ぶときの名前
+    int args;         // 引数のバイト数
+    int fp, va;       // 置き場の中の、スタックの番地と可変長の引数の番地
+    int extra;        // スタックに取る大きさ
+} zo_name_t;
 
 typedef struct {
     const sgcc_unit_t *unit;
@@ -142,8 +166,9 @@ typedef struct {
     buf_t img;
     sym_t *syms;
     int n_syms, cap_syms;
-    fix_t *fixes;
-    int n_fixes, cap_fixes;
+    fix_t **fix_blk;
+    int n_fixes, n_fix_blk;
+    sgcc_intern_t names; // fixup の記号の名前
 
     // リンカースクリプト（-T）のときの断片管理
     bool link_mode;
@@ -181,7 +206,33 @@ typedef struct {
     bool need_strlen, need_strcmp, need_strcpy, need_strncpy;
     bool need_memcpy_func, need_memset, need_memcmp;
     bool need_gfx;
+    bool need_bdos; // __sgcc_bdos（libc の CP/M 呼び出し。2026-12-18）
     sgcc_vm_t *vm;
+
+    // ---- -O1 / -Os（sgcc_z80_opt.inc）----
+    int opt;
+    sgcc_plan_t *plan;  // NULL なら -O0
+    zo_name_t *zname;
+    uint32_t zneed[2];  // 要る補助ルーチン
+    uint32_t *zol;      // 札の番地
+    int n_zol, cap_zol;
+    zo_j_t *zoj;        // 飛び越し
+    int n_zoj, cap_zoj;
+    zo_key_t *zok;      // goto・case の札
+    int n_zok, cap_zok;
+    uint32_t *zk;       // 32 ビットの定数
+    int n_zk, cap_zk;
+    int zbrk[64], zcont[64];
+    const char *zfsym;  // いまの関数の置き場
+    int zfp_off, zva_off;
+    bool zbare;         // 出口は RET だけ
+    uint32_t zdead_at;  // ここまで来ない（無条件に飛んだ直後）
+    uint32_t zcall_at;  // CALL の直後
+    uint32_t zaz_at;    // A の値で Z フラグが立っている所
+    uint32_t zhl_at;    // HL の中身が分かっている所
+    uint8_t zhl_k, zhl_size;
+    int32_t zhl_v;
+    const char *zhl_sym;
 } tz80_ctx_t;
 
 static void *xmalloc(size_t n) {
@@ -273,25 +324,29 @@ static sym_t *sym_find(tz80_ctx_t *c, const char *name) {
     return NULL;
 }
 
+static fix_t *fix_at(const tz80_ctx_t *c, int i) {
+    return &c->fix_blk[i / FIX_BLK][i % FIX_BLK];
+}
+
 static void fix_add(tz80_ctx_t *c, fix_kind_t kind, uint32_t off,
                     const char *sym, int32_t addend) {
-    if (c->n_fixes >= c->cap_fixes) {
-        int nc = c->cap_fixes ? c->cap_fixes * 2 : 128;
-        fix_t *nf = (fix_t *)realloc(c->fixes, (size_t)nc * sizeof(fix_t));
-        if (!nf) {
+    if (c->n_fixes >= (c->n_fix_blk * FIX_BLK)) {
+        fix_t **const nb = (fix_t **)realloc(c->fix_blk, ((size_t)c->n_fix_blk + 1u) * sizeof(*nb));
+        if (nb != NULL) c->fix_blk = nb;
+        fix_t *const blk = (nb != NULL) ? (fix_t *)malloc(FIX_BLK * sizeof(fix_t)) : NULL;
+        if (blk == NULL) {
             tz80_err(c->diag, 0, "Z80: out of memory");
             return;
         }
-        c->fixes = nf;
-        c->cap_fixes = nc;
+        c->fix_blk[c->n_fix_blk++] = blk;
     }
-    fix_t *f = &c->fixes[c->n_fixes++];
+    fix_t *f = fix_at(c, c->n_fixes++);
     f->kind = kind;
     f->off = off;
-    f->sym = xstrdup(sym);
+    f->sym = sgcc_intern(&c->names, sym);
     f->addend = addend;
     f->line = 0;
-    f->chunk = c->cur_chunk;
+    f->chunk = (int16_t)c->cur_chunk;
     f->chunk_off = (c->cur_chunk >= 0 && c->cur_chunk < c->n_chunks)
         ? off - c->chunk_old[c->cur_chunk] : off;
 }
@@ -734,7 +789,7 @@ static void emit_convert(tz80_ctx_t *c, const sgcc_type_t *from,
     }
     if (to->kind == TY_BOOL) {
         emit_test_zero(c, fs);
-        emit_bool_from_flags(c, OP_BEQ, 1);
+        emit_bool_from_flags(c, OP_BNE, 1);
         return;
     }
     if (ts <= fs) return; // 切り詰めは下位バイトをそのまま使う
@@ -890,6 +945,7 @@ static void mark_builtin(tz80_ctx_t *c, const char *name) {
     else if (strcmp(name, "memset") == 0) c->need_memset = true;
     else if (strcmp(name, "memcmp") == 0) c->need_memcmp = true;
     else if (is_gfx_name(name)) c->need_gfx = true;
+    else if (strcmp(name, "__sgcc_bdos") == 0) c->need_bdos = true;
 }
 static bool is_builtin_name(const char *name) {
     return strcmp(name, "putchar") == 0 || strcmp(name, "puts") == 0 ||
@@ -898,7 +954,8 @@ static bool is_builtin_name(const char *name) {
            strcmp(name, "strlen") == 0 || strcmp(name, "strcmp") == 0 ||
            strcmp(name, "strcpy") == 0 || strcmp(name, "strncpy") == 0 ||
            strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0 ||
-           strcmp(name, "memcmp") == 0 || is_gfx_name(name);
+           strcmp(name, "memcmp") == 0 || is_gfx_name(name) ||
+           strcmp(name, "__sgcc_bdos") == 0;
 }
 
 static void gen_call(tz80_ctx_t *c, const sgcc_node_t *n) {
@@ -909,7 +966,7 @@ static void gen_call(tz80_ctx_t *c, const sgcc_node_t *n) {
     }
     /* 64 ビット整数の補助関数は固定の ZP_ARGS で引数を渡す（呼び出しの大きさを抑える） */
     if (!indirect && n->func_name && strncmp(n->func_name, "__sgcc_ll_", 10) == 0 &&
-        !c->object_mode && !(c->vm && c->vm->ndescs > 0)) {
+        !c->object_mode && (c->plan == NULL) && !(c->vm && c->vm->ndescs > 0)) {
         /* 引数を先に全部評価してハードウェアスタックへ退避する。途中の引数の評価が
          * 別の __sgcc_ll_* 呼び出しを含んでも ZP_ARGS を壊さないようにする。 */
         int total = 0;
@@ -2071,6 +2128,26 @@ static void emit_builtin_exit(tz80_ctx_t *c, const char *name) {
     e_rts(c);
 }
 
+// int __sgcc_bdos(int func, void *arg): CP/M の BDOS を 1 回呼ぶ（C=func、DE=arg、CALL 5）。
+// 戻り値は A を 0 拡張したもの。libc（sgcc_libc_rt.inc）のファイル入出力と malloc の
+// 下回り。2026-12-18（E-1）
+static void emit_bdos_builtin(tz80_ctx_t *c) {
+    if (user_defines_func(c, "__sgcc_bdos")) return;
+    sym_define(c, "__sgcc_bdos", c->img.len);
+    e_ld_hl_zp(c, ZP_SP);           // HL = 引数並び（func、arg の順に 2 バイトずつ）
+    b8(&c->img, 0x4Eu);             // LD C,(HL)
+    b8(&c->img, 0x23u);             // INC HL
+    b8(&c->img, 0x23u);             // INC HL
+    b8(&c->img, 0x5Eu);             // LD E,(HL)
+    b8(&c->img, 0x23u);             // INC HL
+    b8(&c->img, 0x56u);             // LD D,(HL)
+    b8(&c->img, 0xCDu); b8(&c->img, 0x05u); b8(&c->img, 0x00u); // CALL 5
+    b8(&c->img, 0x6Fu);             // LD L,A
+    b8(&c->img, 0x26u); b8(&c->img, 0x00u); // LD H,0
+    e_st_hl_zp(c, ZP_RES);
+    e_rts(c);
+}
+
 static void emit_gfx_builtins(tz80_ctx_t *c) {
     static const struct {
         const char *name;
@@ -2222,7 +2299,24 @@ static void emit_setjmp_helpers(tz80_ctx_t *c) {
     e_rts(c);
 }
 
+// 呼ばずに番地だけ取った組み込み（関数ポインタの初期値や代入）にも印を付ける
+static void mark_addr_taken(tz80_ctx_t *c) {
+    for (int i = 0; i < c->n_fixes; i++) {
+        if ((fix_at(c, i)->sym != NULL) && !user_defines_func(c, fix_at(c, i)->sym)) {
+            mark_builtin(c, fix_at(c, i)->sym);
+        }
+    }
+    for (const sgcc_obj_t *g = c->unit->globals; g != NULL; g = g->next) {
+        for (const sgcc_greloc_t *r = g->init_relocs; r != NULL; r = r->next) {
+            if ((r->sym_name != NULL) && !user_defines_func(c, r->sym_name)) {
+                mark_builtin(c, r->sym_name);
+            }
+        }
+    }
+}
+
 static void emit_runtime_helpers(tz80_ctx_t *c) {
+    mark_addr_taken(c);
     emit_setjmp_helpers(c);
     if (c->vm && c->vm->ndescs > 0) emit_vm_runtime_helpers(c);
     if (c->need_cmp) emit_helper_cmp(c);
@@ -2258,6 +2352,7 @@ static void emit_runtime_helpers(tz80_ctx_t *c) {
     if (c->need_memset) emit_builtin_memset(c);
     if (c->need_memcmp) emit_builtin_memcmp(c);
     if (c->need_gfx) emit_gfx_builtins(c);
+    if (c->need_bdos) emit_bdos_builtin(c);
     if (c->need_exit) emit_builtin_exit(c, "exit");
     if (c->need_abort) emit_builtin_exit(c, "abort");
     emit_builtin_stubs(c);
@@ -2585,7 +2680,7 @@ static void emit_function(tz80_ctx_t *c, sgcc_obj_t *fn) {
         }
         plist[np++] = p;
     }
-    bool fast_args = strncmp(fn->name, "__sgcc_ll_", 10) == 0;
+    const bool fast_args = ((c->plan == NULL) && (strncmp(fn->name, "__sgcc_ll_", 10) == 0));
     int arg_off = 0;
     for (int i = 0; i < np; i++) {
         const sgcc_obj_t *po = plist[np - 1 - i]; // 宣言順の i 番目
@@ -2633,6 +2728,8 @@ static void emit_function(tz80_ctx_t *c, sgcc_obj_t *fn) {
     e_rts(c);
 }
 
+#include "sgcc_z80_opt.inc"
+
 // ---- 使われていない static 関数を出さない（ヘッダの実装を小さく保つ）----
 typedef struct {
     const sgcc_unit_t *unit;
@@ -2655,7 +2752,8 @@ static bool reach_has(const reach_t *r, const char *name) {
 }
 static void reach_mark(reach_t *r, const char *name) {
     if (!name || !*name || reach_has(r, name)) return;
-    if (!find_defined_func(r->unit, name)) return;
+    const sgcc_obj_t *const fn = find_defined_func(r->unit, name);
+    if (fn == NULL) return;
     if (r->n >= r->cap) {
         int nc = r->cap ? r->cap * 2 : 64;
         const char **na = (const char **)realloc(r->names, (size_t)nc * sizeof(char *));
@@ -2663,7 +2761,7 @@ static void reach_mark(reach_t *r, const char *name) {
         r->names = na;
         r->cap = nc;
     }
-    r->names[r->n++] = name;
+    r->names[r->n++] = fn->name; // 節の名前は先に返されるので、関数の側の名前を持つ
 }
 static void reach_walk(reach_t *r, const sgcc_node_t *n) {
     if (!n) return;
@@ -2687,7 +2785,7 @@ static void build_reach(const sgcc_unit_t *u, reach_t *r, bool all_globals) {
     if (u->reach_roots) {
         for (int i = 0; i < u->n_reach_roots; i++) reach_mark(r, u->reach_roots[i]);
     } else {
-        reach_mark(r, "main");
+        reach_mark(r, u->args_wrapper ? "__sgcc_start_main" : "main");
         for (sgcc_obj_t *g = u->globals; g; g = g->next) {
             if (g->is_func && g->is_defined && !g->is_static &&
                 (all_globals || strncmp(g->name, "__sgcc_", 7) != 0))
@@ -2715,7 +2813,7 @@ static void build_reach(const sgcc_unit_t *u, reach_t *r, bool all_globals) {
 }
 
 // ---- 起動コード・データ配置・出力 ----
-static void emit_startup(tz80_ctx_t *c, int main_arg_total) {
+static void emit_startup(tz80_ctx_t *c, int main_arg_total, const char *callee) {
     sym_define(c, "__start", c->img.len);
     // ハードウェアスタックとソフトウェアスタックを分けて置く。
     b8(&c->img, 0x31u); emit_abs16(c, "__hw_stack_top", 0); // LD SP,...
@@ -2730,7 +2828,7 @@ static void emit_startup(tz80_ctx_t *c, int main_arg_total) {
             b8(&c->img, 0x23u); // INC HL
         }
     }
-    emit_jsr(c, "main");
+    emit_jsr(c, callee);
     if (main_arg_total > 0) emit_sp_add(c, (uint16_t)main_arg_total);
     // CP/M の BDOS 0 番で終了する
     b8(&c->img, 0x0Eu); b8(&c->img, 0x00u); // LD C,0
@@ -2740,7 +2838,7 @@ static void emit_startup(tz80_ctx_t *c, int main_arg_total) {
 
 static bool resolve_all_fixups(tz80_ctx_t *c) {
     for (int i = 0; i < c->n_fixes; i++) {
-        fix_t *f = &c->fixes[i];
+        fix_t *f = fix_at(c, i);
         sym_t *s = sym_find(c, f->sym);
         if ((!s || !s->defined) && f->sym) {
             const char *alias = NULL;
@@ -2873,7 +2971,7 @@ static bool emit_linked_z80(tz80_ctx_t *c, const char *out_path) {
         memcpy(buf + (ch->vma - 0x0100u), c->img.data + old, ch->size);
     }
     for (int i = 0; i < c->n_fixes; i++) {
-        fix_t *f = &c->fixes[i];
+        fix_t *f = fix_at(c, i);
         uint32_t addr = 0;
         bool found = z80_lookup_addr(c, f->sym, &addr);
         if (!found && f->sym) {
@@ -2952,10 +3050,12 @@ static bool emit_linked_z80(tz80_ctx_t *c, const char *out_path) {
 
 static void free_z80_ctx(tz80_ctx_t *c) {
     if (c->vm) { sgcc_vm_free(c->vm); c->vm = NULL; }
+    zo_free(c);
     for (int i = 0; i < c->n_syms; i++) free(c->syms[i].name);
     free(c->syms);
-    for (int i = 0; i < c->n_fixes; i++) free(c->fixes[i].sym);
-    free(c->fixes);
+    for (int i = 0; i < c->n_fix_blk; i++) free(c->fix_blk[i]);
+    free(c->fix_blk);
+    sgcc_intern_free(&c->names);
     free(c->sw);
     free(c->img.data);
     free(c->chunks);
@@ -2981,17 +3081,14 @@ static bool tz80_is_internal_sym(const char *n) {
     if (strcmp(n, "__bdos") == 0) return true;
     return false;
 }
-static const char *tz80_alias_sym(const char *s) {
+static const char *tz80_alias_sym(const sgcc_unit_t *u, const char *s) {
     if (!s) return s;
-    if (strcmp(s, "malloc") == 0 || strcmp(s, "calloc") == 0 ||
-        strcmp(s, "realloc") == 0 || strcmp(s, "__sgx_ms") == 0 ||
-        strcmp(s, "__sgcc_get_fpscr") == 0)
+    const char *const lc = sgcc_libc_ref(u, s); // malloc・ファイルはリンクで足す
+    if (lc != NULL) return lc;
+    if (strcmp(s, "__sgx_ms") == 0 || strcmp(s, "__sgcc_get_fpscr") == 0)
         return "__tz80_ret_zero";
-    if (strcmp(s, "free") == 0 || strcmp(s, "__sgcc_set_fpscr") == 0)
+    if (strcmp(s, "__sgcc_set_fpscr") == 0)
         return "__tz80_noop";
-    if (strcmp(s, "__sgx_read_file") == 0 || strcmp(s, "__sgx_write_file") == 0 ||
-        strcmp(s, "remove") == 0 || strcmp(s, "rename") == 0)
-        return "__tz80_ret_err";
     return s;
 }
 static sgcc_obj_t *tz80_find_global(const sgcc_unit_t *u, const char *name) {
@@ -3059,7 +3156,7 @@ static bool emit_object_z80(tz80_ctx_t *c, uint8_t **out_data, uint32_t *out_len
         if (!sgcc_elf_module_add_symbol(m, nm, sec, val, sz, bind, type, c->diag)) { ok = false; break; }
     }
     for (int i = 0; i < c->n_fixes && ok; i++) {
-        fix_t *f = &c->fixes[i];
+        fix_t *f = fix_at(c, i);
         int ch = f->chunk; uint32_t choff = f->chunk_off;
         if (ch < 0 || ch >= nch) {
             ch = -1;
@@ -3083,7 +3180,7 @@ static bool emit_object_z80(tz80_ctx_t *c, uint8_t **out_data, uint32_t *out_len
         default: tz80_err(c->diag, 0, "Z80: unsupported fixup kind in object"); ok = false; break;
         }
         if (!ok) break;
-        const char *sym = tz80_alias_sym(f->sym);
+        const char *sym = tz80_alias_sym(c->unit, f->sym);
         if (!sgcc_elf_module_add_reloc(m, csec[ch], coff[ch] + choff, type, sym,
                                        f->addend, c->diag)) { ok = false; break; }
     }
@@ -3154,10 +3251,20 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             return false;
         }
     }
+    const char *entry_sym = "main";
+    if (unit->args_wrapper) {
+        main_arg_total = 0; // __sgcc_start_main が main(argc, argv) を呼ぶ
+        entry_sym = "__sgcc_start_main";
+    }
 
     reach_t reach;
     build_reach(unit, &reach, c.object_mode);
-    c.vm = sgcc_vm_build((sgcc_unit_t *)unit, reach.names, reach.n, diag);
+    c.opt = ((opts != NULL) ? opts->opt_level : SGCC_O0);
+    if (c.opt == SGCC_O0) {
+        c.vm = sgcc_vm_build((sgcc_unit_t *)unit, reach.names, reach.n, diag);
+    } else {
+        (void)zo_begin(&c, reach.names, reach.n, entry_sym);
+    }
     if (diag->has_error) { free(reach.names); free_z80_ctx(&c); return false; }
     if (c.vm && c.vm->ndescs > 0) {
         int dch = chunk_begin(&c, ".rodata", "__sgcc_vm_descs", 1, c.img.len);
@@ -3176,12 +3283,12 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     if (c.object_mode) {
         if (main_fn) {
             int ch = chunk_begin(&c, ".text.startup", "startup", 1, c.img.len);
-            emit_startup(&c, main_arg_total);
+            emit_startup(&c, main_arg_total, entry_sym);
             chunk_end(&c, ch);
         }
     } else {
         int ch = chunk_begin(&c, ".text", "startup", 1, c.img.len);
-        emit_startup(&c, main_arg_total);
+        emit_startup(&c, main_arg_total, entry_sym);
         chunk_end(&c, ch);
     }
 
@@ -3207,14 +3314,18 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                 break;
             }
         }
+        const sgcc_sfn_t *pf = ((c.plan != NULL) ? sgcc_plan_find(c.plan, g->name) : NULL);
         if (vd) emit_vm_native_function(&c, g, vd, vfi);
+        else if ((pf != NULL) && (!pf->old)) zo_function(&c, (int)(pf - c.plan->f));
         else emit_function(&c, g);
         chunk_end(&c, fch);
+        sgcc_fn_emitted(unit, g);
     }
     free(reach.names);
     if (!diag->has_error) {
         int rch = chunk_begin(&c, ".text", "runtime", 1, c.img.len);
         emit_runtime_helpers(&c);
+        if (c.plan != NULL) zo_emit_rt(&c);
         chunk_end(&c, rch);
     }
     if (diag->has_error) {
@@ -3272,6 +3383,7 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         chunk_end(&c, sch);
     }
 
+    if (c.plan != NULL) zo_emit_bss(&c);
     if (c.vm && c.vm->ndescs > 0) {
         if (c.vm->bss_size > 0) {
             int vbch = chunk_begin(&c, ".bss", "__sgcc_vm_bss", 1, c.img.len);
@@ -3285,6 +3397,7 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         chunk_end(&c, vsch);
     }
 
+    const uint32_t data_end = c.img.len;
     // ソフトウェアスタック（下向き。この末尾が __stack_top）
     if (!c.object_mode || main_fn) {
         const uint32_t sw_stack_size = 1024;
@@ -3297,6 +3410,8 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         int hwch = chunk_begin(&c, ".bss", "__hw_stack_top", 1, c.img.len);
         for (uint32_t i = 0; i < hw_stack_size; i++) b8(&c.img, 0);
         sym_define(&c, "__hw_stack_top", c.img.len);
+        // malloc のヒープの始まり。オブジェクトのときはリンクが全体の終わりを渡す
+        if (!c.object_mode) sym_define(&c, "__bss_end", c.img.len);
         chunk_end(&c, hwch);
     }
 
@@ -3322,7 +3437,8 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         return false;
     }
 
-    uint32_t file_len = c.img.len - 0x100u;
+    // -O1 / -Os は、末尾のスタック（0 でなくてよい）をファイルに入れない
+    const uint32_t file_len = (((c.plan != NULL) ? data_end : c.img.len) - 0x100u);
     FILE *fp = fopen(out_path, "wb");
     bool ok = true;
     if (!fp) {

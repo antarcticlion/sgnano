@@ -9,9 +9,26 @@
 #include <string.h>
 
 // ---- 動的バイトバッファ ----
+// 分岐とリテラルの読み出しの控え（-O1 / -Os。関数の終わりで短い形に直す）
+enum { M33_IT_BW, M33_IT_BCC, M33_IT_CZ, M33_IT_TAB, M33_IT_LIT, M33_IT_ISL };
+#define M33_NO_TGT 0xFFFFFFFFu
+typedef struct {
+    uint32_t off;  // 命令の位置
+    uint32_t tgt;  // 飛び先（LIT は区切りの番号）
+    uint32_t npos; // 縮めたあとの位置
+    uint32_t lit;  // LIT: 語の位置
+    int32_t idx;   // LIT: 語の番号、TAB: 表の始まり、ISL: 区切りの番号
+    uint8_t kind;
+    uint8_t reg;   // 条件、またはレジスタ
+    uint16_t sz;
+} m33_item_t;
+
 typedef struct {
     uint8_t *data;
     uint32_t len, cap;
+    m33_item_t *items;
+    uint32_t n_items, cap_items;
+    bool rec; // 分岐を埋めずに控える
 } buf_t;
 
 static void buf_reserve(buf_t *b, uint32_t add) {
@@ -22,6 +39,23 @@ static void buf_reserve(buf_t *b, uint32_t add) {
     if (!nd) return;
     b->data = nd;
     b->cap = nc;
+}
+
+static void m33_item_add(buf_t *b, uint32_t off, uint32_t tgt, int kind, int reg, int idx) {
+    if (b->n_items >= b->cap_items) {
+        const uint32_t nc = ((b->cap_items != 0) ? (b->cap_items * 2u) : 64u);
+        m33_item_t *n = (m33_item_t *)realloc(b->items, nc * sizeof(*n));
+        if (n == NULL) return;
+        b->items = n;
+        b->cap_items = nc;
+    }
+    m33_item_t *i = &b->items[b->n_items++];
+    memset(i, 0, sizeof(*i));
+    i->off = off;
+    i->tgt = tgt;
+    i->kind = (uint8_t)kind;
+    i->reg = (uint8_t)reg;
+    i->idx = idx;
 }
 
 static void emit16(buf_t *b, uint16_t hw) {
@@ -71,7 +105,7 @@ static void align4_zero(buf_t *b) {
 enum {
     COND_EQ = 0x0, COND_NE = 0x1, COND_CS = 0x2, COND_CC = 0x3,
     COND_MI = 0x4, COND_HI = 0x8, COND_LS = 0x9, COND_GE = 0xA,
-    COND_LT = 0xB, COND_GT = 0xC, COND_LE = 0xD
+    COND_LT = 0xB, COND_GT = 0xC, COND_LE = 0xD, COND_AL = 0xE
 };
 
 static uint32_t f32_bits(double v) { return sgcc_f64_to_f32_bits(v); }
@@ -163,6 +197,10 @@ static void t_add_reg_imm(buf_t *b, int rd, int rn, uint32_t imm) {
 }
 
 static void patch_bw(buf_t *b, uint32_t inst_off, uint32_t target_off, bool is_bl) {
+    if (b->rec) {
+        m33_item_add(b, inst_off, target_off, M33_IT_BW, 0, 0);
+        return;
+    }
     int32_t diff = (int32_t)target_off - (int32_t)(inst_off + 4u);
     uint32_t u = (uint32_t)diff;
     uint16_t S     = (uint16_t)((u >> 24) & 1u);
@@ -179,6 +217,10 @@ static void patch_bw(buf_t *b, uint32_t inst_off, uint32_t target_off, bool is_b
 }
 
 static void patch_bcond_w(buf_t *b, uint32_t inst_off, uint32_t target_off, int cond) {
+    if (b->rec) {
+        m33_item_add(b, inst_off, target_off, M33_IT_BCC, cond, 0);
+        return;
+    }
     int32_t diff = (int32_t)target_off - (int32_t)(inst_off + 4u);
     uint32_t u = (uint32_t)diff;
     uint16_t S     = (uint16_t)((u >> 20) & 1u);
@@ -247,7 +289,19 @@ typedef struct {
     const sgcc_node_t *node;
     uint32_t j_off;
     bool is_default;
+    bool is_tab; // j_off は表の項の番号
 } sw_case_patch_t;
+
+// 関数の後ろのプールに置く語
+typedef struct {
+    const char *name; // シンボル（NULL なら値そのもの）
+    int32_t v;        // 値、またはシンボルに足す数
+} m33_olit_t;
+
+#define DF_N_THUNK 23 // 倍精度の表の 0〜22 番（四則・比較・変換）
+#define M33_MAX_CASES 1024 // 入れ子の switch を合わせた case の数
+#define M33_MAX_LABELS 256
+#define M33_MAX_LOOPS 64
 
 typedef struct {
     const sgcc_unit_t *unit;
@@ -266,19 +320,19 @@ typedef struct {
     u32_vec_t ret_jumps;
 
     // ループ/switch break・ループ continue スタック
-    u32_vec_t break_jumps[16];
-    u32_vec_t cont_jumps[16];
-    bool is_switch_frame[16];
+    u32_vec_t break_jumps[M33_MAX_LOOPS];
+    u32_vec_t cont_jumps[M33_MAX_LOOPS];
+    bool is_switch_frame[M33_MAX_LOOPS];
     int loop_depth;
 
     // 関数内ラベル & goto
-    fn_label_t labels[64];
+    fn_label_t labels[M33_MAX_LABELS];
     int n_labels;
-    fn_goto_t gotos[64];
+    fn_goto_t gotos[M33_MAX_LABELS];
     int n_gotos;
 
     // switch case パッチ
-    sw_case_patch_t sw_patches[128];
+    sw_case_patch_t sw_patches[M33_MAX_CASES + 16]; // 後ろの 16 は default の分
     int n_sw_patches;
 
     // 組み込みシンボルアドレス
@@ -334,6 +388,21 @@ typedef struct {
     uint32_t cur_va_off;      // 可変長引数の先頭（r7 からのオフセット、__sgcc_va_start 用）
 
     const sgcc_type_t *cur_ret_ty;
+    // 最適化つきの生成（sgcc_m33_opt.inc）
+    int opt;              // -O の段
+    bool rt_pool;         // 組み込みの関数を詰めて出している
+    bool fo;              // いまの関数を最適化つきで組み立てている
+    int fframe;           // フレームの大きさ（r7 はフレームの底）
+    int tmax;             // 作業に使うレジスタの上限（r0〜r3）
+    uint32_t used_regs, save_mask;
+    bool has_fp, sp_moves, is_var;
+    uint32_t cz_at;       // 直前の CMP rN, #0 のすぐ後ろ
+    m33_olit_t *olits;
+    int n_olits, cap_olits;
+    u32_vec_t points, pool, pool_at;
+    uint32_t df_used;     // 使った倍精度の表の番号
+    uint32_t addr_rt_df[DF_N_THUNK];
+
     sgcc_obj_t *cur_sret;     // 構造体・共用体・複素数を返す関数の隠し戻り先引数
 
     // リンカースクリプト（-T）のときの断片
@@ -468,7 +537,39 @@ static void add_local_abs_fixup(m33_ctx_t *c, uint32_t word_off, uint32_t old_ad
 //   LDR.W rt, [pc, #4]   ; = すぐ後ろの .word
 //   B.W   直後          ; リテラルを飛ばす
 //   .word  シンボル（再配置）
+static char *dup_name(const char *s) {
+    const size_t n = (strlen(s) + 1u);
+    char *p = (char *)malloc(n);
+    if (p != NULL) memcpy(p, s, n);
+    return p;
+}
+
+static void o_load_lit(m33_ctx_t *c, int rd, const char *name, int32_t v);
+static void o_addi(m33_ctx_t *c, int rd, int rn, int32_t k);
+static void o_set(m33_ctx_t *c, int rd, int cond);
+static bool o_fits(const sgcc_type_t *from, const sgcc_type_t *to);
+static bool o_is_32(const sgcc_type_t *t);
+
 static void emit_load_sym_addr(m33_ctx_t *c, int rt, const char *sym_name) {
+    if (c->fo) {
+        o_load_lit(c, rt, sym_name, 0);
+        return;
+    }
+    if (c->rt_pool) { // 組み込みの関数は短いので、すぐ後ろのプールで届く
+        if (c->n_lits >= c->cap_lits) {
+            const int nc = ((c->cap_lits != 0) ? (c->cap_lits * 2) : 16);
+            lit_req_t *nl = (lit_req_t *)realloc(c->lits, (size_t)nc * sizeof(*nl));
+            if (nl == NULL) return;
+            c->lits = nl;
+            c->cap_lits = nc;
+        }
+        c->lits[c->n_lits].inst_off = c->img.len;
+        c->lits[c->n_lits].rt = rt;
+        c->lits[c->n_lits].sym_name = dup_name(sym_name);
+        c->n_lits++;
+        emit32_inst(&c->img, 0xF8DFu, 0u);
+        return;
+    }
     align4(&c->img);
     emit32_inst(&c->img, 0xF8DFu, (uint16_t)((uint16_t)(rt << 12) | 4u));
     uint32_t b_off = c->img.len;
@@ -555,16 +656,16 @@ static const sgcc_type_t k_ty_u64 = {.kind = TY_LLONG, .size = 8, .align = 8, .i
 // バイト列にした（位置に依らない。分岐はみな後ろ向き・近距离）。入力は r0:r1（と r2:r3）、
 // 出力は r0:r1（と r2:r3）。sdiv64 の中の BL udiv64 だけは置いたときに直す。
 static const uint16_t k_shl64_code[] = {
-    0x2A00u, 0xD014u, 0x2A20u, 0xD209u, 0x2320u, 0x1A9Bu, 0xFA30u, 0xF403u,
-    0xFA11u, 0xF102u, 0x4321u, 0xFA10u, 0xF002u, 0xE008u, 0x2A40u, 0xD204u,
+    0x2A00u, 0xD014u, 0x2A20u, 0xD209u, 0x2320u, 0x1A9Bu, 0xFA30u, 0xF303u,
+    0xFA11u, 0xF102u, 0x4319u, 0xFA10u, 0xF002u, 0xE008u, 0x2A40u, 0xD204u,
     0x3A20u, 0xFA10u, 0xF102u, 0x2000u, 0xE001u, 0x2000u, 0x2100u, 0x4770u};
 static const uint16_t k_lsr64_code[] = {
-    0x2A00u, 0xD014u, 0x2A20u, 0xD209u, 0x2320u, 0x1A9Bu, 0xFA11u, 0xF403u,
-    0xFA30u, 0xF002u, 0x4320u, 0xFA31u, 0xF102u, 0xE008u, 0x2A40u, 0xD204u,
+    0x2A00u, 0xD014u, 0x2A20u, 0xD209u, 0x2320u, 0x1A9Bu, 0xFA11u, 0xF303u,
+    0xFA30u, 0xF002u, 0x4318u, 0xFA31u, 0xF102u, 0xE008u, 0x2A40u, 0xD204u,
     0x3A20u, 0xFA31u, 0xF002u, 0x2100u, 0xE001u, 0x2000u, 0x2100u, 0x4770u};
 static const uint16_t k_asr64_code[] = {
-    0x2A00u, 0xD014u, 0x2A20u, 0xD209u, 0x2320u, 0x1A9Bu, 0xFA11u, 0xF403u,
-    0xFA30u, 0xF002u, 0x4320u, 0xFA51u, 0xF102u, 0xE008u, 0x2A40u, 0xD204u,
+    0x2A00u, 0xD014u, 0x2A20u, 0xD209u, 0x2320u, 0x1A9Bu, 0xFA11u, 0xF303u,
+    0xFA30u, 0xF002u, 0x4318u, 0xFA51u, 0xF102u, 0xE008u, 0x2A40u, 0xD204u,
     0x3A20u, 0xFA51u, 0xF002u, 0x17C9u, 0xE001u, 0x17C8u, 0x4601u, 0x4770u};
 static const uint16_t k_udiv64_code[] = {
     0xB4F0u, 0x2400u, 0x2500u, 0x2600u, 0x2700u, 0xF04Fu, 0x0C40u, 0x1924u,
@@ -669,6 +770,15 @@ static void m33_scan_call_rets(sgcc_obj_t *fn, sgcc_node_t *n) {
 
 // 表の idx 番を呼ぶ: r12 = *(__sgcc_dtab) ; r12 = r12[idx] ; BLX r12
 static void emit_dcall(m33_ctx_t *c, int idx) {
+    if (c->fo && (idx < DF_N_THUNK)) { // 表を引く所を 1 つにまとめる
+        char nm[24];
+        snprintf(nm, sizeof(nm), "__sgcc_df%d", idx);
+        c->df_used |= (1u << idx);
+        const uint32_t bl = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u);
+        add_call_fixup(c, bl, nm);
+        return;
+    }
     emit_load_sym_addr(c, 12, "__sgcc_dtab_var");
     emit32_inst(&c->img, 0xF8DCu, 0xC000u);                              // LDR.W r12, [r12, #0]
     emit32_inst(&c->img, 0xF8DCu, (uint16_t)(0xC000u | (uint16_t)(idx * 4))); // LDR.W r12, [r12, #idx*4]
@@ -687,6 +797,7 @@ static void emit_cmp_zero(m33_ctx_t *c, const sgcc_type_t *ty);
 // r0（整数・float）/ r0:r1（double・long long）の値を from 型から to 型へ直す
 static void emit_convert(m33_ctx_t *c, const sgcc_type_t *from, const sgcc_type_t *to) {
     if (!from || !to || ty_is_aggr(to) || ty_is_aggr(from)) return;
+    if (c->fo && o_is_32(from) && o_is_32(to) && o_fits(from, to)) return;
     if (to->kind == TY_BOOL) {
         if (from->kind != TY_BOOL) {
             emit_cmp_zero(c, from);
@@ -752,6 +863,11 @@ static void emit_convert(m33_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
 
 // 64 ビットの符号反転（r0:r1 = -r0:r1、r6 を作業に使う）
 static void emit_i64_negate(m33_ctx_t *c) {
+    if (c->fo) {
+        emit16(&c->img, 0x4240u);               // RSBS r0, r0, #0
+        emit32_inst(&c->img, 0xEB61u, 0x0141u); // SBC.W r1, r1, r1, LSL #1
+        return;
+    }
     emit16(&c->img, 0x43C0u); // MVNS r0, r0
     emit16(&c->img, 0x43C9u); // MVNS r1, r1
     emit16(&c->img, 0x3001u); // ADDS r0, #1
@@ -786,7 +902,11 @@ static int aapcs_slot(bool dbl, int *ncrn, int *nsaa) {
 static void gen_addr(m33_ctx_t *c, const sgcc_node_t *n) {
     if (n->kind == ND_VAR && n->var) {
         if (n->var->is_local) {
-            t_sub_reg_imm(&c->img, 0, 7, (uint32_t)n->var->offset);
+            if (n->var->reg != 0) {
+                sgcc_error(c->diag, NULL, n->line, "internal error: address of a register");
+            }
+            if (c->fo) o_addi(c, 0, 7, (c->fframe - n->var->offset));
+            else t_sub_reg_imm(&c->img, 0, 7, (uint32_t)n->var->offset);
         } else {
             emit_load_sym_addr(c, 0, n->var->name);
         }
@@ -841,7 +961,13 @@ static void emit_load_typed(m33_ctx_t *c, const sgcc_type_t *ty) {
     }
 }
 
+static void o_copy(m33_ctx_t *c, int size);
+
 static void emit_store_typed(m33_ctx_t *c, const sgcc_type_t *ty) {
+    if (c->fo && ty_is_byval_ret(ty)) {
+        o_copy(c, ty->size);
+        return;
+    }
     // r2 = dst addr, r0 = val（double は r0:r1）。struct / union は r0 = src addr
     if (ty && (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_COMPLEX)) {
         // バイト単位 memcpy: r0=src, r2=dst, size=ty->size
@@ -870,6 +996,10 @@ static void emit_store_typed(m33_ctx_t *c, const sgcc_type_t *ty) {
 }
 
 static void emit_cmp_set(m33_ctx_t *c, int cond) {
+    if (c->fo) {
+        o_set(c, 0, cond);
+        return;
+    }
     // 直前に CMP / VCMP+VMRS が発行済み。フラグを壊さない MOV.W r0, #0 を使う！
     emit32_inst(&c->img, 0xF04Fu, 0x0000u); // MOV.W r0, #0 (S=0, APSR不変)
     emit16(&c->img, (uint16_t)(0xD000u | ((uint16_t)(cond ^ 1) << 8) | 0x00u)); // B<!cond>.N +2
@@ -877,6 +1007,10 @@ static void emit_cmp_set(m33_ctx_t *c, int cond) {
 }
 
 static void emit_cmp_zero(m33_ctx_t *c, const sgcc_type_t *ty) {
+    if (c->fo && ty_is_i64(ty)) {
+        emit16(&c->img, 0x4308u); // ORRS r0, r1
+        return;
+    }
     if (ty_is_i64(ty)) {
         emit16(&c->img, 0x4602u); // MOV r2, r0
         emit16(&c->img, 0x430Au); // ORRS r2, r1
@@ -943,8 +1077,12 @@ static bool i64_op_unsigned(const sgcc_node_t *n) {
     return (lu || ru);
 }
 
+static int loop_enter(m33_ctx_t *c, const sgcc_node_t *n);
+#include "sgcc_m33_opt.inc"
+
 static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
     if (!n || c->diag->has_error) return;
+    if (c->fo && o_expr(c, n)) return;
     switch (n->kind) {
     case ND_NUM:
         if (ty_is_dbl(n->ty)) {
@@ -1044,7 +1182,14 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
         // rhs を先に評価することで `x = setjmp(env)` 等で lhs アドレスがスタック上書きされるのを防ぎ、
         // 呼び出し時の 8-byte スタック整列も維持する
         gen_expr(c, n->rhs);
-        emit_convert(c, n->rhs->ty, n->lhs->ty);
+        if ((n->lhs->kind == ND_MEMBER) && (n->lhs->member != NULL) &&
+            (n->lhs->member->bit_width > 0) && (n->lhs->member->ty->kind == TY_BOOL)) {
+            // _Bool のビットフィールドは、式の型が int に上がっているのでここで 0 / 1 に
+            emit_cmp_zero(c, n->rhs->ty);
+            emit_cmp_set(c, COND_NE);
+        } else {
+            emit_convert(c, n->rhs->ty, n->lhs->ty);
+        }
         emit16(&c->img, 0xB403u); // PUSH {r0, r1} (val。スタックは 8 バイト単位のまま)
         gen_addr(c, n->lhs);
         emit16(&c->img, 0x4602u); // MOV r2, r0 (dst addr)
@@ -1170,7 +1315,7 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
             emit16(&c->img, 0x4610u); // MOV r0, r2（確保した領域の先頭）
             return;
         }
-        if (indirect) {
+        if (indirect && (!c->fo)) {
             emit16(&c->img, 0xB430u); // PUSH {r4, r5} (8-byte align)
             gen_expr(c, n->lhs);
             emit16(&c->img, 0x4604u); // MOV r4, r0 (callee ptr)
@@ -1205,6 +1350,10 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
             aw[i] = aapcs_slot(ty_two_words(t), &ncrn, &nsaa);
         }
         int stack_words = (nsaa + 1) & ~1; // スタックは 8 バイト単位
+        if (c->fo) {
+            o_call(c, n, argv, aty, aw, argc, stack_words, ret_aggr);
+            return;
+        }
         t_sub_reg_imm(&c->img, 13, 13, (uint32_t)(4 + stack_words) * 4u); // r0〜r3 の分 + スタックの分
         if (ret_aggr) {
             t_sub_reg_imm(&c->img, 0, 7, (uint32_t)n->ret_var->offset); // r0 = 返し場
@@ -1246,14 +1395,7 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
         bool is_cmp = (n->kind == ND_EQ || n->kind == ND_NE || n->kind == ND_LT || n->kind == ND_LE);
         bool any_d = ty_is_dbl(n->lhs->ty) || ty_is_dbl(n->rhs->ty);
         if ((is_arith && ty_is_dbl(n->ty)) || (is_cmp && any_d)) {
-            gen_expr(c, n->lhs);
-            emit_convert(c, n->lhs->ty, &k_ty_double);
-            emit16(&c->img, 0xB403u); // PUSH {r0, r1}
-            gen_expr(c, n->rhs);
-            emit_convert(c, n->rhs->ty, &k_ty_double);
-            emit16(&c->img, 0x4602u); // MOV r2, r0
-            emit16(&c->img, 0x460Bu); // MOV r3, r1
-            emit16(&c->img, 0xBC03u); // POP {r0, r1}   (r0:r1 = lhs, r2:r3 = rhs)
+            o_two2(c, n->lhs, n->rhs, &k_ty_double); // r0:r1 = lhs, r2:r3 = rhs
             switch (n->kind) {
             case ND_ADD: emit_dcall(c, DF_DADD); return;
             case ND_SUB: emit_dcall(c, DF_DSUB); return;
@@ -1287,11 +1429,15 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
             if (is_shift_i) {
                 gen_expr(c, n->lhs);
                 emit_convert(c, n->lhs->ty, cty);
-                emit16(&c->img, 0xB403u); // PUSH {r0, r1}
-                gen_expr(c, n->rhs);
-                emit_convert(c, n->rhs->ty, &k_ty_int);
-                emit16(&c->img, 0x4602u); // MOV r2, r0 (shift count)
-                emit16(&c->img, 0xBC03u); // POP {r0, r1}
+                if (c->fo && o_light(n->rhs) && o_is_i(n->rhs->ty)) {
+                    gi(c, n->rhs, 2, 3u);
+                } else {
+                    emit16(&c->img, 0xB403u); // PUSH {r0, r1}
+                    gen_expr(c, n->rhs);
+                    emit_convert(c, n->rhs->ty, &k_ty_int);
+                    emit16(&c->img, 0x4602u); // MOV r2, r0 (shift count)
+                    emit16(&c->img, 0xBC03u); // POP {r0, r1}
+                }
                 const char *hname = (n->kind == ND_SHL) ? "__sgcc_shl64"
                                   : (is_u ? "__sgcc_lsr64" : "__sgcc_asr64");
                 uint32_t bl = c->img.len;
@@ -1299,14 +1445,7 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
                 add_call_fixup(c, bl, hname);
                 return;
             }
-            gen_expr(c, n->lhs);
-            emit_convert(c, n->lhs->ty, cty);
-            emit16(&c->img, 0xB403u); // PUSH {r0, r1}
-            gen_expr(c, n->rhs);
-            emit_convert(c, n->rhs->ty, cty);
-            emit16(&c->img, 0x4602u); // MOV r2, r0
-            emit16(&c->img, 0x460Bu); // MOV r3, r1
-            emit16(&c->img, 0xBC03u); // POP {r0, r1}   (r0:r1 = lhs, r2:r3 = rhs)
+            o_two2(c, n->lhs, n->rhs, cty); // r0:r1 = lhs, r2:r3 = rhs
             switch (n->kind) {
             case ND_ADD:
                 emit16(&c->img, 0x1880u); // ADDS r0, r0, r2
@@ -1317,6 +1456,13 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
                 emit16(&c->img, 0x4199u); // SBCS r1, r3
                 return;
             case ND_MUL:
+                if (c->fo) { // r4・r5 は変数が使う
+                    emit16(&c->img, 0x4351u);               // MULS r1, r2, r1
+                    emit32_inst(&c->img, 0xFB00u, 0x1103u); // MLA r1, r0, r3, r1
+                    emit32_inst(&c->img, 0xFBA0u, 0x0302u); // UMULL r0, r3, r0, r2
+                    emit16(&c->img, 0x18C9u);               // ADDS r1, r1, r3
+                    return;
+                }
                 emit32_inst(&c->img, 0xFBA0u, 0x4502u); // UMULL r4, r5, r0, r2
                 emit32_inst(&c->img, 0xFB00u, 0x5503u); // MLA r5, r0, r3, r5
                 emit32_inst(&c->img, 0xFB01u, 0x5502u); // MLA r5, r1, r2, r5
@@ -1450,8 +1596,18 @@ static void gen_expr(m33_ctx_t *c, const sgcc_node_t *n) {
 
 #include "sgcc_inline_m33.inc"
 
+// 輪・switch の入れ子に入る。深すぎれば -1
+static int loop_enter(m33_ctx_t *c, const sgcc_node_t *n) {
+    if (c->loop_depth >= M33_MAX_LOOPS) {
+        sgcc_error(c->diag, NULL, n->line, "loops are nested too deeply");
+        return -1;
+    }
+    return c->loop_depth++;
+}
+
 static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
     if (!n || c->diag->has_error) return;
+    if (c->fo && o_stmt(c, n)) return;
     switch (n->kind) {
     case ND_ASM:
         emit_inline_asm_m33(c, n->asm_text, n->line);
@@ -1489,6 +1645,7 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
         if (c->loop_depth <= 0) { sgcc_error(c->diag, NULL, n->line, "break outside loop"); return; }
         u32_push(&c->break_jumps[c->loop_depth - 1], c->img.len);
         emit32_inst(&c->img, 0xF000u, 0x9000u);
+        if (c->fo) o_point(c, true);
         return;
     case ND_CONTINUE: {
         int d = c->loop_depth - 1;
@@ -1496,49 +1653,70 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
         if (d < 0) { sgcc_error(c->diag, NULL, n->line, "continue outside loop"); return; }
         u32_push(&c->cont_jumps[d], c->img.len);
         emit32_inst(&c->img, 0xF000u, 0x9000u);
+        if (c->fo) o_point(c, true);
         return;
     }
     case ND_LABEL:
-        if (c->n_labels < 64 && n->label_name) {
+        if (c->n_labels < M33_MAX_LABELS && n->label_name) {
             c->labels[c->n_labels].name = n->label_name;
             c->labels[c->n_labels].addr = c->img.len;
             c->n_labels++;
+        } else {
+            sgcc_error(c->diag, NULL, n->line, "too many labels");
         }
         gen_stmt(c, n->lhs);
         return;
     case ND_GOTO:
-        if (c->n_gotos < 64 && n->label_name) {
+        if (c->n_gotos < M33_MAX_LABELS && n->label_name) {
             c->gotos[c->n_gotos].name = n->label_name;
             c->gotos[c->n_gotos].inst_off = c->img.len;
             c->n_gotos++;
             emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W label
+            if (c->fo) o_point(c, true);
+        } else {
+            sgcc_error(c->diag, NULL, n->line, "too many goto statements");
         }
         return;
     case ND_SWITCH: {
         gen_expr(c, n->cond);
-        int d = c->loop_depth++;
+        const bool sw64 = ty_is_i64(n->cond->ty);
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->break_jumps[d].n = 0;
         c->cont_jumps[d].n = 0;
         c->is_switch_frame[d] = true;
         int sw_base = c->n_sw_patches;
 
         for (const sgcc_node_t *cs = n->case_next; cs; cs = cs->case_next) {
-            t_mov_imm32(&c->img, 1, (uint32_t)cs->ival);
-            emit16(&c->img, 0x4288u); // CMP r0, r1
-            if (c->n_sw_patches < 128) {
-                c->sw_patches[c->n_sw_patches].node = cs;
-                c->sw_patches[c->n_sw_patches].j_off = c->img.len;
-                c->sw_patches[c->n_sw_patches].is_default = false;
-                c->n_sw_patches++;
+            if (sw64) {
+                // long long は両方の語を比べる
+                t_mov_imm32(&c->img, 2, (uint32_t)cs->ival);
+                t_mov_imm32(&c->img, 3, (uint32_t)((uint64_t)cs->ival >> 32));
+                emit16(&c->img, 0x4290u); // CMP r0, r2
+                emit16(&c->img, 0xBF08u); // IT EQ
+                emit16(&c->img, 0x4299u); // CMPEQ r1, r3
+            } else {
+                t_mov_imm32(&c->img, 1, (uint32_t)cs->ival);
+                emit16(&c->img, 0x4288u); // CMP r0, r1
             }
+            if (c->n_sw_patches >= M33_MAX_CASES) {
+                sgcc_error(c->diag, NULL, cs->line, "too many case labels");
+                return;
+            }
+            c->sw_patches[c->n_sw_patches].node = cs;
+            c->sw_patches[c->n_sw_patches].j_off = c->img.len;
+            c->sw_patches[c->n_sw_patches].is_default = false;
+            c->sw_patches[c->n_sw_patches].is_tab = false;
+            c->n_sw_patches++;
             emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W case
         }
         uint32_t j_def = c->img.len;
         emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W default or end
-        if (n->default_case && c->n_sw_patches < 128) {
+        if (n->default_case && c->n_sw_patches < (M33_MAX_CASES + 16)) {
             c->sw_patches[c->n_sw_patches].node = n->default_case;
             c->sw_patches[c->n_sw_patches].j_off = j_def;
             c->sw_patches[c->n_sw_patches].is_default = true;
+            c->sw_patches[c->n_sw_patches].is_tab = false;
             c->n_sw_patches++;
         }
 
@@ -1554,9 +1732,14 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
     }
     case ND_CASE:
     case ND_DEFAULT: {
+        if (c->fo && (n->kind == ND_DEFAULT)) {
+            ((sgcc_node_t *)n)->ival = (int64_t)c->img.len; // o_switch が読む
+        }
         for (int i = 0; i < c->n_sw_patches; i++) {
             if (c->sw_patches[i].node == n) {
-                if (c->sw_patches[i].is_default)
+                if (c->sw_patches[i].is_tab)
+                    c->img.items[c->sw_patches[i].j_off].tgt = c->img.len;
+                else if (c->sw_patches[i].is_default)
                     patch_bw(&c->img, c->sw_patches[i].j_off, c->img.len, false);
                 else
                     patch_bcond_w(&c->img, c->sw_patches[i].j_off, c->img.len, COND_EQ);
@@ -1587,7 +1770,8 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_WHILE: {
-        int d = c->loop_depth++;
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->break_jumps[d].n = 0;
         c->cont_jumps[d].n = 0;
         uint32_t lbl_top = c->img.len;
@@ -1609,7 +1793,8 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_DO: {
-        int d = c->loop_depth++;
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->break_jumps[d].n = 0;
         c->cont_jumps[d].n = 0;
         uint32_t lbl_top = c->img.len;
@@ -1629,7 +1814,8 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_FOR: {
-        int d = c->loop_depth++;
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->break_jumps[d].n = 0;
         c->cont_jumps[d].n = 0;
         if (n->init) gen_stmt(c, n->init);
@@ -1660,6 +1846,106 @@ static void gen_stmt(m33_ctx_t *c, const sgcc_node_t *n) {
         sgcc_error(c->diag, NULL, n->line, "unsupported statement node %d", (int)n->kind);
         return;
     }
+}
+
+// 実行時の関数シンボル（resolve_sym と同じ名前）
+static const struct { const char *n; size_t off; } kR[] = {
+    {"puts", offsetof(m33_ctx_t, addr_rt_puts)},
+    {"putchar", offsetof(m33_ctx_t, addr_rt_putchar)},
+    {"putint", offsetof(m33_ctx_t, addr_rt_putint)},
+    {"printf", offsetof(m33_ctx_t, addr_rt_printf)},
+    {"fprintf", offsetof(m33_ctx_t, addr_rt_fprintf)},
+    {"sprintf", offsetof(m33_ctx_t, addr_rt_sprintf)},
+    {"snprintf", offsetof(m33_ctx_t, addr_rt_snprintf)},
+    {"vsnprintf", offsetof(m33_ctx_t, addr_rt_vsnprintf)},
+    {"malloc", offsetof(m33_ctx_t, addr_rt_malloc)},
+    {"calloc", offsetof(m33_ctx_t, addr_rt_calloc)},
+    {"realloc", offsetof(m33_ctx_t, addr_rt_realloc)},
+    {"free", offsetof(m33_ctx_t, addr_rt_free)},
+    {"exit", offsetof(m33_ctx_t, addr_rt_exit)},
+    {"abort", offsetof(m33_ctx_t, addr_rt_abort)},
+    {"strlen", offsetof(m33_ctx_t, addr_rt_strlen)},
+    {"strcmp", offsetof(m33_ctx_t, addr_rt_strcmp)},
+    {"strcpy", offsetof(m33_ctx_t, addr_rt_strcpy)},
+    {"strncpy", offsetof(m33_ctx_t, addr_rt_strncpy)},
+    {"memcpy", offsetof(m33_ctx_t, addr_rt_memcpy)},
+    {"memset", offsetof(m33_ctx_t, addr_rt_memset)},
+    {"memcmp", offsetof(m33_ctx_t, addr_rt_memcmp)},
+    {"fabs", offsetof(m33_ctx_t, addr_rt_dfabs)},
+    {"fabsf", offsetof(m33_ctx_t, addr_rt_fabs)},
+    {"sqrtf", offsetof(m33_ctx_t, addr_rt_sqrt)},
+    {"__sgcc_f2d", offsetof(m33_ctx_t, addr_rt_f2d)},
+    {"__sgcc_shl64", offsetof(m33_ctx_t, addr_rt_shl64)},
+    {"__sgcc_lsr64", offsetof(m33_ctx_t, addr_rt_lsr64)},
+    {"__sgcc_asr64", offsetof(m33_ctx_t, addr_rt_asr64)},
+    {"__sgcc_udiv64", offsetof(m33_ctx_t, addr_rt_udiv64)},
+    {"__sgcc_sdiv64", offsetof(m33_ctx_t, addr_rt_sdiv64)},
+    {"setjmp", offsetof(m33_ctx_t, addr_rt_setjmp)},
+    {"_setjmp", offsetof(m33_ctx_t, addr_rt_setjmp)},
+    {"longjmp", offsetof(m33_ctx_t, addr_rt_longjmp)},
+    {"_longjmp", offsetof(m33_ctx_t, addr_rt_longjmp)},
+    {"__builtin_expect", offsetof(m33_ctx_t, addr_rt_expect)},
+    {"__sgx_read_file", offsetof(m33_ctx_t, addr_rt_read_file)},
+    {"__sgx_write_file", offsetof(m33_ctx_t, addr_rt_write_file)},
+    {"__sgx_remove", offsetof(m33_ctx_t, addr_rt_remove)},
+    {"remove", offsetof(m33_ctx_t, addr_rt_remove)},
+    {"__sgx_rename", offsetof(m33_ctx_t, addr_rt_rename)},
+    {"rename", offsetof(m33_ctx_t, addr_rt_rename)},
+    {"__sgx_ms", offsetof(m33_ctx_t, addr_rt_ms)},
+    {"__sgcc_get_fpscr", offsetof(m33_ctx_t, addr_rt_get_fpscr)},
+    {"__sgcc_set_fpscr", offsetof(m33_ctx_t, addr_rt_set_fpscr)},
+    {"__sgx_api", offsetof(m33_ctx_t, addr_rt_api)},
+};
+#define N_RT_SYMS ((int)(sizeof(kR) / sizeof(kR[0])))
+
+static uint32_t *rt_field(m33_ctx_t *c, int i) {
+    return (uint32_t *)((uint8_t *)c + kR[i].off);
+}
+
+// 組み込みの関数 name が要る（番地の欄に印を置く。出すときに本当の番地になる）
+static void rt_mark(m33_ctx_t *c, const char *name) {
+    for (const sgcc_obj_t *g = c->unit->globals; g != NULL; g = g->next) {
+        if (g->is_defined && (g->name != NULL) && (strcmp(g->name, name) == 0)) return;
+    }
+    for (int i = 0; i < N_RT_SYMS; i++) {
+        if (strcmp(kR[i].n, name) == 0) {
+            *rt_field(c, i) = 0xFFFFFFFFu;
+            return;
+        }
+    }
+    for (int i = 0; i < N_MATH_STUBS; i++) {
+        if (strcmp(k_math_stubs[i].name, name) == 0) c->addr_rt_dmath[i] = 0xFFFFFFFFu;
+    }
+}
+
+static void rt_need(uint32_t user, uint32_t *callee) {
+    if (user != 0) *callee = 0xFFFFFFFFu;
+}
+
+// -O0 は組み込みを全部、-O1 / -Os はコードと初期値から使われているものだけ
+static void rt_select(m33_ctx_t *c) {
+    if (c->opt == SGCC_O0) {
+        for (int i = 0; i < N_RT_SYMS; i++) *rt_field(c, i) = 0xFFFFFFFFu;
+        for (int i = 0; i < N_MATH_STUBS; i++) c->addr_rt_dmath[i] = 0xFFFFFFFFu;
+        return;
+    }
+    for (int i = 0; i < c->n_call_fixups; i++) {
+        if (c->call_fixups[i].sym_name != NULL) rt_mark(c, c->call_fixups[i].sym_name);
+    }
+    for (const sgcc_obj_t *g = c->unit->globals; g != NULL; g = g->next) {
+        for (const sgcc_greloc_t *r = g->init_relocs; r != NULL; r = r->next) {
+            rt_mark(c, r->sym_name);
+        }
+    }
+    // 組み込みどうしの呼び出し
+    rt_need(c->addr_rt_puts, &c->addr_rt_putchar);
+    rt_need(c->addr_rt_calloc, &c->addr_rt_malloc);
+    rt_need(c->addr_rt_calloc, &c->addr_rt_memset);
+    rt_need(c->addr_rt_realloc, &c->addr_rt_malloc);
+    rt_need(c->addr_rt_realloc, &c->addr_rt_memcpy);
+    rt_need(c->addr_rt_realloc, &c->addr_rt_free);
+    rt_need(c->addr_rt_abort, &c->addr_rt_exit);
+    rt_need(c->addr_rt_sdiv64, &c->addr_rt_udiv64);
 }
 
 // ---- スタートアップ & 組み込み最小ランタイム (puts / putchar / putint / sgx_api) ----
@@ -1713,444 +1999,485 @@ static void emit_startup_and_runtime(m33_ctx_t *c, uint32_t *out_entry_off,
     }
 
     // 2. __sgx_api(): return sgx_api_t*
-    align4(&c->img);
-    c->addr_rt_api = c->img.len;
-    emit_load_sym_addr(c, 0, "__sgx_api_var");
-    emit16(&c->img, 0x6800u); // LDR r0, [r0, #0]
-    emit16(&c->img, 0x4770u); // BX lr
-    flush_literal_pool(c);
+    if (c->addr_rt_api != 0) {
+        align4(&c->img);
+        c->addr_rt_api = c->img.len;
+        emit_load_sym_addr(c, 0, "__sgx_api_var");
+        emit16(&c->img, 0x6800u); // LDR r0, [r0, #0]
+        emit16(&c->img, 0x4770u); // BX lr
+        flush_literal_pool(c);
+    }
 
     // 3. putchar(int ch): term_write(&ch, 1)
-    align4(&c->img);
-    c->addr_rt_putchar = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit16(&c->img, 0xB403u); // PUSH {r0, r1} (sp[0] = ch, 8-byte aligned)
-    emit_load_sym_addr(c, 3, "__sgx_api_var");
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0] (sgx)
-    t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, term_write));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0] (term_write fn)
-    emit16(&c->img, 0x4668u); // MOV r0, sp
-    emit16(&c->img, 0x2101u); // MOVS r1, #1
-    emit16(&c->img, 0x4798u); // BLX r3
-    emit16(&c->img, 0xBC03u); // POP {r0, r1}
-    emit16(&c->img, 0xBD10u); // POP {r4, pc}
-    flush_literal_pool(c);
+    if (c->addr_rt_putchar != 0) {
+        align4(&c->img);
+        c->addr_rt_putchar = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit16(&c->img, 0xB403u); // PUSH {r0, r1} (sp[0] = ch, 8-byte aligned)
+        emit_load_sym_addr(c, 3, "__sgx_api_var");
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0] (sgx)
+        t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, term_write));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0] (term_write fn)
+        emit16(&c->img, 0x4668u); // MOV r0, sp
+        emit16(&c->img, 0x2101u); // MOVS r1, #1
+        emit16(&c->img, 0x4798u); // BLX r3
+        emit16(&c->img, 0xBC03u); // POP {r0, r1}
+        emit16(&c->img, 0xBD10u); // POP {r4, pc}
+        flush_literal_pool(c);
+    }
 
     // 4. puts(const char *s): strlen して term_write(s, len) + putchar('\n')
-    align4(&c->img);
-    c->addr_rt_puts = c->img.len;
-    emit16(&c->img, 0xB530u); // PUSH {r4, r5, lr} -> wait, keep 8-byte: PUSH {r4, r5, r6, lr} = 0xB570
-    c->img.len -= 2;
-    emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr}
-    emit16(&c->img, 0x4604u); // MOV r4, r0 (s)
-    emit16(&c->img, 0x2500u); // MOVS r5, #0 (len)
-    uint32_t lp = c->img.len;
-    emit16(&c->img, 0x5D60u); // LDRB r0, [r4, r5]
-    emit16(&c->img, 0x2800u); // CMP r0, #0
-    uint32_t j_done = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x3501u); // ADDS r5, #1
-    uint32_t b_lp = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W lp
-    uint32_t lbl_done = c->img.len;
-    patch_bcond_w(&c->img, j_done, lbl_done, COND_EQ);
-    patch_bw(&c->img, b_lp, lp, false);
-    // call term_write(r4, r5)
-    emit_load_sym_addr(c, 3, "__sgx_api_var");
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, term_write));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    emit16(&c->img, 0x4620u); // MOV r0, r4
-    emit16(&c->img, 0x4629u); // MOV r1, r5
-    emit16(&c->img, 0x4798u); // BLX r3
-    // call putchar('\n')
-    emit16(&c->img, 0x200Au); // MOVS r0, #10
-    uint32_t bl_pc = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u);
-    patch_bw(&c->img, bl_pc, c->addr_rt_putchar, true);
-    emit16(&c->img, 0x2000u); // MOVS r0, #0
-    emit16(&c->img, 0xBD70u); // POP {r4, r5, r6, pc}
-    flush_literal_pool(c);
+    if (c->addr_rt_puts != 0) {
+        align4(&c->img);
+        c->addr_rt_puts = c->img.len;
+        emit16(&c->img, 0xB530u); // PUSH {r4, r5, lr} -> wait, keep 8-byte: PUSH {r4, r5, r6, lr} = 0xB570
+        c->img.len -= 2;
+        emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr}
+        emit16(&c->img, 0x4604u); // MOV r4, r0 (s)
+        emit16(&c->img, 0x2500u); // MOVS r5, #0 (len)
+        uint32_t lp = c->img.len;
+        emit16(&c->img, 0x5D60u); // LDRB r0, [r4, r5]
+        emit16(&c->img, 0x2800u); // CMP r0, #0
+        uint32_t j_done = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x3501u); // ADDS r5, #1
+        uint32_t b_lp = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W lp
+        uint32_t lbl_done = c->img.len;
+        patch_bcond_w(&c->img, j_done, lbl_done, COND_EQ);
+        patch_bw(&c->img, b_lp, lp, false);
+        // call term_write(r4, r5)
+        emit_load_sym_addr(c, 3, "__sgx_api_var");
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, term_write));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        emit16(&c->img, 0x4620u); // MOV r0, r4
+        emit16(&c->img, 0x4629u); // MOV r1, r5
+        emit16(&c->img, 0x4798u); // BLX r3
+        // call putchar('\n')
+        emit16(&c->img, 0x200Au); // MOVS r0, #10
+        uint32_t bl_pc = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u);
+        patch_bw(&c->img, bl_pc, c->addr_rt_putchar, true);
+        emit16(&c->img, 0x2000u); // MOVS r0, #0
+        emit16(&c->img, 0xBD70u); // POP {r4, r5, r6, pc}
+        flush_literal_pool(c);
+    }
 
     // 5. putint(int v): 10進数を表示 (term_write)
-    align4(&c->img);
-    c->addr_rt_putint = c->img.len;
-    emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr}
-    emit16(&c->img, 0xB084u); // SUB sp, #16 (char buf[16])
-    emit16(&c->img, 0x4604u); // MOV r4, r0 (v)
-    emit16(&c->img, 0x2500u); // MOVS r5, #0 (neg flag)
-    emit16(&c->img, 0x2C00u); // CMP r4, #0
-    uint32_t j_pos = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BGE.W pos
-    emit16(&c->img, 0x2501u); // MOVS r5, #1
-    emit16(&c->img, 0x4264u); // RSBS r4, r4, #0 (r4 = -r4)
-    uint32_t lbl_pos = c->img.len;
-    patch_bcond_w(&c->img, j_pos, lbl_pos, COND_GE);
-    // r6 = sp + 16 (end ptr)
-    emit16(&c->img, 0x466Eu); // MOV r6, sp
-    emit16(&c->img, 0x3610u); // ADDS r6, #16
-    emit16(&c->img, 0x220Au); // MOVS r2, #10
-    uint32_t lp_dig = c->img.len;
-    // r0 = r4 / 10 (UDIV r0, r4, r2)
-    emit32_inst(&c->img, 0xFBB4u, 0xF0F2u);
-    // r1 = r4 - r0 * 10 (MLS r1, r0, r2, r4)
-    emit32_inst(&c->img, 0xFB00u, 0x4112u);
-    emit16(&c->img, 0x3130u); // ADDS r1, #'0'
-    emit16(&c->img, 0x3E01u); // SUBS r6, #1
-    emit16(&c->img, 0x7031u); // STRB r1, [r6, #0]
-    emit16(&c->img, 0x4604u); // MOV r4, r0
-    emit16(&c->img, 0x2C00u); // CMP r4, #0
-    uint32_t j_more = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W lp_dig
-    patch_bcond_w(&c->img, j_more, lp_dig, COND_NE);
-    // if (r5) *--r6 = '-'
-    emit16(&c->img, 0x2D00u); // CMP r5, #0
-    uint32_t j_nosign = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W nosign
-    emit16(&c->img, 0x3E01u); // SUBS r6, #1
-    emit16(&c->img, 0x212Du); // MOVS r1, #'-'
-    emit16(&c->img, 0x7031u); // STRB r1, [r6, #0]
-    uint32_t lbl_nosign = c->img.len;
-    patch_bcond_w(&c->img, j_nosign, lbl_nosign, COND_EQ);
-    // len = (sp + 16) - r6
-    emit16(&c->img, 0x4669u); // MOV r1, sp
-    emit16(&c->img, 0x3110u); // ADDS r1, #16
-    emit16(&c->img, 0x1B89u); // SUBS r1, r1, r6
-    emit16(&c->img, 0x4630u); // MOV r0, r6
-    emit_load_sym_addr(c, 3, "__sgx_api_var");
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, term_write));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    emit16(&c->img, 0x4798u); // BLX r3
-    emit16(&c->img, 0xB004u); // ADD sp, #16
-    emit16(&c->img, 0x2000u); // MOVS r0, #0
-    emit16(&c->img, 0xBD70u); // POP {r4, r5, r6, pc}
-    flush_literal_pool(c);
+    if (c->addr_rt_putint != 0) {
+        align4(&c->img);
+        c->addr_rt_putint = c->img.len;
+        emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr}
+        emit16(&c->img, 0xB084u); // SUB sp, #16 (char buf[16])
+        emit16(&c->img, 0x4604u); // MOV r4, r0 (v)
+        emit16(&c->img, 0x2500u); // MOVS r5, #0 (neg flag)
+        emit16(&c->img, 0x2C00u); // CMP r4, #0
+        uint32_t j_pos = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BGE.W pos
+        emit16(&c->img, 0x2501u); // MOVS r5, #1
+        emit16(&c->img, 0x4264u); // RSBS r4, r4, #0 (r4 = -r4)
+        uint32_t lbl_pos = c->img.len;
+        patch_bcond_w(&c->img, j_pos, lbl_pos, COND_GE);
+        // r6 = sp + 16 (end ptr)
+        emit16(&c->img, 0x466Eu); // MOV r6, sp
+        emit16(&c->img, 0x3610u); // ADDS r6, #16
+        emit16(&c->img, 0x220Au); // MOVS r2, #10
+        uint32_t lp_dig = c->img.len;
+        // r0 = r4 / 10 (UDIV r0, r4, r2)
+        emit32_inst(&c->img, 0xFBB4u, 0xF0F2u);
+        // r1 = r4 - r0 * 10 (MLS r1, r0, r2, r4)
+        emit32_inst(&c->img, 0xFB00u, 0x4112u);
+        emit16(&c->img, 0x3130u); // ADDS r1, #'0'
+        emit16(&c->img, 0x3E01u); // SUBS r6, #1
+        emit16(&c->img, 0x7031u); // STRB r1, [r6, #0]
+        emit16(&c->img, 0x4604u); // MOV r4, r0
+        emit16(&c->img, 0x2C00u); // CMP r4, #0
+        uint32_t j_more = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W lp_dig
+        patch_bcond_w(&c->img, j_more, lp_dig, COND_NE);
+        // if (r5) *--r6 = '-'
+        emit16(&c->img, 0x2D00u); // CMP r5, #0
+        uint32_t j_nosign = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W nosign
+        emit16(&c->img, 0x3E01u); // SUBS r6, #1
+        emit16(&c->img, 0x212Du); // MOVS r1, #'-'
+        emit16(&c->img, 0x7031u); // STRB r1, [r6, #0]
+        uint32_t lbl_nosign = c->img.len;
+        patch_bcond_w(&c->img, j_nosign, lbl_nosign, COND_EQ);
+        // len = (sp + 16) - r6
+        emit16(&c->img, 0x4669u); // MOV r1, sp
+        emit16(&c->img, 0x3110u); // ADDS r1, #16
+        emit16(&c->img, 0x1B89u); // SUBS r1, r1, r6
+        emit16(&c->img, 0x4630u); // MOV r0, r6
+        emit_load_sym_addr(c, 3, "__sgx_api_var");
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, term_write));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        emit16(&c->img, 0x4798u); // BLX r3
+        emit16(&c->img, 0xB004u); // ADD sp, #16
+        emit16(&c->img, 0x2000u); // MOVS r0, #0
+        emit16(&c->img, 0xBD70u); // POP {r4, r5, r6, pc}
+        flush_literal_pool(c);
+    }
 
     // 6. printf(const char *fmt, ...): sgx->vsnprintf + sgx->term_write
-    align4(&c->img);
-    c->addr_rt_printf = c->img.len;
-    emit16(&c->img, 0xB40Eu); // PUSH {r1, r2, r3} (12B; sp == va_list)
-    emit16(&c->img, 0x466Bu); // MOV r3, sp
-    emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr} (16B)
-    t_sub_reg_imm(&c->img, 13, 13, 260u); // 256B buf + 4B align pad (total 288B = 8*36)
-    emit16(&c->img, 0x4604u); // MOV r4, r0 (fmt)
-    emit16(&c->img, 0x461Du); // MOV r5, r3 (ap)
-    emit_load_sym_addr(c, 6, "__sgx_api_var");
-    emit16(&c->img, 0x6836u); // LDR r6, [r6, #0] (sgx)
-    t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, vsnprintf));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0] (vsnprintf fn)
-    emit16(&c->img, 0x4668u); // MOV r0, sp (buf)
-    t_mov_imm32(&c->img, 1, 256u); // r1 = 256
-    emit16(&c->img, 0x4622u); // MOV r2, r4 (fmt)
-    emit16(&c->img, 0x461Cu); // MOV r4, r3 (vsnprintf fn)
-    emit16(&c->img, 0x462Bu); // MOV r3, r5 (ap)
-    emit16(&c->img, 0x47A0u); // BLX r4
-    emit16(&c->img, 0x2800u); // CMP r0, #0
-    uint32_t j_pf_done = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W done
-    emit16(&c->img, 0x28FFu); // CMP r0, #255
-    uint32_t j_pf_wr = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W wr
-    emit16(&c->img, 0x20FFu); // MOVS r0, #255
-    uint32_t lbl_pf_wr = c->img.len;
-    patch_bcond_w(&c->img, j_pf_wr, lbl_pf_wr, COND_LE);
-    emit16(&c->img, 0x4605u); // MOV r5, r0 (save len)
-    emit16(&c->img, 0x4601u); // MOV r1, r0
-    emit16(&c->img, 0x4668u); // MOV r0, sp
-    t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, term_write));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    emit16(&c->img, 0x4798u); // BLX r3
-    emit16(&c->img, 0x4628u); // MOV r0, r5
-    uint32_t lbl_pf_done = c->img.len;
-    patch_bcond_w(&c->img, j_pf_done, lbl_pf_done, COND_LE);
-    t_add_reg_imm(&c->img, 13, 13, 260u);
-    emit16(&c->img, 0xBC72u); // POP {r1, r4, r5, r6} -> wait: stack has r4,r5,r6,lr! pop {r4,r5,r6} then pop {r1}!
-    c->img.len -= 2;
-    emit16(&c->img, 0xBC70u); // POP {r4, r5, r6}
-    emit16(&c->img, 0xBC02u); // POP {r1} (lr)
-    emit16(&c->img, 0xB003u); // ADD sp, #12
-    emit16(&c->img, 0x4708u); // BX r1
-    flush_literal_pool(c);
+    if (c->addr_rt_printf != 0) {
+        align4(&c->img);
+        c->addr_rt_printf = c->img.len;
+        emit16(&c->img, 0xB40Eu); // PUSH {r1, r2, r3} (12B; sp == va_list)
+        emit16(&c->img, 0x466Bu); // MOV r3, sp
+        emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr} (16B)
+        t_sub_reg_imm(&c->img, 13, 13, 260u); // 256B buf + 4B align pad (total 288B = 8*36)
+        emit16(&c->img, 0x4604u); // MOV r4, r0 (fmt)
+        emit16(&c->img, 0x461Du); // MOV r5, r3 (ap)
+        emit_load_sym_addr(c, 6, "__sgx_api_var");
+        emit16(&c->img, 0x6836u); // LDR r6, [r6, #0] (sgx)
+        t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, vsnprintf));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0] (vsnprintf fn)
+        emit16(&c->img, 0x4668u); // MOV r0, sp (buf)
+        t_mov_imm32(&c->img, 1, 256u); // r1 = 256
+        emit16(&c->img, 0x4622u); // MOV r2, r4 (fmt)
+        emit16(&c->img, 0x461Cu); // MOV r4, r3 (vsnprintf fn)
+        emit16(&c->img, 0x462Bu); // MOV r3, r5 (ap)
+        emit16(&c->img, 0x47A0u); // BLX r4
+        emit16(&c->img, 0x2800u); // CMP r0, #0
+        uint32_t j_pf_done = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W done
+        emit16(&c->img, 0x28FFu); // CMP r0, #255
+        uint32_t j_pf_wr = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W wr
+        emit16(&c->img, 0x20FFu); // MOVS r0, #255
+        uint32_t lbl_pf_wr = c->img.len;
+        patch_bcond_w(&c->img, j_pf_wr, lbl_pf_wr, COND_LE);
+        emit16(&c->img, 0x4605u); // MOV r5, r0 (save len)
+        emit16(&c->img, 0x4601u); // MOV r1, r0
+        emit16(&c->img, 0x4668u); // MOV r0, sp
+        t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, term_write));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        emit16(&c->img, 0x4798u); // BLX r3
+        emit16(&c->img, 0x4628u); // MOV r0, r5
+        uint32_t lbl_pf_done = c->img.len;
+        patch_bcond_w(&c->img, j_pf_done, lbl_pf_done, COND_LE);
+        t_add_reg_imm(&c->img, 13, 13, 260u);
+        emit16(&c->img, 0xBC72u); // POP {r1, r4, r5, r6} -> wait: stack has r4,r5,r6,lr! pop {r4,r5,r6} then pop {r1}!
+        c->img.len -= 2;
+        emit16(&c->img, 0xBC70u); // POP {r4, r5, r6}
+        emit16(&c->img, 0xBC02u); // POP {r1} (lr)
+        emit16(&c->img, 0xB003u); // ADD sp, #12
+        emit16(&c->img, 0x4708u); // BX r1
+        flush_literal_pool(c);
+    }
 
     // 7. malloc(size_t n): 8B ヘッダ (先頭4Bにサイズ保存) 付きで sgx->psram_alloc(n+8, 8)
-    align4(&c->img);
-    c->addr_rt_malloc = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit16(&c->img, 0x4604u); // MOV r4, r0 (orig n)
-    emit16(&c->img, 0x3008u); // ADDS r0, #8
-    emit_load_sym_addr(c, 3, "__sgx_api_var");
-    emit16(&c->img, 0x681Bu);
-    t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, psram_alloc));
-    emit16(&c->img, 0x681Bu);
-    emit16(&c->img, 0x2108u); // MOVS r1, #8
-    emit16(&c->img, 0x4798u); // BLX r3
-    emit16(&c->img, 0x2800u); // CMP r0, #0
-    uint32_t j_ma_null = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x6004u); // STR r4, [r0, #0] (save size)
-    emit16(&c->img, 0x3008u); // ADDS r0, #8 (return user ptr)
-    uint32_t lbl_ma_done = c->img.len;
-    patch_bcond_w(&c->img, j_ma_null, lbl_ma_done, COND_EQ);
-    emit16(&c->img, 0xBD10u); // POP {r4, pc}
-    flush_literal_pool(c);
+    if (c->addr_rt_malloc != 0) {
+        align4(&c->img);
+        c->addr_rt_malloc = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit16(&c->img, 0x4604u); // MOV r4, r0 (orig n)
+        emit16(&c->img, 0x3008u); // ADDS r0, #8
+        emit_load_sym_addr(c, 3, "__sgx_api_var");
+        emit16(&c->img, 0x681Bu);
+        t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, psram_alloc));
+        emit16(&c->img, 0x681Bu);
+        emit16(&c->img, 0x2108u); // MOVS r1, #8
+        emit16(&c->img, 0x4798u); // BLX r3
+        emit16(&c->img, 0x2800u); // CMP r0, #0
+        uint32_t j_ma_null = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x6004u); // STR r4, [r0, #0] (save size)
+        emit16(&c->img, 0x3008u); // ADDS r0, #8 (return user ptr)
+        uint32_t lbl_ma_done = c->img.len;
+        patch_bcond_w(&c->img, j_ma_null, lbl_ma_done, COND_EQ);
+        emit16(&c->img, 0xBD10u); // POP {r4, pc}
+        flush_literal_pool(c);
+    }
 
     // 8. free(void *p): if (p) sgx->psram_free((char *)p - 8)
-    align4(&c->img);
-    c->addr_rt_free = c->img.len;
-    emit16(&c->img, 0xB510u);
-    emit16(&c->img, 0x2800u); // CMP r0, #0
-    uint32_t j_fr = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x3808u); // SUBS r0, #8
-    emit_load_sym_addr(c, 3, "__sgx_api_var");
-    emit16(&c->img, 0x681Bu);
-    t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, psram_free));
-    emit16(&c->img, 0x681Bu);
-    emit16(&c->img, 0x4798u);
-    uint32_t lbl_fr = c->img.len;
-    patch_bcond_w(&c->img, j_fr, lbl_fr, COND_EQ);
-    emit16(&c->img, 0xBD10u);
-    flush_literal_pool(c);
+    if (c->addr_rt_free != 0) {
+        align4(&c->img);
+        c->addr_rt_free = c->img.len;
+        emit16(&c->img, 0xB510u);
+        emit16(&c->img, 0x2800u); // CMP r0, #0
+        uint32_t j_fr = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x3808u); // SUBS r0, #8
+        emit_load_sym_addr(c, 3, "__sgx_api_var");
+        emit16(&c->img, 0x681Bu);
+        t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, psram_free));
+        emit16(&c->img, 0x681Bu);
+        emit16(&c->img, 0x4798u);
+        uint32_t lbl_fr = c->img.len;
+        patch_bcond_w(&c->img, j_fr, lbl_fr, COND_EQ);
+        emit16(&c->img, 0xBD10u);
+        flush_literal_pool(c);
+    }
 
     // 9. memset(void *dst, int c, size_t n)
-    align4(&c->img);
-    c->addr_rt_memset = c->img.len;
-    emit16(&c->img, 0x4603u); // MOV r3, r0 (ret)
-    uint32_t lp_ms = c->img.len;
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_ms = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x7001u); // STRB r1, [r0, #0]
-    emit16(&c->img, 0x3001u); // ADDS r0, #1
-    emit16(&c->img, 0x3A01u); // SUBS r2, #1
-    uint32_t b_ms = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u);
-    uint32_t lbl_ms = c->img.len;
-    patch_bcond_w(&c->img, j_ms, lbl_ms, COND_EQ);
-    patch_bw(&c->img, b_ms, lp_ms, false);
-    emit16(&c->img, 0x4618u); // MOV r0, r3
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_memset != 0) {
+        align4(&c->img);
+        c->addr_rt_memset = c->img.len;
+        emit16(&c->img, 0x4603u); // MOV r3, r0 (ret)
+        uint32_t lp_ms = c->img.len;
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_ms = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x7001u); // STRB r1, [r0, #0]
+        emit16(&c->img, 0x3001u); // ADDS r0, #1
+        emit16(&c->img, 0x3A01u); // SUBS r2, #1
+        uint32_t b_ms = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u);
+        uint32_t lbl_ms = c->img.len;
+        patch_bcond_w(&c->img, j_ms, lbl_ms, COND_EQ);
+        patch_bw(&c->img, b_ms, lp_ms, false);
+        emit16(&c->img, 0x4618u); // MOV r0, r3
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 10. calloc(size_t nm, size_t sz)
-    align4(&c->img);
-    c->addr_rt_calloc = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit16(&c->img, 0x4348u); // MULS r0, r1
-    emit16(&c->img, 0x4604u); // MOV r4, r0
-    uint32_t bl_ma = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u);
-    patch_bw(&c->img, bl_ma, c->addr_rt_malloc, true);
-    emit16(&c->img, 0x2800u);
-    uint32_t j_ca = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x2100u); // MOVS r1, #0
-    emit16(&c->img, 0x4622u); // MOV r2, r4
-    uint32_t bl_ms = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u);
-    patch_bw(&c->img, bl_ms, c->addr_rt_memset, true);
-    uint32_t lbl_ca = c->img.len;
-    patch_bcond_w(&c->img, j_ca, lbl_ca, COND_EQ);
-    emit16(&c->img, 0xBD10u);
+    if (c->addr_rt_calloc != 0) {
+        align4(&c->img);
+        c->addr_rt_calloc = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit16(&c->img, 0x4348u); // MULS r0, r1
+        emit16(&c->img, 0x4604u); // MOV r4, r0
+        uint32_t bl_ma = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u);
+        patch_bw(&c->img, bl_ma, c->addr_rt_malloc, true);
+        emit16(&c->img, 0x2800u);
+        uint32_t j_ca = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x2100u); // MOVS r1, #0
+        emit16(&c->img, 0x4622u); // MOV r2, r4
+        uint32_t bl_ms = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u);
+        patch_bw(&c->img, bl_ms, c->addr_rt_memset, true);
+        uint32_t lbl_ca = c->img.len;
+        patch_bcond_w(&c->img, j_ca, lbl_ca, COND_EQ);
+        emit16(&c->img, 0xBD10u);
+    }
 
     // 11. exit(int code) / abort(void)
-    align4(&c->img);
-    c->addr_rt_exit = c->img.len;
-    emit_load_sym_addr(c, 3, "__sgx_api_var");
-    emit16(&c->img, 0x681Bu);
-    t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, exit));
-    emit16(&c->img, 0x681Bu);
-    emit16(&c->img, 0x4798u); // BLX r3
-    emit16(&c->img, 0xE7FEu); // B .
-    flush_literal_pool(c);
+    if (c->addr_rt_exit != 0) {
+        align4(&c->img);
+        c->addr_rt_exit = c->img.len;
+        emit_load_sym_addr(c, 3, "__sgx_api_var");
+        emit16(&c->img, 0x681Bu);
+        t_add_reg_imm(&c->img, 3, 3, (uint32_t)offsetof(sgx_api_t, exit));
+        emit16(&c->img, 0x681Bu);
+        emit16(&c->img, 0x4798u); // BLX r3
+        emit16(&c->img, 0xE7FEu); // B .
+        flush_literal_pool(c);
+    }
 
-    align4(&c->img);
-    c->addr_rt_abort = c->img.len;
-    emit16(&c->img, 0x2086u); // MOVS r0, #134
-    uint32_t b_ex = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u);
-    patch_bw(&c->img, b_ex, c->addr_rt_exit, false);
+    if (c->addr_rt_abort != 0) {
+        align4(&c->img);
+        c->addr_rt_abort = c->img.len;
+        emit16(&c->img, 0x2086u); // MOVS r0, #134
+        uint32_t b_ex = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u);
+        patch_bw(&c->img, b_ex, c->addr_rt_exit, false);
+    }
 
     // 12. strlen(const char *s)
-    align4(&c->img);
-    c->addr_rt_strlen = c->img.len;
-    emit16(&c->img, 0x2100u); // MOVS r1, #0
-    uint32_t lp_sl = c->img.len;
-    emit16(&c->img, 0x5C42u); // LDRB r2, [r0, r1]
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_sl = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u);
-    emit16(&c->img, 0x3101u); // ADDS r1, #1
-    uint32_t b_sl = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u);
-    uint32_t lbl_sl = c->img.len;
-    patch_bcond_w(&c->img, j_sl, lbl_sl, COND_EQ);
-    patch_bw(&c->img, b_sl, lp_sl, false);
-    emit16(&c->img, 0x4608u); // MOV r0, r1
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_strlen != 0) {
+        align4(&c->img);
+        c->addr_rt_strlen = c->img.len;
+        emit16(&c->img, 0x2100u); // MOVS r1, #0
+        uint32_t lp_sl = c->img.len;
+        emit16(&c->img, 0x5C42u); // LDRB r2, [r0, r1]
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_sl = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u);
+        emit16(&c->img, 0x3101u); // ADDS r1, #1
+        uint32_t b_sl = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u);
+        uint32_t lbl_sl = c->img.len;
+        patch_bcond_w(&c->img, j_sl, lbl_sl, COND_EQ);
+        patch_bw(&c->img, b_sl, lp_sl, false);
+        emit16(&c->img, 0x4608u); // MOV r0, r1
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 13. strcmp(const char *a, const char *b)
-    align4(&c->img);
-    c->addr_rt_strcmp = c->img.len;
-    uint32_t lp_sc = c->img.len;
-    emit16(&c->img, 0x7802u); // LDRB r2, [r0, #0]
-    emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
-    emit16(&c->img, 0x429Au); // CMP r2, r3
-    uint32_t j_sc1 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W done
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_sc2 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x3001u); // ADDS r0, #1
-    emit16(&c->img, 0x3101u); // ADDS r1, #1
-    uint32_t b_sc = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u);
-    uint32_t lbl_sc = c->img.len;
-    patch_bcond_w(&c->img, j_sc1, lbl_sc, COND_NE);
-    patch_bcond_w(&c->img, j_sc2, lbl_sc, COND_EQ);
-    patch_bw(&c->img, b_sc, lp_sc, false);
-    emit16(&c->img, 0x1AD0u); // SUBS r0, r2, r3
-    emit16(&c->img, 0x4770u);
+    if (c->addr_rt_strcmp != 0) {
+        align4(&c->img);
+        c->addr_rt_strcmp = c->img.len;
+        uint32_t lp_sc = c->img.len;
+        emit16(&c->img, 0x7802u); // LDRB r2, [r0, #0]
+        emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
+        emit16(&c->img, 0x429Au); // CMP r2, r3
+        uint32_t j_sc1 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W done
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_sc2 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x3001u); // ADDS r0, #1
+        emit16(&c->img, 0x3101u); // ADDS r1, #1
+        uint32_t b_sc = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u);
+        uint32_t lbl_sc = c->img.len;
+        patch_bcond_w(&c->img, j_sc1, lbl_sc, COND_NE);
+        patch_bcond_w(&c->img, j_sc2, lbl_sc, COND_EQ);
+        patch_bw(&c->img, b_sc, lp_sc, false);
+        emit16(&c->img, 0x1AD0u); // SUBS r0, r2, r3
+        emit16(&c->img, 0x4770u);
+    }
 
     // 14. strcpy(char *dst, const char *src)
-    align4(&c->img);
-    c->addr_rt_strcpy = c->img.len;
-    emit16(&c->img, 0x4603u); // MOV r3, r0
-    uint32_t lp_cp = c->img.len;
-    emit16(&c->img, 0x780Au); // LDRB r2, [r1, #0]
-    emit16(&c->img, 0x7002u); // STRB r2, [r0, #0]
-    emit16(&c->img, 0x3001u); // ADDS r0, #1
-    emit16(&c->img, 0x3101u); // ADDS r1, #1
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_cp = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W lp_cp
-    patch_bcond_w(&c->img, j_cp, lp_cp, COND_NE);
-    emit16(&c->img, 0x4618u); // MOV r0, r3
-    emit16(&c->img, 0x4770u);
+    if (c->addr_rt_strcpy != 0) {
+        align4(&c->img);
+        c->addr_rt_strcpy = c->img.len;
+        emit16(&c->img, 0x4603u); // MOV r3, r0
+        uint32_t lp_cp = c->img.len;
+        emit16(&c->img, 0x780Au); // LDRB r2, [r1, #0]
+        emit16(&c->img, 0x7002u); // STRB r2, [r0, #0]
+        emit16(&c->img, 0x3001u); // ADDS r0, #1
+        emit16(&c->img, 0x3101u); // ADDS r1, #1
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_cp = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W lp_cp
+        patch_bcond_w(&c->img, j_cp, lp_cp, COND_NE);
+        emit16(&c->img, 0x4618u); // MOV r0, r3
+        emit16(&c->img, 0x4770u);
+    }
 
     // 15. memcpy(void *dst, const void *src, size_t n)
-    align4(&c->img);
-    c->addr_rt_memcpy = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit16(&c->img, 0x4604u); // MOV r4, r0
-    uint32_t lp_mc = c->img.len;
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_mc = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u);
-    emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
-    emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
-    emit16(&c->img, 0x3001u);
-    emit16(&c->img, 0x3101u);
-    emit16(&c->img, 0x3A01u);
-    uint32_t b_mc = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u);
-    uint32_t lbl_mc = c->img.len;
-    patch_bcond_w(&c->img, j_mc, lbl_mc, COND_EQ);
-    patch_bw(&c->img, b_mc, lp_mc, false);
-    emit16(&c->img, 0x4620u); // MOV r0, r4
-    emit16(&c->img, 0xBD10u);
+    if (c->addr_rt_memcpy != 0) {
+        align4(&c->img);
+        c->addr_rt_memcpy = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit16(&c->img, 0x4604u); // MOV r4, r0
+        uint32_t lp_mc = c->img.len;
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_mc = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u);
+        emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
+        emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
+        emit16(&c->img, 0x3001u);
+        emit16(&c->img, 0x3101u);
+        emit16(&c->img, 0x3A01u);
+        uint32_t b_mc = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u);
+        uint32_t lbl_mc = c->img.len;
+        patch_bcond_w(&c->img, j_mc, lbl_mc, COND_EQ);
+        patch_bw(&c->img, b_mc, lp_mc, false);
+        emit16(&c->img, 0x4620u); // MOV r0, r4
+        emit16(&c->img, 0xBD10u);
+    }
 
     // 16. memcmp(const void *a, const void *b, size_t n)
-    align4(&c->img);
-    c->addr_rt_memcmp = c->img.len;
-    emit16(&c->img, 0xB510u);
-    uint32_t lp_mm = c->img.len;
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_mm0 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W eq
-    emit16(&c->img, 0x7803u); // LDRB r3, [r0, #0]
-    emit16(&c->img, 0x780Cu); // LDRB r4, [r1, #0]
-    emit16(&c->img, 0x42A3u); // CMP r3, r4
-    uint32_t j_mm1 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W diff
-    emit16(&c->img, 0x3001u);
-    emit16(&c->img, 0x3101u);
-    emit16(&c->img, 0x3A01u);
-    uint32_t b_mm = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u);
-    uint32_t lbl_mm0 = c->img.len;
-    emit16(&c->img, 0x2000u); // MOVS r0, #0
-    emit16(&c->img, 0xBD10u);
-    uint32_t lbl_mm1 = c->img.len;
-    emit16(&c->img, 0x1B18u); // SUBS r0, r3, r4
-    emit16(&c->img, 0xBD10u);
-    patch_bcond_w(&c->img, j_mm0, lbl_mm0, COND_EQ);
-    patch_bcond_w(&c->img, j_mm1, lbl_mm1, COND_NE);
-    patch_bw(&c->img, b_mm, lp_mm, false);
+    if (c->addr_rt_memcmp != 0) {
+        align4(&c->img);
+        c->addr_rt_memcmp = c->img.len;
+        emit16(&c->img, 0xB510u);
+        uint32_t lp_mm = c->img.len;
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_mm0 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W eq
+        emit16(&c->img, 0x7803u); // LDRB r3, [r0, #0]
+        emit16(&c->img, 0x780Cu); // LDRB r4, [r1, #0]
+        emit16(&c->img, 0x42A3u); // CMP r3, r4
+        uint32_t j_mm1 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W diff
+        emit16(&c->img, 0x3001u);
+        emit16(&c->img, 0x3101u);
+        emit16(&c->img, 0x3A01u);
+        uint32_t b_mm = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u);
+        uint32_t lbl_mm0 = c->img.len;
+        emit16(&c->img, 0x2000u); // MOVS r0, #0
+        emit16(&c->img, 0xBD10u);
+        uint32_t lbl_mm1 = c->img.len;
+        emit16(&c->img, 0x1B18u); // SUBS r0, r3, r4
+        emit16(&c->img, 0xBD10u);
+        patch_bcond_w(&c->img, j_mm0, lbl_mm0, COND_EQ);
+        patch_bcond_w(&c->img, j_mm1, lbl_mm1, COND_NE);
+        patch_bw(&c->img, b_mm, lp_mm, false);
+    }
 
     // 17. sprintf(char *dst, const char *fmt, ...): sgx->vsnprintf(dst, 65536, fmt, ap)
-    align4(&c->img);
-    c->addr_rt_sprintf = c->img.len;
-    emit16(&c->img, 0xB40Cu); // PUSH {r2, r3} (8B; sp == ap)
-    emit16(&c->img, 0x466Bu); // MOV r3, sp (ap)
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr} (8B; total 16B = 8-byte aligned)
-    emit16(&c->img, 0x460Cu); // MOV r4, r1 (fmt)
-    emit_load_sym_addr(c, 2, "__sgx_api_var");
-    emit16(&c->img, 0x6812u); // LDR r2, [r2, #0] (sgx)
-    t_add_reg_imm(&c->img, 2, 2, (uint32_t)offsetof(sgx_api_t, vsnprintf));
-    emit16(&c->img, 0x6812u); // LDR r2, [r2, #0] (vsnprintf fn)
-    emit16(&c->img, 0x4694u); // MOV r12, r2
-    t_mov_imm32(&c->img, 1, 65536u); // r1 = 65536
-    emit16(&c->img, 0x4622u); // MOV r2, r4 (fmt)
-    emit16(&c->img, 0x47E0u); // BLX r12
-    emit16(&c->img, 0xBC10u); // POP {r4}
-    emit16(&c->img, 0xBC02u); // POP {r1} (lr)
-    emit16(&c->img, 0xB002u); // ADD sp, #8
-    emit16(&c->img, 0x4708u); // BX r1
-    flush_literal_pool(c);
+    if (c->addr_rt_sprintf != 0) {
+        align4(&c->img);
+        c->addr_rt_sprintf = c->img.len;
+        emit16(&c->img, 0xB40Cu); // PUSH {r2, r3} (8B; sp == ap)
+        emit16(&c->img, 0x466Bu); // MOV r3, sp (ap)
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr} (8B; total 16B = 8-byte aligned)
+        emit16(&c->img, 0x460Cu); // MOV r4, r1 (fmt)
+        emit_load_sym_addr(c, 2, "__sgx_api_var");
+        emit16(&c->img, 0x6812u); // LDR r2, [r2, #0] (sgx)
+        t_add_reg_imm(&c->img, 2, 2, (uint32_t)offsetof(sgx_api_t, vsnprintf));
+        emit16(&c->img, 0x6812u); // LDR r2, [r2, #0] (vsnprintf fn)
+        emit16(&c->img, 0x4694u); // MOV r12, r2
+        t_mov_imm32(&c->img, 1, 65536u); // r1 = 65536
+        emit16(&c->img, 0x4622u); // MOV r2, r4 (fmt)
+        emit16(&c->img, 0x47E0u); // BLX r12
+        emit16(&c->img, 0xBC10u); // POP {r4}
+        emit16(&c->img, 0xBC02u); // POP {r1} (lr)
+        emit16(&c->img, 0xB002u); // ADD sp, #8
+        emit16(&c->img, 0x4708u); // BX r1
+        flush_literal_pool(c);
+    }
 
     // 18. strncpy(char *dst, const char *src, size_t n)
-    align4(&c->img);
-    c->addr_rt_strncpy = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit16(&c->img, 0x4604u); // MOV r4, r0
-    uint32_t lp_snc1 = c->img.len;
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_snc_done1 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
-    emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
-    emit16(&c->img, 0x3001u); // ADDS r0, #1
-    emit16(&c->img, 0x3101u); // ADDS r1, #1
-    emit16(&c->img, 0x3A01u); // SUBS r2, #1
-    emit16(&c->img, 0x2B00u); // CMP r3, #0
-    uint32_t j_snc_lp1 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W lp_snc1
-    uint32_t lp_snc2 = c->img.len;
-    emit16(&c->img, 0x2A00u); // CMP r2, #0
-    uint32_t j_snc_done2 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    emit16(&c->img, 0x2300u); // MOVS r3, #0
-    emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
-    emit16(&c->img, 0x3001u); // ADDS r0, #1
-    emit16(&c->img, 0x3A01u); // SUBS r2, #1
-    uint32_t b_snc_lp2 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W lp_snc2
-    uint32_t lbl_snc_done = c->img.len;
-    patch_bcond_w(&c->img, j_snc_done1, lbl_snc_done, COND_EQ);
-    patch_bcond_w(&c->img, j_snc_lp1, lp_snc1, COND_NE);
-    patch_bcond_w(&c->img, j_snc_done2, lbl_snc_done, COND_EQ);
-    patch_bw(&c->img, b_snc_lp2, lp_snc2, false);
-    emit16(&c->img, 0x4620u); // MOV r0, r4
-    emit16(&c->img, 0xBD10u); // POP {r4, pc}
+    if (c->addr_rt_strncpy != 0) {
+        align4(&c->img);
+        c->addr_rt_strncpy = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit16(&c->img, 0x4604u); // MOV r4, r0
+        uint32_t lp_snc1 = c->img.len;
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_snc_done1 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
+        emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
+        emit16(&c->img, 0x3001u); // ADDS r0, #1
+        emit16(&c->img, 0x3101u); // ADDS r1, #1
+        emit16(&c->img, 0x3A01u); // SUBS r2, #1
+        emit16(&c->img, 0x2B00u); // CMP r3, #0
+        uint32_t j_snc_lp1 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BNE.W lp_snc1
+        uint32_t lp_snc2 = c->img.len;
+        emit16(&c->img, 0x2A00u); // CMP r2, #0
+        uint32_t j_snc_done2 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        emit16(&c->img, 0x2300u); // MOVS r3, #0
+        emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
+        emit16(&c->img, 0x3001u); // ADDS r0, #1
+        emit16(&c->img, 0x3A01u); // SUBS r2, #1
+        uint32_t b_snc_lp2 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W lp_snc2
+        uint32_t lbl_snc_done = c->img.len;
+        patch_bcond_w(&c->img, j_snc_done1, lbl_snc_done, COND_EQ);
+        patch_bcond_w(&c->img, j_snc_lp1, lp_snc1, COND_NE);
+        patch_bcond_w(&c->img, j_snc_done2, lbl_snc_done, COND_EQ);
+        patch_bw(&c->img, b_snc_lp2, lp_snc2, false);
+        emit16(&c->img, 0x4620u); // MOV r0, r4
+        emit16(&c->img, 0xBD10u); // POP {r4, pc}
+    }
 
     // 19. fabs(double x) / fabsf(float x)
-    align4(&c->img);
-    c->addr_rt_fabs = c->img.len;
-    emit32_inst(&c->img, 0xEE00u, 0x0A10u); // VMOV s0, r0
-    emit32_inst(&c->img, 0xEEB0u, 0x0AC0u); // VABS.F32 s0, s0
-    emit32_inst(&c->img, 0xEE10u, 0x0A10u); // VMOV r0, s0
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_fabs != 0) {
+        align4(&c->img);
+        c->addr_rt_fabs = c->img.len;
+        emit32_inst(&c->img, 0xEE00u, 0x0A10u); // VMOV s0, r0
+        emit32_inst(&c->img, 0xEEB0u, 0x0AC0u); // VABS.F32 s0, s0
+        emit32_inst(&c->img, 0xEE10u, 0x0A10u); // VMOV r0, s0
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 19a. fabs(double x): 符号ビットを落とす（r0:r1）
-    align4(&c->img);
-    c->addr_rt_dfabs = c->img.len;
-    emit32_inst(&c->img, 0xF021u, 0x4100u); // BIC.W r1, r1, #0x80000000
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_dfabs != 0) {
+        align4(&c->img);
+        c->addr_rt_dfabs = c->img.len;
+        emit32_inst(&c->img, 0xF021u, 0x4100u); // BIC.W r1, r1, #0x80000000
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 19b. 倍精度の表の関数（sqrt・sin・cos・exp・log・pow など 33 本）へ飛ぶ（DCP の版）
     //   引数は AAPCS のまま（r0:r1、2 引数なら r2:r3）なので、そのまま表の番地へ尾で飛ぶ
     for (int mi = 0; mi < N_MATH_STUBS; mi++) {
+        if ((c->addr_rt_dmath[mi] == 0) || (c->opt != SGCC_O0)) continue; // 踏み台のほうで出す
         align4(&c->img);
         c->addr_rt_dmath[mi] = c->img.len;
         emit_load_sym_addr(c, 12, "__sgcc_dtab_var");
@@ -2162,319 +2489,365 @@ static void emit_startup_and_runtime(m33_ctx_t *c, uint32_t *out_entry_off,
     }
 
     // 19d. 64 ビット整数（long long）のシフト・除算（2026-12-15）
-    align4(&c->img);
-    c->addr_rt_shl64 = c->img.len;
-    emit_u16_code(c, k_shl64_code, (uint32_t)(sizeof k_shl64_code / sizeof k_shl64_code[0]));
-    align4(&c->img);
-    c->addr_rt_lsr64 = c->img.len;
-    emit_u16_code(c, k_lsr64_code, (uint32_t)(sizeof k_lsr64_code / sizeof k_lsr64_code[0]));
-    align4(&c->img);
-    c->addr_rt_asr64 = c->img.len;
-    emit_u16_code(c, k_asr64_code, (uint32_t)(sizeof k_asr64_code / sizeof k_asr64_code[0]));
-    align4(&c->img);
-    c->addr_rt_udiv64 = c->img.len;
-    emit_u16_code(c, k_udiv64_code, (uint32_t)(sizeof k_udiv64_code / sizeof k_udiv64_code[0]));
-    align4(&c->img);
-    c->addr_rt_sdiv64 = c->img.len;
-    emit_u16_code(c, k_sdiv64_code, (uint32_t)(sizeof k_sdiv64_code / sizeof k_sdiv64_code[0]));
-    patch_bw(&c->img, c->addr_rt_sdiv64 + 42u, c->addr_rt_udiv64, true); // BL __sgcc_udiv64
+    if (c->addr_rt_shl64 != 0) {
+        align4(&c->img);
+        c->addr_rt_shl64 = c->img.len;
+        emit_u16_code(c, k_shl64_code, (uint32_t)(sizeof k_shl64_code / sizeof k_shl64_code[0]));
+    }
+
+    if (c->addr_rt_lsr64 != 0) {
+        align4(&c->img);
+        c->addr_rt_lsr64 = c->img.len;
+        emit_u16_code(c, k_lsr64_code, (uint32_t)(sizeof k_lsr64_code / sizeof k_lsr64_code[0]));
+    }
+
+    if (c->addr_rt_asr64 != 0) {
+        align4(&c->img);
+        c->addr_rt_asr64 = c->img.len;
+        emit_u16_code(c, k_asr64_code, (uint32_t)(sizeof k_asr64_code / sizeof k_asr64_code[0]));
+    }
+
+    if (c->addr_rt_udiv64 != 0) {
+        align4(&c->img);
+        c->addr_rt_udiv64 = c->img.len;
+        emit_u16_code(c, k_udiv64_code, (uint32_t)(sizeof k_udiv64_code / sizeof k_udiv64_code[0]));
+    }
+
+    if (c->addr_rt_sdiv64 != 0) {
+        align4(&c->img);
+        c->addr_rt_sdiv64 = c->img.len;
+        emit_u16_code(c, k_sdiv64_code, (uint32_t)(sizeof k_sdiv64_code / sizeof k_sdiv64_code[0]));
+        patch_bw(&c->img, c->addr_rt_sdiv64 + 42u, c->addr_rt_udiv64, true); // BL __sgcc_udiv64
+    }
 
     // 19c. __sgcc_f2d: float（r0）-> double（r0:r1）。表に __aeabi_f2d が無いので自前
     //   符号 r3、指数 r2、仮数 r1。非正規化数は FPU で 2^64 倍して正規化してから直す
-    align4(&c->img);
-    c->addr_rt_f2d = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x4300u); // AND.W r3, r0, #0x80000000
-    emit32_inst(&c->img, 0xF3C0u, 0x52C7u); // UBFX r2, r0, #23, #8
-    emit32_inst(&c->img, 0xF3C0u, 0x0116u); // UBFX r1, r0, #0, #23
-    emit16(&c->img, 0x2AFFu);               // CMP r2, #255
-    uint32_t j_f2d_inf = c->img.len;
-    emit16(&c->img, 0xD000u);               // BEQ infnan（あとで埋める）
-    emit16(&c->img, 0x2A00u);               // CMP r2, #0
-    uint32_t j_f2d_zd = c->img.len;
-    emit16(&c->img, 0xD000u);               // BEQ zero_or_denorm
-    t_addw(&c->img, 2, 2, 896u);            // ADDW r2, r2, #(1023 - 127)
-    uint32_t lbl_f2d_compose = c->img.len;
-    emit32_inst(&c->img, 0xEA43u, 0x5302u); // ORR.W r3, r3, r2, LSL #20
-    emit32_inst(&c->img, 0xEA43u, 0x03D1u); // ORR.W r3, r3, r1, LSR #3
-    emit16(&c->img, 0x0748u);               // LSLS r0, r1, #29
-    emit16(&c->img, 0x4619u);               // MOV r1, r3
-    emit16(&c->img, 0x4770u);               // BX lr
-    uint32_t lbl_f2d_inf = c->img.len;
-    t_movw(&c->img, 2, 2047u);              // MOVW r2, #0x7FF
-    uint32_t b_f2d_c1 = c->img.len;
-    emit16(&c->img, 0xE000u);               // B compose
-    uint32_t lbl_f2d_zd = c->img.len;
-    emit16(&c->img, 0x2900u);               // CMP r1, #0
-    uint32_t j_f2d_den = c->img.len;
-    emit16(&c->img, 0xD000u);               // BNE denorm
-    emit16(&c->img, 0x2000u);               // MOVS r0, #0
-    emit16(&c->img, 0x4619u);               // MOV r1, r3 (±0.0)
-    emit16(&c->img, 0x4770u);               // BX lr
-    uint32_t lbl_f2d_den = c->img.len;
-    emit32_inst(&c->img, 0xEE00u, 0x0A10u); // VMOV s0, r0
-    t_mov_imm32(&c->img, 2, 0x5F800000u);   // 2^64（float）
-    emit32_inst(&c->img, 0xEE00u, 0x2A90u); // VMOV s1, r2
-    emit32_inst(&c->img, 0xEE20u, 0x0A80u); // VMUL.F32 s0, s1, s0
-    emit32_inst(&c->img, 0xEE10u, 0x0A10u); // VMOV r0, s0
-    emit32_inst(&c->img, 0xF3C0u, 0x52C7u); // UBFX r2, r0, #23, #8
-    emit32_inst(&c->img, 0xF3C0u, 0x0116u); // UBFX r1, r0, #0, #23
-    t_addw(&c->img, 2, 2, 832u);            // ADDW r2, r2, #(1023 - 127 - 64)
-    uint32_t b_f2d_c2 = c->img.len;
-    emit16(&c->img, 0xE000u);               // B compose
-    {
-        // 16 ビットの条件分岐 / 無条件分岐を埋める
-        uint32_t fx[5][3] = {
-            {j_f2d_inf, lbl_f2d_inf, 0x0u /* EQ */}, {j_f2d_zd, lbl_f2d_zd, 0x0u},
-            {j_f2d_den, lbl_f2d_den, 0x1u /* NE */}, {b_f2d_c1, lbl_f2d_compose, 0xFFu},
-            {b_f2d_c2, lbl_f2d_compose, 0xFFu}};
-        for (int k = 0; k < 5; k++) {
-            int32_t d = ((int32_t)fx[k][1] - (int32_t)(fx[k][0] + 4u)) / 2;
-            uint16_t hw = (fx[k][2] == 0xFFu)
-                              ? (uint16_t)(0xE000u | ((uint32_t)d & 0x7FFu))
-                              : (uint16_t)(0xD000u | (fx[k][2] << 8) | ((uint32_t)d & 0xFFu));
-            patch16(&c->img, fx[k][0], hw);
+    if (c->addr_rt_f2d != 0) {
+        align4(&c->img);
+        c->addr_rt_f2d = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x4300u); // AND.W r3, r0, #0x80000000
+        emit32_inst(&c->img, 0xF3C0u, 0x52C7u); // UBFX r2, r0, #23, #8
+        emit32_inst(&c->img, 0xF3C0u, 0x0116u); // UBFX r1, r0, #0, #23
+        emit16(&c->img, 0x2AFFu);               // CMP r2, #255
+        uint32_t j_f2d_inf = c->img.len;
+        emit16(&c->img, 0xD000u);               // BEQ infnan（あとで埋める）
+        emit16(&c->img, 0x2A00u);               // CMP r2, #0
+        uint32_t j_f2d_zd = c->img.len;
+        emit16(&c->img, 0xD000u);               // BEQ zero_or_denorm
+        t_addw(&c->img, 2, 2, 896u);            // ADDW r2, r2, #(1023 - 127)
+        uint32_t lbl_f2d_compose = c->img.len;
+        emit32_inst(&c->img, 0xEA43u, 0x5302u); // ORR.W r3, r3, r2, LSL #20
+        emit32_inst(&c->img, 0xEA43u, 0x03D1u); // ORR.W r3, r3, r1, LSR #3
+        emit16(&c->img, 0x0748u);               // LSLS r0, r1, #29
+        emit16(&c->img, 0x4619u);               // MOV r1, r3
+        emit16(&c->img, 0x4770u);               // BX lr
+        uint32_t lbl_f2d_inf = c->img.len;
+        t_movw(&c->img, 2, 2047u);              // MOVW r2, #0x7FF
+        uint32_t b_f2d_c1 = c->img.len;
+        emit16(&c->img, 0xE000u);               // B compose
+        uint32_t lbl_f2d_zd = c->img.len;
+        emit16(&c->img, 0x2900u);               // CMP r1, #0
+        uint32_t j_f2d_den = c->img.len;
+        emit16(&c->img, 0xD000u);               // BNE denorm
+        emit16(&c->img, 0x2000u);               // MOVS r0, #0
+        emit16(&c->img, 0x4619u);               // MOV r1, r3 (±0.0)
+        emit16(&c->img, 0x4770u);               // BX lr
+        uint32_t lbl_f2d_den = c->img.len;
+        emit32_inst(&c->img, 0xEE00u, 0x0A10u); // VMOV s0, r0
+        t_mov_imm32(&c->img, 2, 0x5F800000u);   // 2^64（float）
+        emit32_inst(&c->img, 0xEE00u, 0x2A90u); // VMOV s1, r2
+        emit32_inst(&c->img, 0xEE20u, 0x0A80u); // VMUL.F32 s0, s1, s0
+        emit32_inst(&c->img, 0xEE10u, 0x0A10u); // VMOV r0, s0
+        emit32_inst(&c->img, 0xF3C0u, 0x52C7u); // UBFX r2, r0, #23, #8
+        emit32_inst(&c->img, 0xF3C0u, 0x0116u); // UBFX r1, r0, #0, #23
+        t_addw(&c->img, 2, 2, 832u);            // ADDW r2, r2, #(1023 - 127 - 64)
+        uint32_t b_f2d_c2 = c->img.len;
+        emit16(&c->img, 0xE000u);               // B compose
+        {
+            // 16 ビットの条件分岐 / 無条件分岐を埋める
+            uint32_t fx[5][3] = {
+                {j_f2d_inf, lbl_f2d_inf, 0x0u /* EQ */}, {j_f2d_zd, lbl_f2d_zd, 0x0u},
+                {j_f2d_den, lbl_f2d_den, 0x1u /* NE */}, {b_f2d_c1, lbl_f2d_compose, 0xFFu},
+                {b_f2d_c2, lbl_f2d_compose, 0xFFu}};
+            for (int k = 0; k < 5; k++) {
+                int32_t d = ((int32_t)fx[k][1] - (int32_t)(fx[k][0] + 4u)) / 2;
+                uint16_t hw = (fx[k][2] == 0xFFu)
+                                  ? (uint16_t)(0xE000u | ((uint32_t)d & 0x7FFu))
+                                  : (uint16_t)(0xD000u | (fx[k][2] << 8) | ((uint32_t)d & 0xFFu));
+                patch16(&c->img, fx[k][0], hw);
+            }
         }
     }
 
     // 20. __builtin_expect(long exp, long c) -> return exp
-    align4(&c->img);
-    c->addr_rt_expect = c->img.len;
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_expect != 0) {
+        align4(&c->img);
+        c->addr_rt_expect = c->img.len;
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 21. fprintf(FILE *fp, const char *fmt, ...): sgx->vsnprintf + sgx->term_write
-    align4(&c->img);
-    c->addr_rt_fprintf = c->img.len;
-    emit16(&c->img, 0xB40Cu); // PUSH {r2, r3} (8B; sp == ap)
-    emit16(&c->img, 0x466Bu); // MOV r3, sp
-    emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr} (16B)
-    t_sub_reg_imm(&c->img, 13, 13, 256u); // 256B buf (total 280B = 8*35)
-    emit16(&c->img, 0x460Cu); // MOV r4, r1 (fmt)
-    emit16(&c->img, 0x461Du); // MOV r5, r3 (ap)
-    emit_load_sym_addr(c, 6, "__sgx_api_var");
-    emit16(&c->img, 0x6836u); // LDR r6, [r6, #0] (sgx)
-    t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, vsnprintf));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    emit16(&c->img, 0x4668u); // MOV r0, sp (buf)
-    t_mov_imm32(&c->img, 1, 256u);
-    emit16(&c->img, 0x4622u); // MOV r2, r4 (fmt)
-    emit16(&c->img, 0x461Cu); // MOV r4, r3 (vsnprintf fn)
-    emit16(&c->img, 0x462Bu); // MOV r3, r5 (ap)
-    emit16(&c->img, 0x47A0u); // BLX r4
-    emit16(&c->img, 0x2800u); // CMP r0, #0
-    uint32_t j_fp_done = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W done
-    emit16(&c->img, 0x28FFu); // CMP r0, #255
-    uint32_t j_fp_wr = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W wr
-    emit16(&c->img, 0x20FFu); // MOVS r0, #255
-    uint32_t lbl_fp_wr = c->img.len;
-    patch_bcond_w(&c->img, j_fp_wr, lbl_fp_wr, COND_LE);
-    emit16(&c->img, 0x4605u); // MOV r5, r0
-    emit16(&c->img, 0x4601u); // MOV r1, r0
-    emit16(&c->img, 0x4668u); // MOV r0, sp
-    t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, term_write));
-    emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
-    emit16(&c->img, 0x4798u); // BLX r3
-    emit16(&c->img, 0x4628u); // MOV r0, r5
-    uint32_t lbl_fp_done = c->img.len;
-    patch_bcond_w(&c->img, j_fp_done, lbl_fp_done, COND_LE);
-    t_add_reg_imm(&c->img, 13, 13, 256u);
-    emit16(&c->img, 0xBC70u); // POP {r4, r5, r6}
-    emit16(&c->img, 0xBC02u); // POP {r1} (lr)
-    emit16(&c->img, 0xB002u); // ADD sp, #8
-    emit16(&c->img, 0x4708u); // BX r1
-    flush_literal_pool(c);
+    if (c->addr_rt_fprintf != 0) {
+        align4(&c->img);
+        c->addr_rt_fprintf = c->img.len;
+        emit16(&c->img, 0xB40Cu); // PUSH {r2, r3} (8B; sp == ap)
+        emit16(&c->img, 0x466Bu); // MOV r3, sp
+        emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr} (16B)
+        t_sub_reg_imm(&c->img, 13, 13, 256u); // 256B buf (total 280B = 8*35)
+        emit16(&c->img, 0x460Cu); // MOV r4, r1 (fmt)
+        emit16(&c->img, 0x461Du); // MOV r5, r3 (ap)
+        emit_load_sym_addr(c, 6, "__sgx_api_var");
+        emit16(&c->img, 0x6836u); // LDR r6, [r6, #0] (sgx)
+        t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, vsnprintf));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        emit16(&c->img, 0x4668u); // MOV r0, sp (buf)
+        t_mov_imm32(&c->img, 1, 256u);
+        emit16(&c->img, 0x4622u); // MOV r2, r4 (fmt)
+        emit16(&c->img, 0x461Cu); // MOV r4, r3 (vsnprintf fn)
+        emit16(&c->img, 0x462Bu); // MOV r3, r5 (ap)
+        emit16(&c->img, 0x47A0u); // BLX r4
+        emit16(&c->img, 0x2800u); // CMP r0, #0
+        uint32_t j_fp_done = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W done
+        emit16(&c->img, 0x28FFu); // CMP r0, #255
+        uint32_t j_fp_wr = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BLE.W wr
+        emit16(&c->img, 0x20FFu); // MOVS r0, #255
+        uint32_t lbl_fp_wr = c->img.len;
+        patch_bcond_w(&c->img, j_fp_wr, lbl_fp_wr, COND_LE);
+        emit16(&c->img, 0x4605u); // MOV r5, r0
+        emit16(&c->img, 0x4601u); // MOV r1, r0
+        emit16(&c->img, 0x4668u); // MOV r0, sp
+        t_add_reg_imm(&c->img, 3, 6, (uint32_t)offsetof(sgx_api_t, term_write));
+        emit16(&c->img, 0x681Bu); // LDR r3, [r3, #0]
+        emit16(&c->img, 0x4798u); // BLX r3
+        emit16(&c->img, 0x4628u); // MOV r0, r5
+        uint32_t lbl_fp_done = c->img.len;
+        patch_bcond_w(&c->img, j_fp_done, lbl_fp_done, COND_LE);
+        t_add_reg_imm(&c->img, 13, 13, 256u);
+        emit16(&c->img, 0xBC70u); // POP {r4, r5, r6}
+        emit16(&c->img, 0xBC02u); // POP {r1} (lr)
+        emit16(&c->img, 0xB002u); // ADD sp, #8
+        emit16(&c->img, 0x4708u); // BX r1
+        flush_literal_pool(c);
+    }
 
     // 22. __sgx_read_file(path, dst, max, got) -> sgx->read_file(r0, r1, r2, r3)
-    align4(&c->img);
-    c->addr_rt_read_file = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
-    t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, read_file));
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
-    emit16(&c->img, 0x47E0u); // BLX r12
-    emit16(&c->img, 0xBD10u); // POP {r4, pc}
-    flush_literal_pool(c);
+    if (c->addr_rt_read_file != 0) {
+        align4(&c->img);
+        c->addr_rt_read_file = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, read_file));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
+        emit16(&c->img, 0x47E0u); // BLX r12
+        emit16(&c->img, 0xBD10u); // POP {r4, pc}
+        flush_literal_pool(c);
+    }
 
     // 23. __sgx_write_file(path, src, len) -> sgx->write_file(r0, r1, r2)
-    align4(&c->img);
-    c->addr_rt_write_file = c->img.len;
-    emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
-    t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, write_file));
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
-    emit16(&c->img, 0x47E0u); // BLX r12
-    emit16(&c->img, 0xBD10u); // POP {r4, pc}
-    flush_literal_pool(c);
+    if (c->addr_rt_write_file != 0) {
+        align4(&c->img);
+        c->addr_rt_write_file = c->img.len;
+        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, write_file));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
+        emit16(&c->img, 0x47E0u); // BLX r12
+        emit16(&c->img, 0xBD10u); // POP {r4, pc}
+        flush_literal_pool(c);
+    }
 
     // 24. snprintf(char *dst, size_t n, const char *fmt, ...): sgx->vsnprintf(dst, n, fmt, ap)
     // vsnprintf(char *dst, size_t n, const char *fmt, va_list ap): sgx->vsnprintf へそのまま渡す
-    align4(&c->img);
-    c->addr_rt_vsnprintf = c->img.len;
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]（sgx）
-    emit32_inst(&c->img, 0xF8DCu,
-                (uint16_t)(0xC000u | offsetof(sgx_api_t, vsnprintf))); // LDR.W r12, [r12, #off]（fn）
-    emit16(&c->img, 0x4760u); // BX r12
-    flush_literal_pool(c);
+    if (c->addr_rt_vsnprintf != 0) {
+        align4(&c->img);
+        c->addr_rt_vsnprintf = c->img.len;
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]（sgx）
+        emit32_inst(&c->img, 0xF8DCu,
+                    (uint16_t)(0xC000u | offsetof(sgx_api_t, vsnprintf))); // LDR.W r12, [r12, #off]（fn）
+        emit16(&c->img, 0x4760u); // BX r12
+        flush_literal_pool(c);
+    }
 
-    align4(&c->img);
-    c->addr_rt_snprintf = c->img.len;
-    emit16(&c->img, 0xB408u); // PUSH {r3} (4B; sp == ap)
-    emit16(&c->img, 0x466Bu); // MOV r3, sp (ap)
-    emit16(&c->img, 0xB530u); // PUSH {r4, r5, lr} (12B; total 16B = 8B aligned)
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
-    t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, vsnprintf));
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
-    emit16(&c->img, 0x47E0u); // BLX r12
-    emit16(&c->img, 0xBC30u); // POP {r4, r5}
-    emit16(&c->img, 0xBC02u); // POP {r1} (lr)
-    emit16(&c->img, 0xB001u); // ADD sp, #4
-    emit16(&c->img, 0x4708u); // BX r1
-    flush_literal_pool(c);
+    if (c->addr_rt_snprintf != 0) {
+        align4(&c->img);
+        c->addr_rt_snprintf = c->img.len;
+        emit16(&c->img, 0xB408u); // PUSH {r3} (4B; sp == ap)
+        emit16(&c->img, 0x466Bu); // MOV r3, sp (ap)
+        emit16(&c->img, 0xB530u); // PUSH {r4, r5, lr} (12B; total 16B = 8B aligned)
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, vsnprintf));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]
+        emit16(&c->img, 0x47E0u); // BLX r12
+        emit16(&c->img, 0xBC30u); // POP {r4, r5}
+        emit16(&c->img, 0xBC02u); // POP {r1} (lr)
+        emit16(&c->img, 0xB001u); // ADD sp, #4
+        emit16(&c->img, 0x4708u); // BX r1
+        flush_literal_pool(c);
+    }
 
     // 25. realloc(void *p, size_t n)
-    align4(&c->img);
-    c->addr_rt_realloc = c->img.len;
-    emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr}
-    emit16(&c->img, 0x4604u); // MOV r4, r0 (old p)
-    emit16(&c->img, 0x460Du); // MOV r5, r1 (new n)
-    emit16(&c->img, 0x2C00u); // CMP r4, #0
-    uint32_t j_ra_null = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W just_malloc
-    emit16(&c->img, 0x2D00u); // CMP r5, #0
-    uint32_t j_ra_zero = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W just_free
-    emit16(&c->img, 0x4628u); // MOV r0, r5
-    uint32_t bl_ra_m1 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u); // BL malloc
-    patch_bw(&c->img, bl_ra_m1, c->addr_rt_malloc, true);
-    emit16(&c->img, 0x4606u); // MOV r6, r0 (new ptr)
-    emit16(&c->img, 0x2E00u); // CMP r6, #0
-    uint32_t j_ra_oom = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
-    // old_sz = *(uint32_t *)(r4 - 8)
-    emit16(&c->img, 0x4622u); // MOV r2, r4
-    emit16(&c->img, 0x3A08u); // SUBS r2, #8
-    emit16(&c->img, 0x6812u); // LDR r2, [r2, #0]
-    emit16(&c->img, 0x42AAu); // CMP r2, r5
-    uint32_t j_ra_min = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x8000u); // BLS.W copy
-    emit16(&c->img, 0x462Au); // MOV r2, r5
-    uint32_t lbl_ra_copy = c->img.len;
-    patch_bcond_w(&c->img, j_ra_min, lbl_ra_copy, COND_LS);
-    emit16(&c->img, 0x4630u); // MOV r0, r6 (dst)
-    emit16(&c->img, 0x4621u); // MOV r1, r4 (src)
-    uint32_t bl_ra_mc = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u); // BL memcpy
-    patch_bw(&c->img, bl_ra_mc, c->addr_rt_memcpy, true);
-    emit16(&c->img, 0x4620u); // MOV r0, r4
-    uint32_t bl_ra_fr = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u); // BL free
-    patch_bw(&c->img, bl_ra_fr, c->addr_rt_free, true);
-    emit16(&c->img, 0x4630u); // MOV r0, r6
-    uint32_t b_ra_done = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W done
-    uint32_t lbl_ra_null = c->img.len;
-    emit16(&c->img, 0x4628u); // MOV r0, r5
-    uint32_t bl_ra_m2 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u); // BL malloc
-    patch_bw(&c->img, bl_ra_m2, c->addr_rt_malloc, true);
-    uint32_t b_ra_done2 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W done
-    uint32_t lbl_ra_zero = c->img.len;
-    emit16(&c->img, 0x4620u); // MOV r0, r4
-    uint32_t bl_ra_fr2 = c->img.len;
-    emit32_inst(&c->img, 0xF000u, 0xD000u); // BL free
-    patch_bw(&c->img, bl_ra_fr2, c->addr_rt_free, true);
-    emit16(&c->img, 0x2000u); // MOVS r0, #0
-    uint32_t lbl_ra_done = c->img.len;
-    patch_bcond_w(&c->img, j_ra_null, lbl_ra_null, COND_EQ);
-    patch_bcond_w(&c->img, j_ra_zero, lbl_ra_zero, COND_EQ);
-    patch_bcond_w(&c->img, j_ra_oom, lbl_ra_done, COND_EQ);
-    patch_bw(&c->img, b_ra_done, lbl_ra_done, false);
-    patch_bw(&c->img, b_ra_done2, lbl_ra_done, false);
-    emit16(&c->img, 0xBD70u); // POP {r4, r5, r6, pc}
+    if (c->addr_rt_realloc != 0) {
+        align4(&c->img);
+        c->addr_rt_realloc = c->img.len;
+        emit16(&c->img, 0xB570u); // PUSH {r4, r5, r6, lr}
+        emit16(&c->img, 0x4604u); // MOV r4, r0 (old p)
+        emit16(&c->img, 0x460Du); // MOV r5, r1 (new n)
+        emit16(&c->img, 0x2C00u); // CMP r4, #0
+        uint32_t j_ra_null = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W just_malloc
+        emit16(&c->img, 0x2D00u); // CMP r5, #0
+        uint32_t j_ra_zero = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W just_free
+        emit16(&c->img, 0x4628u); // MOV r0, r5
+        uint32_t bl_ra_m1 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u); // BL malloc
+        patch_bw(&c->img, bl_ra_m1, c->addr_rt_malloc, true);
+        emit16(&c->img, 0x4606u); // MOV r6, r0 (new ptr)
+        emit16(&c->img, 0x2E00u); // CMP r6, #0
+        uint32_t j_ra_oom = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BEQ.W done
+        // old_sz = *(uint32_t *)(r4 - 8)
+        emit16(&c->img, 0x4622u); // MOV r2, r4
+        emit16(&c->img, 0x3A08u); // SUBS r2, #8
+        emit16(&c->img, 0x6812u); // LDR r2, [r2, #0]
+        emit16(&c->img, 0x42AAu); // CMP r2, r5
+        uint32_t j_ra_min = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BLS.W copy
+        emit16(&c->img, 0x462Au); // MOV r2, r5
+        uint32_t lbl_ra_copy = c->img.len;
+        patch_bcond_w(&c->img, j_ra_min, lbl_ra_copy, COND_LS);
+        emit16(&c->img, 0x4630u); // MOV r0, r6 (dst)
+        emit16(&c->img, 0x4621u); // MOV r1, r4 (src)
+        uint32_t bl_ra_mc = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u); // BL memcpy
+        patch_bw(&c->img, bl_ra_mc, c->addr_rt_memcpy, true);
+        emit16(&c->img, 0x4620u); // MOV r0, r4
+        uint32_t bl_ra_fr = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u); // BL free
+        patch_bw(&c->img, bl_ra_fr, c->addr_rt_free, true);
+        emit16(&c->img, 0x4630u); // MOV r0, r6
+        uint32_t b_ra_done = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W done
+        uint32_t lbl_ra_null = c->img.len;
+        emit16(&c->img, 0x4628u); // MOV r0, r5
+        uint32_t bl_ra_m2 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u); // BL malloc
+        patch_bw(&c->img, bl_ra_m2, c->addr_rt_malloc, true);
+        uint32_t b_ra_done2 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x9000u); // B.W done
+        uint32_t lbl_ra_zero = c->img.len;
+        emit16(&c->img, 0x4620u); // MOV r0, r4
+        uint32_t bl_ra_fr2 = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0xD000u); // BL free
+        patch_bw(&c->img, bl_ra_fr2, c->addr_rt_free, true);
+        emit16(&c->img, 0x2000u); // MOVS r0, #0
+        uint32_t lbl_ra_done = c->img.len;
+        patch_bcond_w(&c->img, j_ra_null, lbl_ra_null, COND_EQ);
+        patch_bcond_w(&c->img, j_ra_zero, lbl_ra_zero, COND_EQ);
+        patch_bcond_w(&c->img, j_ra_oom, lbl_ra_done, COND_EQ);
+        patch_bw(&c->img, b_ra_done, lbl_ra_done, false);
+        patch_bw(&c->img, b_ra_done2, lbl_ra_done, false);
+        emit16(&c->img, 0xBD70u); // POP {r4, r5, r6, pc}
+    }
 
     // 26. sqrt(double x) / sqrtf(float x): Cortex-M33 FPv5-SP VSQRT.F32
-    align4(&c->img);
-    c->addr_rt_sqrt = c->img.len;
-    emit32_inst(&c->img, 0xEE00u, 0x0A10u); // VMOV s0, r0
-    emit32_inst(&c->img, 0xEEB1u, 0x0AC0u); // VSQRT.F32 s0, s0
-    emit32_inst(&c->img, 0xEE10u, 0x0A10u); // VMOV r0, s0
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_sqrt != 0) {
+        align4(&c->img);
+        c->addr_rt_sqrt = c->img.len;
+        emit32_inst(&c->img, 0xEE00u, 0x0A10u); // VMOV s0, r0
+        emit32_inst(&c->img, 0xEEB1u, 0x0AC0u); // VSQRT.F32 s0, s0
+        emit32_inst(&c->img, 0xEE10u, 0x0A10u); // VMOV r0, s0
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 27. setjmp(jmp_buf env): save r4-r11, sp, lr; return 0
-    align4(&c->img);
-    c->addr_rt_setjmp = c->img.len;
-    emit32_inst(&c->img, 0xE8A0u, 0x0FF0u); // STMIA.W r0!, {r4-r11}
-    emit16(&c->img, 0x466Au); // MOV r2, sp
-    emit16(&c->img, 0x4673u); // MOV r3, lr
-    emit16(&c->img, 0xC00Cu); // STMIA r0!, {r2, r3}
-    emit16(&c->img, 0x2000u); // MOVS r0, #0
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_setjmp != 0) {
+        align4(&c->img);
+        c->addr_rt_setjmp = c->img.len;
+        emit32_inst(&c->img, 0xE8A0u, 0x0FF0u); // STMIA.W r0!, {r4-r11}
+        emit16(&c->img, 0x466Au); // MOV r2, sp
+        emit16(&c->img, 0x4673u); // MOV r3, lr
+        emit16(&c->img, 0xC00Cu); // STMIA r0!, {r2, r3}
+        emit16(&c->img, 0x2000u); // MOVS r0, #0
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
     // 28. longjmp(jmp_buf env, int val): restore r4-r11, sp, lr; return (val ? val : 1)
-    align4(&c->img);
-    c->addr_rt_longjmp = c->img.len;
-    emit32_inst(&c->img, 0xE8B0u, 0x0FF0u); // LDMIA.W r0!, {r4-r11}
-    emit16(&c->img, 0xC80Cu); // LDMIA r0!, {r2, r3}
-    emit16(&c->img, 0x4695u); // MOV sp, r2
-    emit16(&c->img, 0x4608u); // MOV r0, r1
-    emit16(&c->img, 0x2800u); // CMP r0, #0
-    emit16(&c->img, 0xD100u); // BNE.N +2
-    emit16(&c->img, 0x2001u); // MOVS r0, #1
-    emit16(&c->img, 0x4718u); // BX r3
+    if (c->addr_rt_longjmp != 0) {
+        align4(&c->img);
+        c->addr_rt_longjmp = c->img.len;
+        emit32_inst(&c->img, 0xE8B0u, 0x0FF0u); // LDMIA.W r0!, {r4-r11}
+        emit16(&c->img, 0xC80Cu); // LDMIA r0!, {r2, r3}
+        emit16(&c->img, 0x4695u); // MOV sp, r2
+        emit16(&c->img, 0x4608u); // MOV r0, r1
+        emit16(&c->img, 0x2800u); // CMP r0, #0
+        emit16(&c->img, 0xD100u); // BNE.N +2
+        emit16(&c->img, 0x2001u); // MOVS r0, #1
+        emit16(&c->img, 0x4718u); // BX r3
+    }
 
     // 29. __sgx_remove(path) -> sgx->remove(r0)
-    align4(&c->img);
-    c->addr_rt_remove = c->img.len;
-    emit16(&c->img, 0xB510u);
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u);
-    t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, remove));
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u);
-    emit16(&c->img, 0x47E0u);
-    emit16(&c->img, 0xBD10u);
-    flush_literal_pool(c);
+    if (c->addr_rt_remove != 0) {
+        align4(&c->img);
+        c->addr_rt_remove = c->img.len;
+        emit16(&c->img, 0xB510u);
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, remove));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);
+        emit16(&c->img, 0x47E0u);
+        emit16(&c->img, 0xBD10u);
+        flush_literal_pool(c);
+    }
 
     // 30. __sgx_rename(from, to) -> sgx->rename(r0, r1)
-    align4(&c->img);
-    c->addr_rt_rename = c->img.len;
-    emit16(&c->img, 0xB510u);
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u);
-    t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, rename));
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u);
-    emit16(&c->img, 0x47E0u);
-    emit16(&c->img, 0xBD10u);
-    flush_literal_pool(c);
+    if (c->addr_rt_rename != 0) {
+        align4(&c->img);
+        c->addr_rt_rename = c->img.len;
+        emit16(&c->img, 0xB510u);
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, rename));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);
+        emit16(&c->img, 0x47E0u);
+        emit16(&c->img, 0xBD10u);
+        flush_literal_pool(c);
+    }
 
     // 31. __sgx_ms(void) -> sgx->ms()
-    align4(&c->img);
-    c->addr_rt_ms = c->img.len;
-    emit16(&c->img, 0xB510u);
-    emit_load_sym_addr(c, 12, "__sgx_api_var");
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u);
-    t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, ms));
-    emit32_inst(&c->img, 0xF8DCu, 0xC000u);
-    emit16(&c->img, 0x47E0u);
-    emit16(&c->img, 0xBD10u);
-    flush_literal_pool(c);
+    if (c->addr_rt_ms != 0) {
+        align4(&c->img);
+        c->addr_rt_ms = c->img.len;
+        emit16(&c->img, 0xB510u);
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)offsetof(sgx_api_t, ms));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);
+        emit16(&c->img, 0x47E0u);
+        emit16(&c->img, 0xBD10u);
+        flush_literal_pool(c);
+    }
 
     // 32. __sgcc_get_fpscr(void) / __sgcc_set_fpscr(unsigned int v): Cortex-M33 FPv5-SP FPSCR
-    align4(&c->img);
-    c->addr_rt_get_fpscr = c->img.len;
-    emit32_inst(&c->img, 0xEEF1u, 0x0A10u); // VMRS r0, FPSCR
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_get_fpscr != 0) {
+        align4(&c->img);
+        c->addr_rt_get_fpscr = c->img.len;
+        emit32_inst(&c->img, 0xEEF1u, 0x0A10u); // VMRS r0, FPSCR
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 
-    align4(&c->img);
-    c->addr_rt_set_fpscr = c->img.len;
-    emit32_inst(&c->img, 0xEEE1u, 0x0A10u); // VMSR FPSCR, r0
-    emit16(&c->img, 0x4770u); // BX lr
+    if (c->addr_rt_set_fpscr != 0) {
+        align4(&c->img);
+        c->addr_rt_set_fpscr = c->img.len;
+        emit32_inst(&c->img, 0xEEE1u, 0x0A10u); // VMSR FPSCR, r0
+        emit16(&c->img, 0x4770u); // BX lr
+    }
 }
 
 static uint32_t resolve_sym(const m33_ctx_t *c, const char *name, bool *found, bool *is_func) {
@@ -2522,6 +2895,12 @@ static uint32_t resolve_sym(const m33_ctx_t *c, const char *name, bool *found, b
     if (strcmp(name, "__sgcc_asr64") == 0)  { *is_func = true; return c->addr_rt_asr64; }
     if (strcmp(name, "__sgcc_udiv64") == 0) { *is_func = true; return c->addr_rt_udiv64; }
     if (strcmp(name, "__sgcc_sdiv64") == 0) { *is_func = true; return c->addr_rt_sdiv64; }
+    if (strncmp(name, "__sgcc_df", 9) == 0) {
+        const int k = atoi(name + 9);
+        *is_func = true;
+        *found = ((k >= 0) && (k < DF_N_THUNK));
+        return (*found ? c->addr_rt_df[k] : 0u);
+    }
     if (strcmp(name, "fabs") == 0)          { *is_func = true; return c->addr_rt_dfabs; }
     if (strcmp(name, "fabsf") == 0)         { *is_func = true; return c->addr_rt_fabs; }
     if (strcmp(name, "sqrtf") == 0)         { *is_func = true; return c->addr_rt_sqrt; }
@@ -2967,54 +3346,6 @@ static bool emit_object_m33(m33_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
         if (!m33_obj_add_sym(c, m, csec, coff, kB[i].n, addr, 4, kB[i].bind,
                              SGCC_ELFT_OBJECT, false, true)) ok = false;
     }
-    // 実行時の関数シンボル（resolve_sym と同じ名前）
-    static const struct { const char *n; size_t off; } kR[] = {
-        {"puts", offsetof(m33_ctx_t, addr_rt_puts)},
-        {"putchar", offsetof(m33_ctx_t, addr_rt_putchar)},
-        {"putint", offsetof(m33_ctx_t, addr_rt_putint)},
-        {"printf", offsetof(m33_ctx_t, addr_rt_printf)},
-        {"fprintf", offsetof(m33_ctx_t, addr_rt_fprintf)},
-        {"sprintf", offsetof(m33_ctx_t, addr_rt_sprintf)},
-        {"snprintf", offsetof(m33_ctx_t, addr_rt_snprintf)},
-        {"vsnprintf", offsetof(m33_ctx_t, addr_rt_vsnprintf)},
-        {"malloc", offsetof(m33_ctx_t, addr_rt_malloc)},
-        {"calloc", offsetof(m33_ctx_t, addr_rt_calloc)},
-        {"realloc", offsetof(m33_ctx_t, addr_rt_realloc)},
-        {"free", offsetof(m33_ctx_t, addr_rt_free)},
-        {"exit", offsetof(m33_ctx_t, addr_rt_exit)},
-        {"abort", offsetof(m33_ctx_t, addr_rt_abort)},
-        {"strlen", offsetof(m33_ctx_t, addr_rt_strlen)},
-        {"strcmp", offsetof(m33_ctx_t, addr_rt_strcmp)},
-        {"strcpy", offsetof(m33_ctx_t, addr_rt_strcpy)},
-        {"strncpy", offsetof(m33_ctx_t, addr_rt_strncpy)},
-        {"memcpy", offsetof(m33_ctx_t, addr_rt_memcpy)},
-        {"memset", offsetof(m33_ctx_t, addr_rt_memset)},
-        {"memcmp", offsetof(m33_ctx_t, addr_rt_memcmp)},
-        {"fabs", offsetof(m33_ctx_t, addr_rt_dfabs)},
-        {"fabsf", offsetof(m33_ctx_t, addr_rt_fabs)},
-        {"sqrtf", offsetof(m33_ctx_t, addr_rt_sqrt)},
-        {"__sgcc_f2d", offsetof(m33_ctx_t, addr_rt_f2d)},
-        {"__sgcc_shl64", offsetof(m33_ctx_t, addr_rt_shl64)},
-        {"__sgcc_lsr64", offsetof(m33_ctx_t, addr_rt_lsr64)},
-        {"__sgcc_asr64", offsetof(m33_ctx_t, addr_rt_asr64)},
-        {"__sgcc_udiv64", offsetof(m33_ctx_t, addr_rt_udiv64)},
-        {"__sgcc_sdiv64", offsetof(m33_ctx_t, addr_rt_sdiv64)},
-        {"setjmp", offsetof(m33_ctx_t, addr_rt_setjmp)},
-        {"_setjmp", offsetof(m33_ctx_t, addr_rt_setjmp)},
-        {"longjmp", offsetof(m33_ctx_t, addr_rt_longjmp)},
-        {"_longjmp", offsetof(m33_ctx_t, addr_rt_longjmp)},
-        {"__builtin_expect", offsetof(m33_ctx_t, addr_rt_expect)},
-        {"__sgx_read_file", offsetof(m33_ctx_t, addr_rt_read_file)},
-        {"__sgx_write_file", offsetof(m33_ctx_t, addr_rt_write_file)},
-        {"__sgx_remove", offsetof(m33_ctx_t, addr_rt_remove)},
-        {"remove", offsetof(m33_ctx_t, addr_rt_remove)},
-        {"__sgx_rename", offsetof(m33_ctx_t, addr_rt_rename)},
-        {"rename", offsetof(m33_ctx_t, addr_rt_rename)},
-        {"__sgx_ms", offsetof(m33_ctx_t, addr_rt_ms)},
-        {"__sgcc_get_fpscr", offsetof(m33_ctx_t, addr_rt_get_fpscr)},
-        {"__sgcc_set_fpscr", offsetof(m33_ctx_t, addr_rt_set_fpscr)},
-        {"__sgx_api", offsetof(m33_ctx_t, addr_rt_api)},
-    };
     for (unsigned i = 0; i < sizeof kR / sizeof kR[0] && ok; i++) {
         uint32_t addr = *(const uint32_t *)((const uint8_t *)c + kR[i].off);
         if (addr == 0 && strcmp(kR[i].n, "_sgcc_start") != 0) continue;
@@ -3029,6 +3360,13 @@ static bool emit_object_m33(m33_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
         if (g && g->is_defined) continue;
         if (addr && !m33_obj_add_sym(c, m, csec, coff, k_math_stubs[mi].name, addr, 0,
                                      SGCC_ELFB_WEAK, SGCC_ELFT_FUNC, true, false)) ok = false;
+    }
+    for (int i = 0; (i < DF_N_THUNK) && ok; i++) {
+        if ((c->df_used & (1u << i)) == 0) continue;
+        char nm[24];
+        snprintf(nm, sizeof(nm), "__sgcc_df%d", i);
+        ok = m33_obj_add_sym(c, m, csec, coff, nm, c->addr_rt_df[i], 0, SGCC_ELFB_WEAK,
+                             SGCC_ELFT_FUNC, true, false);
     }
     // 再配置（BL / B.W / Bcc.W / 32 ビット絶対値 / ローカル番地）
     for (int i = 0; i < c->n_call_fixups && ok; i++) {
@@ -3073,13 +3411,126 @@ static bool emit_object_m33(m33_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
     return true;
 }
 
+static void m33_patch_gotos(m33_ctx_t *c) {
+    for (int gi = 0; gi < c->n_gotos; gi++) {
+        bool found_lbl = false;
+        for (int li = 0; li < c->n_labels; li++) {
+            if (strcmp(c->gotos[gi].name, c->labels[li].name) == 0) {
+                patch_bw(&c->img, c->gotos[gi].inst_off, c->labels[li].addr, false);
+                found_lbl = true;
+                break;
+            }
+        }
+        if (!found_lbl) {
+            sgcc_error(c->diag, NULL, 0, "undefined label '%s'", c->gotos[gi].name);
+            break;
+        }
+    }
+}
+
+// 関数 1 つを最適化つきで組み立てる。できたら 1、前からの生成器に任せるなら 0
+static int m33_gen_opt(m33_ctx_t *c, sgcc_obj_t *fn, uint32_t fstart) {
+    const int fx0 = c->n_call_fixups;
+    const uint32_t rl0 = c->relocs.n;
+    c->img.n_items = 0;
+    c->points.n = 0;
+    c->n_olits = 0;
+    if (!o_fn_begin(c, fn)) {
+        for (sgcc_obj_t *v = fn->locals; v != NULL; v = v->next) v->reg = 0;
+        c->img.len = fstart;
+        return 0;
+    }
+    c->fo = true;
+    c->img.rec = true;
+    gen_stmt(c, fn->body);
+    if (!c->diag->has_error) m33_patch_gotos(c);
+    const uint32_t epi = c->img.len;
+    for (uint32_t i = 0; i < c->ret_jumps.n; i++) {
+        patch_bw(&c->img, c->ret_jumps.offs[i], epi, false);
+    }
+    o_fn_end(c);
+    c->fo = false;
+    bool ok = false;
+    if (!c->diag->has_error) ok = m33_fo_finish(c, fstart, fx0);
+    c->img.rec = false;
+    if (ok || c->diag->has_error) return 1;
+    // プールが届かないほど長い文があった: 控えを戻して、前からの生成器で作り直す
+    for (int i = fx0; i < c->n_call_fixups; i++) free(c->call_fixups[i].sym_name);
+    c->n_call_fixups = fx0;
+    c->relocs.n = rl0;
+    c->img.len = fstart;
+    c->ret_jumps.n = 0;
+    c->n_labels = 0;
+    c->n_gotos = 0;
+    c->n_sw_patches = 0;
+    c->loop_depth = 0;
+    for (sgcc_obj_t *v = fn->locals; v != NULL; v = v->next) v->reg = 0;
+    return 0;
+}
+
+static void m33_opt_free(m33_ctx_t *c) {
+    free(c->img.items);
+    free(c->olits);
+    free(c->points.offs);
+    free(c->pool.offs);
+    free(c->pool_at.offs);
+}
+
+static void m33_emit_runtime(m33_ctx_t *c) {
+    uint32_t entry_off = 0;
+    align4(&c->img);
+    const uint32_t start = c->img.len;
+    // -c では main を定義しているオブジェクトだけが起動コードを持つ。
+    // 実行時は各オブジェクトに入れるので、main の無いライブラリオブジェクトに
+    // main への未解決参照が残らない。
+    const bool with_startup = ((!c->object_mode) || (m33_find_main(c->unit) != NULL));
+    rt_select(c);
+    c->rt_pool = (c->opt != SGCC_O0);
+    emit_startup_and_runtime(c, &entry_off, with_startup);
+    c->rt_pool = false;
+    c->entry_off_old = entry_off;
+    if (c->img.len > start) {
+        m33_chunk_add(c, ".text", "startup/runtime", 4, c->img.len - start, start, false);
+    }
+}
+
+// 使った倍精度の関数だけ、表へ飛ぶ小さな踏み台を置く
+static void m33_emit_df_thunks(m33_ctx_t *c) {
+    bool any = (c->df_used != 0);
+    for (int i = 0; i < N_MATH_STUBS; i++) any = (any || (c->addr_rt_dmath[i] != 0));
+    if (!any) return;
+    align4(&c->img);
+    const uint32_t start = c->img.len;
+    uint32_t at[DF_N_THUNK + N_MATH_STUBS];
+    int n = 0;
+    for (int i = 0; i < (DF_N_THUNK + N_MATH_STUBS); i++) {
+        const int m = (i - DF_N_THUNK);
+        const int idx = ((m < 0) ? i : k_math_stubs[m].idx);
+        if ((m < 0) ? ((c->df_used & (1u << i)) == 0) : (c->addr_rt_dmath[m] == 0)) continue;
+        if (m < 0) c->addr_rt_df[i] = c->img.len;
+        else c->addr_rt_dmath[m] = c->img.len;
+        at[n++] = c->img.len;
+        emit32_inst(&c->img, 0xF8DFu, 0xC000u);                         // LDR.W r12, [pc, #表]
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u);                         // LDR.W r12, [r12]
+        emit32_inst(&c->img, 0xF8DCu, (uint16_t)(0xF000u | (idx * 4))); // LDR.W pc, [r12, #..]
+    }
+    const uint32_t lit = c->img.len;
+    emit32_le(&c->img, 0u);
+    add_abs_fixup(c, lit, "__sgcc_dtab_var", 0);
+    for (int i = 0; i < n; i++) patch_ldr_pc(&c->img, at[i], lit, 12);
+    m33_chunk_add(c, ".text", "__sgcc_df", 4, c->img.len - start, start, false);
+}
+
 static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           const char *out_path, uint8_t **out_data,
                           uint32_t *out_len, sgcc_diag_t *diag) {
-    m33_ctx_t c = {0};
+    // 大きいのでスタックには置かない（実機のスタックは小さい）
+    static m33_ctx_t c;
+    memset(&c, 0, sizeof(c));
     c.unit = unit;
     c.diag = diag;
     c.object_mode = (opts && opts->emit_object) ? true : false;
+    c.opt = ((opts != NULL) ? opts->opt_level : SGCC_OS);
     if (!c.object_mode && opts && opts->linker_script) {
         c.link_mode = true;
         c.link_script = sgcc_link_parse_file(opts->linker_script, diag);
@@ -3093,17 +3544,8 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         c.img.len = (uint32_t)sizeof(sgx_header_t);
     }
 
-    // 2. スタートアップ & 最小ランタイム
-    uint32_t entry_off = 0;
-    uint32_t rt_start = c.img.len;
-    // -c では main を定義しているオブジェクトだけが起動コードを持つ。
-    // 実行時は各オブジェクトに入れる（ローカルシンボル）ので、main の無い
-    // ライブラリオブジェクトに main への未解決参照が残らない。
-    bool with_startup = !c.object_mode || m33_find_main(unit) != NULL;
-    emit_startup_and_runtime(&c, &entry_off, with_startup);
-    c.entry_off_old = entry_off;
-    m33_chunk_add(&c, ".text", "startup/runtime", 4,
-                  c.img.len - rt_start, rt_start, false);
+    // 2. スタートアップ & 最小ランタイム（-O1 / -Os は使うものが決まってから後ろに置く）
+    if (c.opt == SGCC_O0) m33_emit_runtime(&c);
 
     // 3. ユーザー定義関数を出力
     for (sgcc_obj_t *fn = unit->globals; fn; fn = fn->next) {
@@ -3120,6 +3562,16 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             c.cur_sret = m33_add_sret_param((sgcc_unit_t *)unit, fn,
                                              (sgcc_type_t *)c.cur_ret_ty);
         m33_scan_call_rets(fn, fn->body);
+
+        if (c.opt > SGCC_O0) {
+            const int r = m33_gen_opt(&c, fn, fstart);
+            if (diag->has_error) break;
+            if (r > 0) {
+                m33_chunk_add(&c, (fn->section && *fn->section) ? fn->section : ".text",
+                              fn->name, 4, c.img.len - fstart, fstart, false);
+                continue;
+            }
+        }
 
         // ローカル変数にオフセット割当
         int off = 0;
@@ -3188,21 +3640,7 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         gen_stmt(&c, fn->body);
         if (diag->has_error) break;
 
-        // 関数内 goto パッチ
-        for (int gi = 0; gi < c.n_gotos; gi++) {
-            bool found_lbl = false;
-            for (int li = 0; li < c.n_labels; li++) {
-                if (strcmp(c.gotos[gi].name, c.labels[li].name) == 0) {
-                    patch_bw(&c.img, c.gotos[gi].inst_off, c.labels[li].addr, false);
-                    found_lbl = true;
-                    break;
-                }
-            }
-            if (!found_lbl) {
-                sgcc_error(diag, NULL, 0, "undefined label '%s'", c.gotos[gi].name);
-                break;
-            }
-        }
+        m33_patch_gotos(&c);
         if (diag->has_error) break;
 
         // エピローグ
@@ -3224,6 +3662,11 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         flush_literal_pool(&c);
         m33_chunk_add(&c, (fn->section && *fn->section) ? fn->section : ".text",
                       fn->name, 4, c.img.len - fstart, fstart, false);
+    }
+
+    if ((c.opt != SGCC_O0) && (!diag->has_error)) {
+        m33_emit_runtime(&c);
+        m33_emit_df_thunks(&c);
     }
 
     // 4. .rodata / .data（初期値ありグローバル変数 & 文字列リテラル）
@@ -3280,7 +3723,8 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         for (int i = 0; i < c.n_lits; i++) free(c.lits[i].sym_name);
         free(c.lits);
         free(c.ret_jumps.offs);
-        for (int i = 0; i < 16; i++) {
+    m33_opt_free(&c);
+        for (int i = 0; i < M33_MAX_LOOPS; i++) {
             free(c.break_jumps[i].offs);
             free(c.cont_jumps[i].offs);
         }
@@ -3297,7 +3741,8 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         for (int i = 0; i < c.n_lits; i++) free(c.lits[i].sym_name);
         free(c.lits);
         free(c.ret_jumps.offs);
-        for (int i = 0; i < 16; i++) {
+    m33_opt_free(&c);
+        for (int i = 0; i < M33_MAX_LOOPS; i++) {
             free(c.break_jumps[i].offs);
             free(c.cont_jumps[i].offs);
         }
@@ -3357,7 +3802,7 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         hdr.link_base = SGX_LINK_BASE;
         hdr.image_size = image_size;
         hdr.bss_size = bss_size;
-        hdr.entry = entry_off | 1u; // Thumb bit
+        hdr.entry = c.entry_off_old | 1u; // Thumb bit
         hdr.stack_size = 0;
         hdr.flags = 0;
         snprintf(hdr.name, sizeof(hdr.name), "%s",
@@ -3390,7 +3835,8 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     for (int i = 0; i < c.n_lits; i++) free(c.lits[i].sym_name);
     free(c.lits);
     free(c.ret_jumps.offs);
-    for (int i = 0; i < 16; i++) {
+    m33_opt_free(&c);
+    for (int i = 0; i < M33_MAX_LOOPS; i++) {
         free(c.break_jumps[i].offs);
         free(c.cont_jumps[i].offs);
     }

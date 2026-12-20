@@ -60,6 +60,7 @@ enum {
 #define RX_SUB_MAX                                                             \
     2048u // 受け取るパケットの上限（lrzsz は 1024 まで。余裕を見る）
 #define HDR_TIMEOUT_MS 10000u
+#define ACK_TIMEOUT_MS 3000u // 送りの途中の ZACK
 #define BYTE_TIMEOUT_MS 5000u
 
 typedef struct {
@@ -705,6 +706,14 @@ int zm_receive(const zm_io_t *io, void *work, char *msg, unsigned msgn) {
 static int64_t check_back(zm_t *z) {
     int64_t back = -1;
     while (z->io->rx_ready(z->io->u)) {
+        // 返事の後ろには改行と XON が付く。見出しの始まりと取り違えて待つと、
+        // 返事のたびに 100ms 止まった（2026-12-20）。見出しは "**" で始まるので
+        // 1 字目は捨ててよい
+        const int c = rd(z, 0);
+        if ((c == R_CANCEL))
+            return -2;
+        if (((c != ZPAD) && (c != ZDLE)))
+            continue;
         const int t = recv_hdr(z, 100);
         if ((t == ZRPOS))
             back = hdr_pos(z->hdr);
@@ -874,7 +883,8 @@ static int tx_stream(tx_t *x) {
         if ((end == ZCRCW)) { // ZACK を待つ
             z->io->flush(z->io->u);
             since_ack = 0;
-            const int t = recv_hdr(z, HDR_TIMEOUT_MS);
+            // 線で字が落ちると、相手は続きを、こちらは返事を待ち合う
+            const int t = recv_hdr(z, ACK_TIMEOUT_MS);
             if ((tx_stopped(x, t) == TX_FAIL))
                 return TX_FAIL;
             if ((t == ZRPOS))

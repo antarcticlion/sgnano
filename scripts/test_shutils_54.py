@@ -67,11 +67,73 @@ def main():
             f.write("a\nb\nc\n")
         chk("cat", "cat", ["-n", f1], exp="     1\ta\n     2\tb\n     3\tc\n")
         chk("cp", "cp", [f1, f2], exp="")
+        # 大きいファイル（2026-12-19: 少しずつ写す）。あるものへの上書き・自分自身へも
+        big, big2 = os.path.join(tmp, "big"), os.path.join(tmp, "big2")
+        blob = os.urandom(5 * 1024 * 1024 + 321)
+        with open(big, "wb") as f:
+            f.write(blob)
+        for nm, src, dst in (("cp_big", big, big2), ("cp_big_over", big, big2),
+                             ("cp_big_self", big, big)):
+            chk(nm, "cp", [src, dst], exp="")
+            same = (open(dst, "rb").read() == blob) and not os.path.exists(dst + ".~new")
+            chk(nm + "_data", "basename", ["ok" if same else "bad"], exp="ok\n")
+        r = subprocess.run([bins["cat"], big, f1], capture_output=True, timeout=10)
+        chk("cat_big", "basename", ["ok" if r.stdout == blob + b"a\nb\nc\n" else "bad"], exp="ok\n")
+        r = subprocess.run([bins["cat"]], input=blob, capture_output=True, timeout=10)
+        chk("cat_stdin_big", "basename", ["ok" if r.stdout == blob else "bad"], exp="ok\n")
+        # cmp: 同じ・5,000,000 バイト目だけ違う・長さだけ違う・無いファイル
+        with open(big2, "wb") as f:
+            f.write(blob)
+        chk("cmp_big_eq", "cmp", [big, big2], exp="", rc=0)
+        with open(big2, "r+b") as f:
+            f.seek(5000000)
+            f.write(bytes([blob[5000000] ^ 1]))
+        line = blob[:5000000].count(b"\n") + 1
+        chk("cmp_big_ne", "cmp", [big, big2],
+            exp=f"{big} {big2} differ: byte 5000001, line {line}\n", rc=1)
+        with open(big2, "wb") as f:
+            f.write(blob[:-7])
+        chk("cmp_big_short", "cmp", [big, big2], exp="", rc=1)
+        chk("cmp_big_small", "cmp", ["-s", big, f1], exp="", rc=1)
+        r = subprocess.run([bins["cmp"], f1, big + ".none"], capture_output=True, text=True)
+        chk("cmp_missing", "basename",
+            ["ok" if (r.returncode == 2 and "cannot read" in r.stderr) else "bad"], exp="ok\n")
+        os.remove(big)
+        os.remove(big2)
         chk("ls", "ls", ["-1", d1], exp="sub\n")
         chk("du", "du", ["-s", d1], has=[d1])
         chk("mv", "mv", [f2, os.path.join(d1, "sub", "m.txt")], exp="")
         chk("rm", "rm", ["-r", os.path.join(d1, "sub", "m.txt")], exp="")
         chk("rmdir", "rmdir", [os.path.join(d1, "sub")], exp="")
+        # 多い名前（2026-12-19: 実機は 46 件で黙って切れた。確保は malloc なのでホストでは数だけ）
+        many = os.path.join(tmp, "many")
+        os.makedirs(os.path.join(many, "in"))
+        for k in range(300):
+            open(os.path.join(many, "in", f"f{k:03d}"), "w").close()
+        chk("cp_many", "cp", ["-r", many, many + "2"], exp="")
+        chk("ls_many", "ls", ["-1", os.path.join(many + "2", "in")],
+            exp="".join(f"f{k:03d}\n" for k in range(300)))
+        chk("rm_many", "rm", ["-rf", many + "2"], exp="")
+        chk("rm_gone", "rm", ["-f", many + "2"], exp="")
+        # 行き先がフォルダでなければ断る（次々に上書きして失わない）
+        three = [os.path.join(many, f"m{k}") for k in range(3)]
+        for q in three:
+            with open(q, "w") as fh:
+                fh.write(q)
+        chk("mv_notdir", "mv", three, rc=1)
+        if not all(open(q).read() == q for q in three if os.path.exists(q)) or not all(map(os.path.exists, three)):
+            failed += 1
+            print("FAIL [mv_notdir]: a file was lost", file=sys.stderr)
+        # 長すぎるパス: 切れた名前で別のものを触らず、-f でも失敗を返す
+        deep = os.path.join(tmp, "deep")
+        os.makedirs(os.path.join(deep, "a" * 150, "b" * 150))
+        keep = os.path.join(deep, "a" * 150, "b" * 150, "c" * 60)
+        open(keep, "w").close()
+        chk("rm_long", "rm", ["-rf", deep], rc=1)
+        chk("cp_long", "cp", ["-r", deep, deep + "2"], rc=1)
+        if not os.path.exists(keep):
+            failed += 1
+            print("FAIL [rm_long]: removed something", file=sys.stderr)
 
         # u_text1
         chk("head", "head", ["-n", "2"], inp="1\n2\n3\n", exp="1\n2\n")
@@ -118,6 +180,7 @@ def main():
         chk("env", "env", [], has=["OS=sgnano"])
         chk("timeout", "timeout", ["1", "true"], exp="")
         chk("xargs", "xargs", ["-n", "2", "echo"], inp="a b c\n", exp="a b\nc\n")
+        chk("xargs_many", "xargs", ["-n", "1", "echo"], inp="ab " * 3000, exp="ab\n" * 3000)
         chk("sh", "sh", ["-c", "echo hi"], exp="hi\n")
 
         # u_stub

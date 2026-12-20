@@ -41,6 +41,7 @@ typedef struct {
     bool soft_rt_source;
     char *pending_section; // TK_ATTR で読んだ節名
     const char *cur_func_name; // __func__（C99 6.4.2.2）
+    const char *file; // 知らせに出す名前
 } parser_t;
 
 static char *xstrdup_p(const char *s) {
@@ -90,7 +91,7 @@ static bool expect(parser_t *p, const char *op) {
         p->tok = p->tok->next;
         return true;
     }
-    sgcc_error(p->diag, p->tok->file, p->tok->line, "expected '%s'", op);
+    sgcc_error(p->diag, p->file, p->tok->line, "expected '%s'", op);
     return false;
 }
 
@@ -246,6 +247,7 @@ static sgcc_obj_t *new_local(parser_t *p, const char *name, sgcc_type_t *ty) {
 }
 
 static sgcc_obj_t *new_global(parser_t *p, const char *name, sgcc_type_t *ty) {
+    if (strcmp(name, "_sgcc_stdout") == 0) p->unit->sys_stdio = true;
     sgcc_obj_t *o = (sgcc_obj_t *)calloc(1, sizeof(sgcc_obj_t));
     if (!o) return NULL;
     o->name = xstrdup_p(name);
@@ -522,12 +524,12 @@ static void parse_ginit_desig_chain(parser_t *p, sgcc_type_t **pty, int *poff,
         if (consume(p, ".")) {
             sgcc_type_t *cur = *pty;
             if (!cur || (cur->kind != TY_STRUCT && cur->kind != TY_UNION)) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "member designator on non-struct type");
+                sgcc_error(p->diag, p->file, p->tok->line, "member designator on non-struct type");
                 return;
             }
             sgcc_member_t *m = find_member(cur, p->tok);
             if (!m) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "no such struct/union member");
+                sgcc_error(p->diag, p->file, p->tok->line, "no such struct/union member");
                 return;
             }
             p->tok = p->tok->next;
@@ -537,7 +539,7 @@ static void parse_ginit_desig_chain(parser_t *p, sgcc_type_t **pty, int *poff,
         } else if (consume(p, "[")) {
             sgcc_type_t *cur = *pty;
             if (!cur || cur->kind != TY_ARRAY) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "array designator on non-array type");
+                sgcc_error(p->diag, p->file, p->tok->line, "array designator on non-array type");
                 return;
             }
             int idx = (int)parse_const_expr(p);
@@ -560,12 +562,12 @@ static sgcc_node_t *parse_local_desig_chain(parser_t *p, sgcc_node_t *lv, sgcc_t
         if (consume(p, ".")) {
             sgcc_type_t *cur = *pty;
             if (!cur || (cur->kind != TY_STRUCT && cur->kind != TY_UNION)) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "member designator on non-struct type");
+                sgcc_error(p->diag, p->file, p->tok->line, "member designator on non-struct type");
                 return lv;
             }
             sgcc_member_t *m = find_member(cur, p->tok);
             if (!m) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "no such struct/union member");
+                sgcc_error(p->diag, p->file, p->tok->line, "no such struct/union member");
                 return lv;
             }
             p->tok = p->tok->next;
@@ -578,7 +580,7 @@ static sgcc_node_t *parse_local_desig_chain(parser_t *p, sgcc_node_t *lv, sgcc_t
         } else if (consume(p, "[")) {
             sgcc_type_t *cur = *pty;
             if (!cur || cur->kind != TY_ARRAY) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "array designator on non-array type");
+                sgcc_error(p->diag, p->file, p->tok->line, "array designator on non-array type");
                 return lv;
             }
             int idx = (int)parse_const_expr(p);
@@ -673,11 +675,11 @@ static sgcc_type_t *parse_struct_union(parser_t *p, bool is_union) {
                 has_bf = true;
                 bit_width = (int)parse_const_expr(p);
                 if (bit_width < 0 || bit_width > mty->size * 8) {
-                    sgcc_error(p->diag, p->tok->file, p->tok->line, "invalid bit-field width");
+                    sgcc_error(p->diag, p->file, p->tok->line, "invalid bit-field width");
                     bit_width = 0;
                 }
                 if (bit_width == 0 && mname) {
-                    sgcc_error(p->diag, p->tok->file, p->tok->line, "zero-width bit-field must be unnamed");
+                    sgcc_error(p->diag, p->file, p->tok->line, "zero-width bit-field must be unnamed");
                 }
             }
             if (has_bf && bit_width == 0) {
@@ -773,7 +775,7 @@ static sgcc_type_t *parse_enum(parser_t *p) {
     consume(p, "{");
     while (!consume(p, "}") && p->tok->kind != TK_EOF && !p->diag->has_error) {
         if (p->tok->kind != TK_IDENT) {
-            sgcc_error(p->diag, p->tok->file, p->tok->line, "expected enum constant");
+            sgcc_error(p->diag, p->file, p->tok->line, "expected enum constant");
             break;
         }
         char *ename = dup_tok(p->tok);
@@ -840,7 +842,7 @@ static sgcc_type_t *parse_declspec(parser_t *p, bool *is_static, bool *is_extern
         if (consume(p, "unsigned")) { mask |= T_UNSIGNED; continue; }
         if (consume(p, "_Complex")) { mask |= T_COMPLEX; continue; }
         if (consume(p, "_Imaginary")) {
-            sgcc_error(p->diag, p->tok->file, p->tok->line, "_Imaginary is not supported");
+            sgcc_error(p->diag, p->file, p->tok->line, "_Imaginary is not supported");
             continue;
         }
         if (p->tok->kind == TK_IDENT && !user_ty && mask == 0) {
@@ -1007,6 +1009,24 @@ static sgcc_type_t *parse_typename(parser_t *p) {
     return ty;
 }
 
+// 添字 r に、指す先 bt の大きさを掛ける。ポインタより広い添字（long long、16 ビットの
+// ターゲットの long）は先にポインタの幅へ落とす（広いまま掛けて足すと、生成器が足し算を
+// 64 ビットの値として扱い、違う番地を作っていた）
+static sgcc_node_t *scale_index(parser_t *p, const sgcc_type_t *bt, sgcc_node_t *r, int line) {
+    const int psz = (p->unit->target ? p->unit->target->ptr_size : 4);
+    if (r->ty->size > psz) {
+        sgcc_node_t *c = new_node(p, ND_CAST, line);
+        c->lhs = r;
+        c->ty = sgcc_ty_int(p->unit, r->ty->is_unsigned);
+        r = c;
+    }
+    if (bt && (bt->kind == TY_ARRAY) && bt->is_vla && bt->vla_size_expr) {
+        return new_bin(p, ND_MUL, r, clone_expr(p, bt->vla_size_expr), line);
+    }
+    const int sz = (bt ? bt->size : 1);
+    return ((sz > 1) ? new_bin(p, ND_MUL, r, new_num(p, sz, line), line) : r);
+}
+
 // ポインタ加減算の自動スケーリング
 static sgcc_node_t *new_add(parser_t *p, sgcc_node_t *l, sgcc_node_t *r, int line) {
     sgcc_add_type(p->unit, l);
@@ -1018,13 +1038,7 @@ static sgcc_node_t *new_add(parser_t *p, sgcc_node_t *l, sgcc_node_t *r, int lin
         sgcc_node_t *tmp = l; l = r; r = tmp;
     }
     if (sgcc_ty_is_ptr_like(l->ty) && sgcc_ty_is_int(r->ty)) {
-        sgcc_type_t *bt = l->ty->base;
-        if (bt && bt->kind == TY_ARRAY && bt->is_vla && bt->vla_size_expr) {
-            r = new_bin(p, ND_MUL, r, clone_expr(p, bt->vla_size_expr), line);
-        } else {
-            int sz = bt ? bt->size : 1;
-            if (sz > 1) r = new_bin(p, ND_MUL, r, new_num(p, sz, line), line);
-        }
+        r = scale_index(p, l->ty->base, r, line);
         return new_bin(p, ND_ADD, l, r, line);
     }
     return new_bin(p, ND_ADD, l, r, line);
@@ -1037,19 +1051,20 @@ static sgcc_node_t *new_sub(parser_t *p, sgcc_node_t *l, sgcc_node_t *r, int lin
         return new_bin(p, ND_SUB, l, r, line);
     }
     if (sgcc_ty_is_ptr_like(l->ty) && sgcc_ty_is_int(r->ty)) {
-        sgcc_type_t *bt = l->ty->base;
-        if (bt && bt->kind == TY_ARRAY && bt->is_vla && bt->vla_size_expr) {
-            r = new_bin(p, ND_MUL, r, clone_expr(p, bt->vla_size_expr), line);
-        } else {
-            int sz = bt ? bt->size : 1;
-            if (sz > 1) r = new_bin(p, ND_MUL, r, new_num(p, sz, line), line);
-        }
+        r = scale_index(p, l->ty->base, r, line);
         return new_bin(p, ND_SUB, l, r, line);
     }
     if (sgcc_ty_is_ptr_like(l->ty) && sgcc_ty_is_ptr_like(r->ty)) {
-        int sz = l->ty->base ? l->ty->base->size : 1;
+        sgcc_type_t *bt = l->ty->base;
+        int sz = bt ? bt->size : 1;
         sgcc_node_t *d = new_bin(p, ND_SUB, l, r, line);
         d->ty = sgcc_ty_int(p->unit, false);
+        if (bt && (bt->kind == TY_ARRAY) && bt->is_vla && bt->vla_size_expr) {
+            sgcc_node_t *vs = new_node(p, ND_CAST, line);
+            vs->lhs = clone_expr(p, bt->vla_size_expr);
+            vs->ty = sgcc_ty_int(p->unit, false); // 差は符号つきで割る
+            return new_bin(p, ND_DIV, d, vs, line);
+        }
         if (sz > 1) d = new_bin(p, ND_DIV, d, new_num(p, sz, line), line);
         return d;
     }
@@ -1106,7 +1121,7 @@ static void stmt_list_add(sgcc_node_t *head, sgcc_node_t **tail, sgcc_node_t *s)
     *tail = s;
 }
 
-// ビットフィールドは & が取れないので、従来の形（左辺を共有する）を使う
+// ビットフィールドは & が取れないので、lower_bitfield_update で扱う
 static bool is_bitfield_lvalue(const sgcc_node_t *n) {
     return n && n->kind == ND_MEMBER && n->member && n->member->bit_width > 0;
 }
@@ -1125,6 +1140,55 @@ static bool expr_has_side_effect(const sgcc_node_t *n) {
     return false;
 }
 
+// ビットフィールドの複合代入・++ / --。左辺の構造体に副作用があれば番地を 1 回だけ求め、
+// 後置の値は古い値を控えて返す（新しい値から引き直すと、幅であふれたとき誤る）
+static sgcc_node_t *lower_bitfield_update(parser_t *p, sgcc_node_t *lhs,
+                                          sgcc_node_kind_t op, sgcc_node_t *rhs,
+                                          bool postfix, int line) {
+    sgcc_node_t head = {0};
+    sgcc_node_t *tail = &head;
+    if (expr_has_side_effect(lhs->lhs)) {
+        sgcc_node_t *pv = new_temp_var(p, sgcc_ty_ptr(p->unit, lhs->lhs->ty), line);
+        sgcc_node_t *addr = new_node(p, ND_ADDR, line);
+        addr->lhs = lhs->lhs;
+        sgcc_add_type(p->unit, addr);
+        sgcc_node_t *st = new_node(p, ND_EXPR_STMT, line);
+        st->lhs = new_bin(p, ND_ASSIGN, pv, addr, line);
+        stmt_list_add(&head, &tail, st);
+        sgcc_node_t *m = new_node(p, ND_MEMBER, line);
+        m->member = lhs->member;
+        m->lhs = new_deref_of(p, new_var_node(p, pv->var, line), line);
+        m->ty = lhs->ty;
+        lhs = m;
+    }
+    sgcc_node_t *cur = lhs;
+    sgcc_node_t *oldv = NULL;
+    if (postfix) {
+        oldv = new_temp_var(p, lhs->ty, line);
+        sgcc_node_t *st = new_node(p, ND_EXPR_STMT, line);
+        st->lhs = new_bin(p, ND_ASSIGN, oldv, lhs, line);
+        stmt_list_add(&head, &tail, st);
+        cur = new_var_node(p, oldv->var, line);
+    }
+    sgcc_node_t *val;
+    if (op == ND_ADD) val = new_add(p, cur, rhs, line);
+    else if (op == ND_SUB) val = new_sub(p, cur, rhs, line);
+    else val = new_bin(p, op, cur, rhs, line);
+    sgcc_node_t *asg = new_bin(p, ND_ASSIGN, lhs, val, line);
+    if ((head.next == NULL) && (!postfix)) return asg;
+    sgcc_node_t *st = new_node(p, ND_EXPR_STMT, line);
+    st->lhs = asg;
+    stmt_list_add(&head, &tail, st);
+    if (postfix) {
+        st = new_node(p, ND_EXPR_STMT, line);
+        st->lhs = new_var_node(p, oldv->var, line);
+        stmt_list_add(&head, &tail, st);
+    }
+    sgcc_node_t *se = new_node(p, ND_STMT_EXPR, line);
+    se->body = head.next;
+    return se;
+}
+
 static bool simple_incdec_ok(const sgcc_type_t *t) {
     if (!t) return false;
     if (t->kind == TY_PTR || t->kind == TY_ARRAY) return true;
@@ -1135,6 +1199,10 @@ static bool simple_incdec_ok(const sgcc_type_t *t) {
 
 static sgcc_node_t *lower_incdec(parser_t *p, sgcc_node_t *lhs, bool inc, bool postfix, int line) {
     sgcc_add_type(p->unit, lhs);
+    if (is_bitfield_lvalue(lhs)) {
+        return lower_bitfield_update(p, lhs, (inc ? ND_ADD : ND_SUB),
+                                     new_num(p, 1, line), postfix, line);
+    }
     if (simple_incdec_ok(lhs->ty) && !expr_has_side_effect(lhs)) {
         // 副作用の無い int 以上・ポインタは、一時変数を作らずに直接の式へ下ろす
         sgcc_node_t *asg = new_bin(p, ND_ASSIGN, lhs,
@@ -1143,15 +1211,6 @@ static sgcc_node_t *lower_incdec(parser_t *p, sgcc_node_t *lhs, bool inc, bool p
         if (!postfix) return asg;
         return inc ? new_sub(p, asg, new_num(p, 1, line), line)
                    : new_add(p, asg, new_num(p, 1, line), line);
-    }
-    if (is_bitfield_lvalue(lhs)) {
-        sgcc_node_t *asg = new_bin(p, ND_ASSIGN, lhs,
-                                   inc ? new_add(p, lhs, new_num(p, 1, line), line)
-                                       : new_sub(p, lhs, new_num(p, 1, line), line), line);
-        return postfix
-                   ? (inc ? new_sub(p, asg, new_num(p, 1, line), line)
-                          : new_add(p, asg, new_num(p, 1, line), line))
-                   : asg;
     }
     sgcc_node_t head = {0};
     sgcc_node_t *tail = &head;
@@ -1449,11 +1508,7 @@ static sgcc_node_t *lower_compound(parser_t *p, sgcc_node_t *lhs, sgcc_node_kind
                                    sgcc_node_t *rhs, int line) {
     sgcc_add_type(p->unit, lhs);
     if (is_bitfield_lvalue(lhs)) {
-        sgcc_node_t *rhsop;
-        if (op == ND_ADD) rhsop = new_add(p, lhs, rhs, line);
-        else if (op == ND_SUB) rhsop = new_sub(p, lhs, rhs, line);
-        else rhsop = new_bin(p, op, lhs, rhs, line);
-        return new_bin(p, ND_ASSIGN, lhs, rhsop, line);
+        return lower_bitfield_update(p, lhs, op, rhs, false, line);
     }
     sgcc_type_t *lty = lhs->ty;
     if (!is_cplx(lty) && !expr_has_side_effect(lhs)) {
@@ -1654,13 +1709,13 @@ static sgcc_node_t *parse_primary(parser_t *p) {
         while (!p->diag->has_error) {
             if (p->tok->kind == TK_IDENT) {
                 if (!cur || (cur->kind != TY_STRUCT && cur->kind != TY_UNION)) {
-                    sgcc_error(p->diag, p->tok->file, p->tok->line,
+                    sgcc_error(p->diag, p->file, p->tok->line,
                                "__builtin_offsetof: not a struct/union member");
                     break;
                 }
                 sgcc_member_t *m = find_member(cur, p->tok);
                 if (!m) {
-                    sgcc_error(p->diag, p->tok->file, p->tok->line,
+                    sgcc_error(p->diag, p->file, p->tok->line,
                                "__builtin_offsetof: no such member");
                     break;
                 }
@@ -1733,7 +1788,7 @@ static sgcc_node_t *parse_primary(parser_t *p) {
     if (p->tok->kind == TK_NUM) {
         if (p->tok->is_float && p->tok->is_imag) {
             if (!p->in_function) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line,
+                sgcc_error(p->diag, p->file, p->tok->line,
                            "imaginary constant is only supported inside functions");
                 p->tok = p->tok->next;
                 return new_num(p, 0, line);
@@ -1744,7 +1799,7 @@ static sgcc_node_t *parse_primary(parser_t *p) {
             return make_complex_from_parts(p, elem, scalar_const_node(p, elem, 0.0, line),
                                            scalar_const_node(p, elem, imv, line), line);
         }
-        sgcc_node_t *n = new_num(p, p->tok->ival, line);
+        sgcc_node_t *n = new_num(p, (p->tok->is_float ? (int64_t)p->tok->fval : p->tok->ival), line);
         if (p->tok->is_float) {
             n->fval = p->tok->fval;
             n->ty = p->tok->is_f32 ? sgcc_ty_float(p->unit) : sgcc_ty_double(p->unit);
@@ -1795,14 +1850,14 @@ static sgcc_node_t *parse_primary(parser_t *p) {
             return c;
         }
         if (!v) {
-            sgcc_error(p->diag, id->file, id->line, "undeclared identifier '%.*s'", id->len, id->loc);
+            sgcc_error(p->diag, p->file, id->line, "undeclared identifier '%.*s'", id->len, id->loc);
             return new_num(p, 0, line);
         }
         sgcc_node_t *n = new_node(p, ND_VAR, line);
         n->var = v;
         return n;
     }
-    sgcc_error(p->diag, p->tok->file, p->tok->line, "expected expression");
+    sgcc_error(p->diag, p->file, p->tok->line, "expected expression");
     return new_num(p, 0, line);
 }
 
@@ -1826,7 +1881,7 @@ static sgcc_node_t *parse_postfix(parser_t *p) {
             sgcc_add_type(p->unit, n);
             sgcc_member_t *m = find_member(n->ty, p->tok);
             if (!m) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "no such struct/union member");
+                sgcc_error(p->diag, p->file, p->tok->line, "no such struct/union member");
                 return n;
             }
             p->tok = p->tok->next;
@@ -1842,7 +1897,7 @@ static sgcc_node_t *parse_postfix(parser_t *p) {
             sgcc_add_type(p->unit, dr);
             sgcc_member_t *m = find_member(dr->ty, p->tok);
             if (!m) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line, "no such struct/union member");
+                sgcc_error(p->diag, p->file, p->tok->line, "no such struct/union member");
                 return dr;
             }
             p->tok = p->tok->next;
@@ -2028,7 +2083,7 @@ static sgcc_node_t *parse_mul(parser_t *p) {
             sgcc_add_type(p->unit, n);
             sgcc_add_type(p->unit, r);
             if (is_cplx(n->ty) || is_cplx(r->ty))
-                sgcc_error(p->diag, p->tok->file, line, "invalid operands to %%");
+                sgcc_error(p->diag, p->file, line, "invalid operands to %%");
             n = new_bin(p, ND_MOD, n, r, line);
         } else break;
     }
@@ -2376,7 +2431,7 @@ static sgcc_node_t *parse_local_decl(parser_t *p) {
         char *name = NULL;
         sgcc_type_t *ty = parse_declarator(p, base, &name);
         if (!name) {
-            sgcc_error(p->diag, p->tok->file, p->tok->line, "expected variable name");
+            sgcc_error(p->diag, p->file, p->tok->line, "expected variable name");
             break;
         }
         if (is_typedef) {
@@ -2429,7 +2484,7 @@ static sgcc_node_t *parse_local_decl(parser_t *p) {
             cur->next = es2;
             cur = es2;
             if (consume(p, "=")) {
-                sgcc_error(p->diag, p->tok->file, p->tok->line,
+                sgcc_error(p->diag, p->file, p->tok->line,
                            "variable length array cannot be initialized");
                 (void)parse_assign(p);
             }
@@ -2504,13 +2559,13 @@ static sgcc_node_t *parse_asm_stmt(parser_t *p, int line) {
     }
     text[0] = '\0';
     if (p->tok->kind != TK_STR) {
-        sgcc_error(p->diag, p->tok->file, p->tok->line,
+        sgcc_error(p->diag, p->file, p->tok->line,
                    "inline assembly needs a string literal");
     }
     while (p->tok->kind == TK_STR) {
         const sgcc_tok_t *t = p->tok;
         if (t->is_wide) {
-            sgcc_error(p->diag, t->file, t->line,
+            sgcc_error(p->diag, p->file, t->line,
                        "wide string is not supported in inline assembly");
             p->tok = p->tok->next;
             continue;
@@ -2535,7 +2590,7 @@ static sgcc_node_t *parse_asm_stmt(parser_t *p, int line) {
     // 拡張オペランド付きの asm はまだ扱わない（誤って無視しないよう明示エラー）
     if (p->tok && p->tok->kind == TK_PUNCT && p->tok->len == 1 &&
         p->tok->loc[0] == ':') {
-        sgcc_error(p->diag, p->tok->file, p->tok->line,
+        sgcc_error(p->diag, p->file, p->tok->line,
                    "inline assembly operands (: ...) are not supported yet");
         while (p->tok && p->tok->kind != TK_EOF &&
                !(p->tok->kind == TK_PUNCT && p->tok->len == 1 &&
@@ -2598,7 +2653,7 @@ static sgcc_node_t *parse_stmt(parser_t *p) {
     }
     if (consume(p, "case")) {
         if (!p->cur_switch) {
-            sgcc_error(p->diag, p->tok->file, line, "case outside switch");
+            sgcc_error(p->diag, p->file, line, "case outside switch");
             return new_node(p, ND_BLOCK, line);
         }
         int64_t val = parse_const_expr(p);
@@ -2612,7 +2667,7 @@ static sgcc_node_t *parse_stmt(parser_t *p) {
     }
     if (consume(p, "default")) {
         if (!p->cur_switch) {
-            sgcc_error(p->diag, p->tok->file, line, "default outside switch");
+            sgcc_error(p->diag, p->file, line, "default outside switch");
             return new_node(p, ND_BLOCK, line);
         }
         expect(p, ":");
@@ -3001,6 +3056,15 @@ static void append_main_return_zero(parser_t *p, sgcc_obj_t *fn) {
     }
 }
 
+static void free_locals(sgcc_obj_t *l) {
+    while (l != NULL) {
+        sgcc_obj_t *n = l->next;
+        free(l->name);
+        free(l);
+        l = n;
+    }
+}
+
 static void parse_toplevel(parser_t *p) {
     free(p->pending_section); p->pending_section = NULL;
     attrs_collect(p);
@@ -3066,7 +3130,7 @@ static void parse_toplevel(parser_t *p) {
             sgcc_obj_t *l = p->cur_locals;
             while (l) { sgcc_obj_t *n = l->next; free(l->name); free(l); l = n; }
             p->cur_locals = NULL;
-            sgcc_error(p->diag, p->tok->file, p->tok->line, "expected top-level identifier");
+            sgcc_error(p->diag, p->file, p->tok->line, "expected top-level identifier");
             return;
         }
         if (ty->kind == TY_FUNC && sgcc_tok_eq(p->tok, "{")) {
@@ -3094,6 +3158,7 @@ static void parse_toplevel(parser_t *p) {
             p->in_function = prev_in_fn;
             p->cur_func_name = prev_fn_name;
             append_main_return_zero(p, fn);
+            free_locals(fn->locals); // ヘッダの定義を置き換えるとき
             fn->locals = p->cur_locals;
             fn->params = params_tail;
             sgcc_add_type(p->unit, fn->body);
@@ -3123,7 +3188,7 @@ static void parse_toplevel(parser_t *p) {
     }
 
     if (p->tok->kind != TK_IDENT) {
-        sgcc_error(p->diag, p->tok->file, p->tok->line, "expected top-level identifier");
+        sgcc_error(p->diag, p->file, p->tok->line, "expected top-level identifier");
         return;
     }
     name = dup_tok(p->tok);
@@ -3171,7 +3236,7 @@ static void parse_toplevel(parser_t *p) {
                     old_style = true;
                     while (!p->diag->has_error && p->tok->kind != TK_EOF) {
                         if (p->tok->kind != TK_IDENT) {
-                            sgcc_error(p->diag, p->tok->file, p->tok->line, "expected parameter name");
+                            sgcc_error(p->diag, p->file, p->tok->line, "expected parameter name");
                             break;
                         }
                         char *pname = dup_tok(p->tok);
@@ -3233,7 +3298,7 @@ static void parse_toplevel(parser_t *p) {
                         pobjs[found]->ty = pt;
                         if (rec_fty && found < rec_fty->n_params) rec_fty->param_tys[found] = pt;
                     } else if (pn) {
-                        sgcc_error(p->diag, p->tok->file, p->tok->line,
+                        sgcc_error(p->diag, p->file, p->tok->line,
                                    "parameter '%s' not in K&R identifier list", pn);
                     }
                     free(pn);
@@ -3293,6 +3358,7 @@ static void parse_toplevel(parser_t *p) {
         p->in_function = prev_in_fn;
         p->cur_func_name = prev_fn_name;
         append_main_return_zero(p, fn);
+        free_locals(fn->locals); // ヘッダの定義を置き換えるとき
         fn->locals = p->cur_locals;
         fn->params = params_tail;
         sgcc_add_type(p->unit, fn->body);
@@ -3330,7 +3396,8 @@ static void parse_toplevel(parser_t *p) {
     }
 }
 
-sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const sgcc_target_t *tgt, sgcc_diag_t *diag) {
+sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *tgt,
+                        sgcc_diag_t *diag) {
     sgcc_unit_t *u = (sgcc_unit_t *)calloc(1, sizeof(sgcc_unit_t));
     if (!u) return NULL;
     u->target = tgt;
@@ -3339,6 +3406,7 @@ sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const sgcc_target_t *tgt, sgcc_diag_t *
     p.unit = u;
     p.diag = diag;
     p.tok = tok;
+    p.file = file;
     enter_scope(&p); // ファイルスコープ（typedef / enum / struct タグ用）
 
     while (p.tok && p.tok->kind != TK_EOF && !diag->has_error) {
@@ -3357,12 +3425,16 @@ sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const sgcc_target_t *tgt, sgcc_diag_t *
 }
 
 // 実行時ソース（ソフト浮動小数点など）を、すでに読んだユニットへ足す（sgcc_soft.c から呼ぶ）
-bool sgcc_parse_add_source(sgcc_unit_t *u, const char *src, const char *filename,
-                           const sgcc_opts_t *opts, sgcc_diag_t *diag) {
+// own は src を free してよいとき（プリプロセスが済んだら返す）
+static bool parse_add_source_impl(sgcc_unit_t *u, const char *src, char *own, const char *filename,
+                                  const sgcc_names_t *need, const sgcc_opts_t *opts,
+                                  sgcc_diag_t *diag, bool soft_rt_source) {
     if (!u || !src) return false;
     char *pp = sgcc_preprocess_string(src, filename, opts, u->target, diag);
+    free(own);
     if (!pp) return false;
-    sgcc_tok_t *tok = sgcc_tokenize(pp, filename, diag);
+    sgcc_tok_t *tok = ((need != NULL) ? sgcc_tokenize_needed(pp, filename, need, u, diag)
+                                      : sgcc_tokenize(pp, filename, diag));
     if (!tok) {
         free(pp);
         return false;
@@ -3371,8 +3443,9 @@ bool sgcc_parse_add_source(sgcc_unit_t *u, const char *src, const char *filename
     p.unit = u;
     p.diag = diag;
     p.tok = tok;
+    p.file = filename;
     p.str_id = u->str_id;
-    p.soft_rt_source = true;
+    p.soft_rt_source = soft_rt_source;
     enter_scope(&p);
     while (p.tok && p.tok->kind != TK_EOF && !diag->has_error) parse_toplevel(&p);
     free(p.pending_section);
@@ -3381,6 +3454,295 @@ bool sgcc_parse_add_source(sgcc_unit_t *u, const char *src, const char *filename
     sgcc_free_tokens(tok);
     free(pp);
     return !diag->has_error;
+}
+
+bool sgcc_parse_add_source(sgcc_unit_t *u, char *src, const char *filename,
+                           const sgcc_names_t *need, const sgcc_opts_t *opts,
+                           sgcc_diag_t *diag) {
+    return parse_add_source_impl(u, src, src, filename, need, opts, diag, true);
+}
+
+bool sgcc_parse_add_program_source(sgcc_unit_t *u, const char *src, const char *filename,
+                                   const sgcc_opts_t *opts, sgcc_diag_t *diag) {
+    return parse_add_source_impl(u, src, NULL, filename, NULL, opts, diag, false);
+}
+
+#include "sgcc_args_rt.inc"
+
+void sgcc_args_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
+    if (!u || !u->target || !u->target->name) return;
+    if (strcmp(u->target->name, "m33-sgx") == 0) return;
+    sgcc_obj_t *main_fn = NULL;
+    for (sgcc_obj_t *g = u->globals; g; g = g->next) {
+        if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0) {
+            main_fn = g;
+            break;
+        }
+    }
+    if (!main_fn || !main_fn->ty || main_fn->ty->kind != TY_FUNC) return;
+    // 仮引数の並びは逆順（末尾が先頭）。int と char ** の 2 つなら順序は問わない
+    sgcc_obj_t *p0 = main_fn->params;
+    sgcc_obj_t *p1 = p0 ? p0->next : NULL;
+    if (!p0 || !p1 || p1->next) return;
+    if (!p0->ty || !p1->ty) return;
+    sgcc_type_t *ta = p0->ty;
+    sgcc_type_t *tb = p1->ty;
+    bool ok1 = (ta->kind == TY_INT &&
+                (tb->kind == TY_PTR || tb->kind == TY_ARRAY));
+    bool ok2 = (tb->kind == TY_INT &&
+                (ta->kind == TY_PTR || ta->kind == TY_ARRAY));
+    if (!ok1 && !ok2) return;
+    if (!sgcc_parse_add_program_source(u, sgcc_args_rt_src, "<sgcc-args>", opts, diag))
+        return;
+    u->args_wrapper = true;
+}
+
+#include "sgcc_libc_rt.inc"
+
+// ---- M33 以外の小さな libc（malloc とファイル入出力）を、使うときだけ足す ----
+// 2026-12-18（E-1）。それまで malloc などは 0 を返す仮の関数に結んでいた。バックエンドと同じ
+// 辿り方（main と static でない関数から呼び出しを辿る）で、使われているかを決める。
+// 自分で定義した名前があれば、その組（ヒープ・ファイル）は足さない。
+typedef struct {
+    const sgcc_unit_t *u;
+    const char **names;
+    int n, cap;
+    unsigned want; // bit0 = ヒープ、bit1 = ファイル
+    bool in_internal; // いま辿っている関数が内蔵ヘッダの道具（lc_internal）
+} lc_reach_t;
+
+static const sgcc_obj_t *lc_defined(const sgcc_unit_t *u, const char *name) {
+    for (sgcc_obj_t *g = u->globals; g; g = g->next)
+        if (g->is_func && g->is_defined && strcmp(g->name, name) == 0) return g;
+    return NULL;
+}
+
+// どの組を要るとするか。ファイルの組は、ファイルを開く入口（fopen・remove など）が
+// 辿れたときだけ。printf も stdout の fflush を通して __sgx_write_file まで辿れて
+// しまうが、コンソールでは呼ばれない（足すと 6502 の printf だけのプログラムが 64KB を越えた）
+static unsigned lc_group(const char *name) {
+    static const char *const heap[] = {"malloc", "calloc", "realloc", "free"};
+    static const char *const file[] = {"fopen", "freopen", "tmpfile", "remove", "rename"};
+    for (unsigned i = 0; i < 4u; i++)
+        if (strcmp(name, heap[i]) == 0) return 1u;
+    for (unsigned i = 0; i < 5u; i++)
+        if (strcmp(name, file[i]) == 0) return 2u;
+    return 0u;
+}
+
+// ヒープを「ついでに」使う内蔵ヘッダの関数。printf は 256 バイトを越える整形のときだけ
+// malloc で受け場を取る。これを数えると printf を使うだけで 6502 の浮動小数点の printf が
+// 64KB を越えた（ヒープの部品 約 1KB）。ヒープを使わないプログラムでは今までどおり、その長い
+// 1 回の printf が失敗する（-1）
+static bool lc_internal(const char *name) {
+    static const char *const names[] = {"vfprintf", "vfscanf", "vscanf", "scanf",
+                                        "fscanf", "sscanf", "vsscanf"};
+    if (strncmp(name, "_sgcc_", 6) == 0) return true;
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strcmp(name, names[i]) == 0) return true;
+    return false;
+}
+
+static void lc_mark(lc_reach_t *r, const char *name) {
+    if (!name || !*name) return;
+    unsigned g = lc_group(name);
+    // 内蔵の <stdio.h> の中の道具（lc_internal）から届いたヒープは数えない。ファイルを使うなら
+    // ファイルの組がヒープも連れてくる（下の sgcc_libc_prepare）
+    if (g == 1u && r->in_internal) g = 0u;
+    r->want |= g;
+    if (!lc_defined(r->u, name)) return;
+    for (int i = 0; i < r->n; i++)
+        if (strcmp(r->names[i], name) == 0) return;
+    if (r->n >= r->cap) {
+        int nc = r->cap ? r->cap * 2 : 64;
+        const char **na = (const char **)realloc(r->names, (size_t)nc * sizeof(char *));
+        if (!na) return;
+        r->names = na;
+        r->cap = nc;
+    }
+    r->names[r->n++] = name;
+}
+
+static void lc_walk(lc_reach_t *r, const sgcc_node_t *n) {
+    for (; n; n = n->next) {
+        if (n->kind == ND_CALL && n->func_name) lc_mark(r, n->func_name);
+        if (n->kind == ND_VAR && n->var && n->var->is_func) lc_mark(r, n->var->name);
+        const sgcc_node_t *kids[] = {n->lhs, n->rhs, n->cond, n->then_br, n->else_br,
+                                     n->init, n->inc, n->body, n->args};
+        for (unsigned i = 0; i < sizeof kids / sizeof kids[0]; i++) lc_walk(r, kids[i]);
+    }
+}
+
+// libc の口。前の 4 つがヒープの組、後ろの 4 つがファイルの組
+#define LC_NAMES 8
+static const char *const lc_names[LC_NAMES] = {
+    "malloc", "calloc", "realloc", "free",
+    "__sgx_read_file", "__sgx_write_file", "remove", "rename"};
+
+static int lc_index(const char *name, size_t len) {
+    for (int k = 0; (name != NULL) && (k < LC_NAMES); k++) {
+        if ((strlen(lc_names[k]) == len) && (memcmp(lc_names[k], name, len) == 0)) return k;
+    }
+    return -1;
+}
+
+// CP/M の 3 つは FCB、ほかは番号で開く口（2026-12-19）
+static const char *lc_file_src(const char *tn) {
+    const bool num = ((strcmp(tn, "x86") == 0) ||
+                      ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
+    return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
+}
+
+void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
+    if (!u || !u->target || !u->target->name) return;
+    const char *const tn = u->target->name;
+    const bool is68 = (strncmp(tn, "68000", 5) == 0);
+    if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && (strcmp(tn, "x86") != 0) && !is68)
+        return;
+    const char *const file_src = lc_file_src(tn);
+    // オブジェクト（-c）には足さず、要る組だけを覚える（リンクのときに 1 回だけ足す。
+    // それまでは main の無いオブジェクトの malloc・ファイルがいつも失敗した。2026-12-19）
+    const bool to_obj = ((opts != NULL) && opts->emit_object);
+    if (!to_obj && !lc_defined(u, "main")) return;
+    lc_reach_t r;
+    memset(&r, 0, sizeof r);
+    r.u = u;
+    lc_mark(&r, u->args_wrapper ? "__sgcc_start_main" : "main");
+    for (sgcc_obj_t *g = u->globals; g; g = g->next) {
+        if (g->is_func && g->is_defined && !g->is_static) lc_mark(&r, g->name);
+        if (!g->is_func)
+            for (const sgcc_greloc_t *gr = g->init_relocs; gr; gr = gr->next)
+                lc_mark(&r, gr->sym_name);
+    }
+    for (int i = 0; i < r.n; i++) {
+        const sgcc_obj_t *fn = lc_defined(u, r.names[i]);
+        r.in_internal = lc_internal(r.names[i]);
+        if (fn) lc_walk(&r, fn->body);
+    }
+    free(r.names);
+    if (r.want & 2u) r.want |= 1u; // fopen は malloc で受け場を取る
+    for (unsigned i = 0; i < 4u; i++) {
+        if (lc_defined(u, lc_names[i])) r.want &= ~1u;
+        if (lc_defined(u, lc_names[4u + i])) r.want &= ~2u;
+    }
+    if (to_obj) {
+        u->libc_want = r.want;
+        return;
+    }
+    if (r.want & 1u)
+        sgcc_parse_add_program_source(u, sgcc_libc_heap_src, "<sgcc-libc-heap>", opts, diag);
+    if (r.want & 2u)
+        sgcc_parse_add_program_source(u, file_src, "<sgcc-libc-file>", opts, diag);
+}
+
+const char *sgcc_libc_ref(const sgcc_unit_t *u, const char *sym) {
+    static const char *const opt[LC_NAMES] = {
+        "malloc?", "calloc?", "realloc?", "free?",
+        "__sgx_read_file?", "__sgx_write_file?", "remove?", "rename?"};
+    const int k = lc_index(sym, (sym != NULL) ? strlen(sym) : 0u);
+    if ((k < 0) || (lc_defined(u, sym) != NULL)) return NULL;
+    return (((u->libc_want & ((k < 4) ? 1u : 2u)) != 0u) ? lc_names[k] : opt[k]);
+}
+
+bool sgcc_libc_build(sgcc_unit_t *u, const char *const *names, int n,
+                     bool (*user_def)(const void *ctx, const char *name), const void *ctx,
+                     const sgcc_opts_t *opts, sgcc_diag_t *diag) {
+    unsigned want = 0;
+    bool ref[LC_NAMES] = {false};
+    for (int i = 0; i < n; i++) {
+        size_t len = strlen(names[i]);
+        const bool weak = ((len > 0u) && (names[i][len - 1u] == '?'));
+        if (weak) len--;
+        const int k = lc_index(names[i], len);
+        if ((k < 0) || user_def(ctx, lc_names[k])) continue;
+        ref[k] = true;
+        if (!weak) want |= ((k < 4) ? 1u : 2u);
+    }
+    for (int k = 0; k < LC_NAMES; k++) { // 自分で書いた組には足さない
+        if (user_def(ctx, lc_names[k])) want &= ~((k < 4) ? 1u : 2u);
+    }
+    bool ok = true;
+    if ((want & 1u) != 0u) {
+        ok = sgcc_parse_add_program_source(u, sgcc_libc_heap_src, "<sgcc-libc-heap>", opts, diag);
+    }
+    if (ok && ((want & 2u) != 0u)) {
+        ok = sgcc_parse_add_program_source(u, lc_file_src(u->target->name), "<sgcc-libc-file>",
+                                           opts, diag);
+    }
+    // 誰も要るとしていない組は、いつも失敗する版
+    static const char *const stub[LC_NAMES] = {
+        "void *malloc(unsigned n) { return (void *)0; }",
+        "void *calloc(unsigned m, unsigned n) { return (void *)0; }",
+        "void *realloc(void *p, unsigned n) { return (void *)0; }",
+        "void free(void *p) { }",
+        "int __sgx_read_file(const char *p, void *d, unsigned m, unsigned *g) { return -1; }",
+        "int __sgx_write_file(const char *p, const void *s, unsigned n) { return -1; }",
+        "int remove(const char *p) { return -1; }",
+        "int rename(const char *a, const char *b) { return -1; }"};
+    for (int k = 0; ok && (k < LC_NAMES); k++) {
+        if (!ref[k] || ((want & ((k < 4) ? 1u : 2u)) != 0u)) continue;
+        ok = sgcc_parse_add_program_source(u, stub[k], "<sgcc-libc-stub>", opts, diag);
+    }
+    return ok;
+}
+
+static void free_node(sgcc_node_t *n) {
+    free(n->func_name);
+    free(n->label_name);
+    free(n->asm_text);
+    free(n);
+}
+
+// 節から出ているつなぎを全部たどる（余分に残すのは構わない）
+static void mark_nodes(sgcc_node_t *n) {
+    for (; (n != NULL) && (!n->used); n = n->next) {
+        n->used = true;
+        mark_nodes(n->lhs);
+        mark_nodes(n->rhs);
+        mark_nodes(n->cond);
+        mark_nodes(n->then_br);
+        mark_nodes(n->else_br);
+        mark_nodes(n->init);
+        mark_nodes(n->inc);
+        mark_nodes(n->body);
+        mark_nodes(n->args);
+        mark_nodes(n->default_case);
+        // case の並びは長いので、入れ子にせずに進む。本体の側からも辿れる
+        for (sgcc_node_t *k = n->case_next; (k != NULL) && (!k->used); k = k->case_next) {
+            sgcc_node_t *const rest = k->case_next;
+            k->case_next = NULL;
+            mark_nodes(k);
+            k->case_next = rest;
+        }
+    }
+}
+
+void sgcc_gc_nodes(sgcc_unit_t *u) {
+    for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+        mark_nodes(g->body);
+        mark_nodes(g->vla_size_expr);
+        if (!g->is_func) continue;
+        for (sgcc_obj_t *l = g->locals; l != NULL; l = l->next) mark_nodes(l->vla_size_expr);
+    }
+    for (sgcc_type_t *t = u->all_types; t != NULL; t = t->next) mark_nodes(t->vla_size_expr);
+    sgcc_node_t **pp = &u->all_nodes;
+    while (*pp != NULL) {
+        sgcc_node_t *const n = *pp;
+        if (n->used) {
+            n->used = false;
+            pp = &n->alloc_next;
+        } else {
+            *pp = n->alloc_next;
+            free_node(n);
+        }
+    }
+}
+
+void sgcc_fn_emitted(const sgcc_unit_t *cu, sgcc_obj_t *fn) {
+    sgcc_unit_t *const u = (sgcc_unit_t *)cu;
+    fn->body = NULL;
+    u->n_emitted++;
+    if ((u->n_emitted % 16) == 0) sgcc_gc_nodes(u);
 }
 
 void sgcc_free_unit(sgcc_unit_t *u) {
@@ -3403,10 +3765,7 @@ void sgcc_free_unit(sgcc_unit_t *u) {
     sgcc_node_t *n = u->all_nodes;
     while (n) {
         sgcc_node_t *nxt = n->alloc_next;
-        free(n->func_name);
-        free(n->label_name);
-        free(n->asm_text);
-        free(n);
+        free_node(n);
         n = nxt;
     }
     sgcc_type_t *t = u->all_types;

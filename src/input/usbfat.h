@@ -51,7 +51,19 @@ bool usbfat_write_stream(const char *path, uint32_t size,
                          usbfat_write_done_fn done);
 // 流し書きを打ち切る（done(false, "cancelled")）。データを書いている間に効く（FAT・項目はまだ書いていないので、ディスクは元のまま）
 void usbfat_write_cancel(void);
-// フォルダを作る（親はあるものに限る）。同じ名前のフォルダがあれば何もせず成功
+// フォルダの深さの上限（2026-12-19 ユーザー決定）。シェルなどはパスを 32 段まで（ファイルの名前も 1 段）
+// しか解けないので、中にファイルを置ける 31 段までに揃える。FAT・exFAT・NTFS とも作るときに断る
+// （もうある深いフォルダは、今までどおり開ける）
+#define USBFAT_DIR_DEPTH_MAX 31u
+static inline bool usbfat_dir_too_deep(const char *path) {
+    unsigned n = 0;
+    for (const char *p = path; (*p != '\0'); p++) {
+        if (((*p != '/') && ((p == path) || (p[-1] == '/'))))
+            n++;
+    }
+    return (n > USBFAT_DIR_DEPTH_MAX);
+}
+// フォルダを作る（親はあるものに限る）。同じ名前のフォルダがあれば何もせず成功。深すぎれば false
 bool usbfat_mkdir(const char *path, usbfat_write_done_fn done);
 // 消す（2026-10-05）。フォルダは中が空のときだけ。長い名前（LFN）の項目も消す。読み取り専用のファイルは断る
 bool usbfat_delete(const char *path, usbfat_write_done_fn done);

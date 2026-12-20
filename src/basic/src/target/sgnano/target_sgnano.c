@@ -3543,6 +3543,128 @@ static bool sgn_machine_ext(void *ctx, const char *name, const SgExtArgs *a,
         out_bool(o, (api->pio2_available() != 0));
         return true;
     }
+    if ((!strcmp(name, "PIO2MASK"))) {
+        out_num(o, (api->pio_available_mask ? (double)api->pio_available_mask()
+                                            : 4.0));
+        return true;
+    }
+    if ((!strcmp(name, "PIO2SELECT"))) {
+        out_num(o, (api->pio_select ? (double)api->pio_select(ai(a, 0, -1))
+                                    : 2.0));
+        return true;
+    }
+    if ((!strcmp(name, "PIO2GPIOBASE"))) {
+        out_num(o,
+                (api->pio_set_gpio_base
+                     ? (double)api->pio_set_gpio_base((unsigned)ai(a, 0, 2),
+                                                      (unsigned)ai(a, 1, 16))
+                     : -1.0));
+        return true;
+    }
+    if ((!strcmp(name, "MLOPEN"))) {
+        if (!api->mculink_open) {
+            out_num(o, -SGX_ENOTSUP);
+            return true;
+        }
+        sgx_mculink_cfg_t cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.transport = (uint8_t)ai(a, 0, SGX_ML_TRANSPORT_LOOPBACK);
+        if (cfg.transport == SGX_ML_TRANSPORT_LOOPBACK) {
+            cfg.peer_handle = (int8_t)ai(a, 1, -1);
+            cfg.max_payload = (uint16_t)ai(a, 2, 512);
+            cfg.tx_data_pin = -1;
+            cfg.tx_sck_pin = -1;
+            cfg.tx_cs_pin = -1;
+            cfg.rx_data_pin = -1;
+            cfg.rx_sck_pin = -1;
+            cfg.rx_cs_pin = -1;
+            cfg.rx_ready_pin = -1;
+            cfg.tx_ready_pin = -1;
+        } else {
+            cfg.tx_unit = (uint8_t)ai(a, 1, 0);
+            cfg.rx_unit = (uint8_t)ai(a, 2, 1);
+            cfg.iface = (uint16_t)ai(a, 3, SGX_ML_IF_SPI_X1);
+            cfg.clock_hz = (uint32_t)ai(a, 4, 1000000);
+            cfg.tx_data_pin = (int8_t)ai(a, 5, -1);
+            cfg.tx_sck_pin = (int8_t)ai(a, 6, -1);
+            cfg.rx_data_pin = (int8_t)ai(a, 7, -1);
+            cfg.rx_sck_pin = (int8_t)ai(a, 8, -1);
+            cfg.max_payload = (uint16_t)ai(a, 9, 512);
+            cfg.flags = (uint16_t)ai(a, 10, 0);
+            cfg.tx_cs_pin = (int8_t)ai(a, 11, -1);
+            cfg.rx_cs_pin = (int8_t)ai(a, 12, -1);
+            cfg.rx_ready_pin = -1;
+            cfg.tx_ready_pin = -1;
+            cfg.peer_handle = -1;
+        }
+        out_num(o, (double)api->mculink_open(&cfg));
+        return true;
+    }
+    if ((!strcmp(name, "MLCLOSE"))) {
+        out_num(o, api->mculink_close ? (double)api->mculink_close(ai(a, 0, -1))
+                                      : -SGX_ENOTSUP);
+        return true;
+    }
+    if ((!strcmp(name, "MLPOLL"))) {
+        out_num(o, api->mculink_poll ? (double)api->mculink_poll(ai(a, 0, -1))
+                                     : -SGX_ENOTSUP);
+        return true;
+    }
+    if ((!strcmp(name, "MLSEND"))) {
+        if (!api->mculink_send) {
+            out_num(o, -SGX_ENOTSUP);
+            return true;
+        }
+        const char *s = ((1 < a->argc) && a->str[1]) ? a->str[1] : "";
+        out_num(o, (double)api->mculink_send(ai(a, 0, -1), s, (uint32_t)strlen(s)));
+        return true;
+    }
+    if ((!strcmp(name, "MLRECV")) || (!strcmp(name, "MLRECV$"))) {
+        if (!api->mculink_recv) {
+            out_str(o, "");
+            return true;
+        }
+        char buf[1025];
+        const int r = api->mculink_recv(ai(a, 0, -1), buf, 1024u);
+        if (r > 0) {
+            buf[r] = '\0';
+            out_str(o, buf);
+        } else {
+            out_str(o, "");
+        }
+        return true;
+    }
+    if ((!strcmp(name, "MLSTATE"))) {
+        out_num(o, api->mculink_state ? (double)api->mculink_state(ai(a, 0, -1))
+                                      : -SGX_ENOTSUP);
+        return true;
+    }
+    if ((!strcmp(name, "MLMTU"))) {
+        out_num(o, api->mculink_mtu ? (double)api->mculink_mtu(ai(a, 0, -1))
+                                    : -SGX_ENOTSUP);
+        return true;
+    }
+    if ((!strcmp(name, "MLSPACE"))) {
+        out_num(o, api->mculink_tx_space
+                       ? (double)api->mculink_tx_space(ai(a, 0, -1))
+                       : -SGX_ENOTSUP);
+        return true;
+    }
+    if ((!strcmp(name, "MLSTATS"))) {
+        sgx_mculink_stats_t st;
+        if (!api->mculink_stats || api->mculink_stats(ai(a, 0, -1), &st) != 0) {
+            out_num(o, -1.0);
+            return true;
+        }
+        const int idx = ai(a, 1, 0);
+        const uint32_t vals[12] = {
+            st.tx_bytes, st.rx_bytes, st.tx_frames, st.rx_frames,
+            st.tx_data_frames, st.rx_data_frames, st.rx_crc_errors,
+            st.rx_format_errors, st.rx_overflow_errors, st.rx_data_dropped,
+            st.flow_stalls, st.peer_timeouts};
+        out_num(o, (idx >= 0 && idx < 12) ? (double)vals[idx] : -1.0);
+        return true;
+    }
     if ((!strcmp(name, "PIO2INSN"))) {
         out_num(o,
                 api->pio2_insn((unsigned)ai(a, 0, 0), (unsigned)ai(a, 1, 0)));

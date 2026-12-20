@@ -65,6 +65,7 @@ void rb_work(
 
 // 外部実行ファイル（SGX、2026-10-24）から: 走っているプログラムを止める・止める頼みを見る
 bool rb_stop_requested(void);
+void rb_request_stop(void); // 遠隔の RSTOP: ESC を受けるプログラムも止める
 void rb_stop_point(void); // 止める頼みが来ていれば、ここで止める（戻らない）
 unsigned rb_stdin_read(unsigned char *buf,
                        unsigned max); // 端末で 1 行打ってもらう

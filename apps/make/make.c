@@ -682,13 +682,14 @@ static bool find_sgx_cmd(const char *cmd, char *out, size_t out_sz) {
     return false;
 }
 
+#define MK_MAX_ARGS 128u // 1 行の命令の引数の数
 static int run_recipe_cmd(const mk_ctx_t *ctx, const char *cmdline) {
     // 簡易トークナイズ (空白区切り・単/二重引用符対応)
     char *copy = xstrdup(cmdline);
-    const char *argv[32];
+    const char *argv[MK_MAX_ARGS + 1u];
     int argc = 0;
     char *p = copy;
-    while (*p && argc < 31) {
+    while (*p && argc < (int)MK_MAX_ARGS) {
         while (*p && isspace((unsigned char)*p)) p++;
         if (!*p) break;
         char *dst = p;
@@ -704,6 +705,12 @@ static int run_recipe_cmd(const mk_ctx_t *ctx, const char *cmdline) {
         }
         if (*p) p++;
         *dst = '\0';
+    }
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p) { // 黙って捨てず、誤りにする（2026-12-19）
+        mk_errf("make: too many arguments (max %u)\n", MK_MAX_ARGS);
+        free(copy);
+        return 2;
     }
     if (argc == 0) { free(copy); return 0; }
 
@@ -745,8 +752,8 @@ static int run_recipe_cmd(const mk_ctx_t *ctx, const char *cmdline) {
         snprintf(base_dir, sizeof(base_dir), "%s", pdir);
     }
 
-    const char *spawn_argv[32];
-    char *allocated[32];
+    const char *spawn_argv[MK_MAX_ARGS];
+    char *allocated[MK_MAX_ARGS];
     int n_alloc = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];

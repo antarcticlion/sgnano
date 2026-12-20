@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sgcc_iconv.inc" // 内蔵 <iconv.h>（scripts/gen_sgcc_iconv.py）
+
 void sgcc_error(sgcc_diag_t *d, const char *file, int line, const char *fmt, ...) {
     if (!d || d->has_error) return;
     d->has_error = true;
@@ -27,85 +29,13 @@ void sgcc_error(sgcc_diag_t *d, const char *file, int line, const char *fmt, ...
 
 // ---- 組み込み仮想標準ヘッダ（実機/ホストで -I なしでも即座に使える）----
 static const char *lookup_builtin_header(const char *name) {
+    if (strcmp(name, "iconv.h") == 0) {
+        return sgcc_builtin_iconv_h;
+    }
     if (strcmp(name, "stdio.h") == 0) {
         return
             "#ifndef _SGCC_STDIO_H\n"
             "#define _SGCC_STDIO_H\n"
-            "#ifdef __SGCC_X86__\n"
-            "#include <stdarg.h>\n"
-            "#ifndef NULL\n"
-            "#define NULL ((void *)0)\n"
-            "#endif\n"
-            "#ifndef EOF\n"
-            "#define EOF (-1)\n"
-            "#endif\n"
-            "#define SEEK_SET 0\n"
-            "#define SEEK_CUR 1\n"
-            "#define SEEK_END 2\n"
-            "#define _IOFBF 0\n"
-            "#define _IOLBF 1\n"
-            "#define _IONBF 2\n"
-            "#define BUFSIZ 4096\n"
-            "#define FOPEN_MAX 16\n"
-            "#define FILENAME_MAX 256\n"
-            "#define L_tmpnam 32\n"
-            "#define TMP_MAX 25\n"
-            "typedef unsigned int size_t;\n"
-            "typedef struct _SGCC_FILE { char dummy[128]; } FILE;\n"
-            "typedef long fpos_t;\n"
-            "extern FILE *stdin;\n"
-            "extern FILE *stdout;\n"
-            "extern FILE *stderr;\n"
-            "#define stdin stdin\n"
-            "#define stdout stdout\n"
-            "#define stderr stderr\n"
-            "int remove(const char *path);\n"
-            "int rename(const char *from, const char *to);\n"
-            "FILE *tmpfile(void);\n"
-            "char *tmpnam(char *s);\n"
-            "int fclose(FILE *f);\n"
-            "int fflush(FILE *f);\n"
-            "FILE *fopen(const char *path, const char *mode);\n"
-            "FILE *freopen(const char *path, const char *mode, FILE *f);\n"
-            "void setbuf(FILE *f, char *buf);\n"
-            "int setvbuf(FILE *f, char *buf, int mode, size_t size);\n"
-            "int fprintf(FILE *f, const char *fmt, ...);\n"
-            "int fscanf(FILE *f, const char *fmt, ...);\n"
-            "int printf(const char *fmt, ...);\n"
-            "int scanf(const char *fmt, ...);\n"
-            "int snprintf(char *buf, size_t n, const char *fmt, ...);\n"
-            "int sprintf(char *buf, const char *fmt, ...);\n"
-            "int sscanf(const char *s, const char *fmt, ...);\n"
-            "int vfprintf(FILE *f, const char *fmt, va_list ap);\n"
-            "int vfscanf(FILE *f, const char *fmt, va_list ap);\n"
-            "int vprintf(const char *fmt, va_list ap);\n"
-            "int vscanf(const char *fmt, va_list ap);\n"
-            "int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);\n"
-            "int vsprintf(char *buf, const char *fmt, va_list ap);\n"
-            "int vsscanf(const char *s, const char *fmt, va_list ap);\n"
-            "int fgetc(FILE *f);\n"
-            "char *fgets(char *s, int n, FILE *f);\n"
-            "int fputc(int c, FILE *f);\n"
-            "int fputs(const char *s, FILE *f);\n"
-            "int getc(FILE *f);\n"
-            "int getchar(void);\n"
-            "char *gets(char *s);\n"
-            "int putc(int c, FILE *f);\n"
-            "int putchar(int c);\n"
-            "int puts(const char *s);\n"
-            "int ungetc(int c, FILE *f);\n"
-            "size_t fread(void *ptr, size_t size, size_t nm, FILE *f);\n"
-            "size_t fwrite(const void *ptr, size_t size, size_t nm, FILE *f);\n"
-            "int fgetpos(FILE *f, fpos_t *p);\n"
-            "int fseek(FILE *f, long off, int whence);\n"
-            "int fsetpos(FILE *f, const fpos_t *p);\n"
-            "long ftell(FILE *f);\n"
-            "void rewind(FILE *f);\n"
-            "void clearerr(FILE *f);\n"
-            "int feof(FILE *f);\n"
-            "int ferror(FILE *f);\n"
-            "void perror(const char *s);\n"
-            "#else\n"
             "#include <stdarg.h>\n"
             "#include <stddef.h>\n"
             "#include <stdlib.h>\n"
@@ -230,6 +160,33 @@ static const char *lookup_builtin_header(const char *name) {
             "  f->tmpfile = 0;\n"
             "  f->unget_n = 0;\n"
             "}\n"
+            "static int _sgcc_file_room(FILE *f, long need) {\n"
+            "  if (need <= (long)f->cap) return 1;\n"
+            "  long nc = (long)f->cap;\n"
+            "  while (nc < need) nc = nc * 2;\n"
+            "  if (sizeof(int) == 2 && nc > 32766L) nc = 32766L;\n"
+            "  if (nc < need) return 0;\n"
+            "  char *nb = (char *)realloc(f->buf, (size_t)nc);\n"
+            "  if (!nb) return 0;\n"
+            "  f->buf = nb;\n"
+            "  f->cap = (int)nc;\n"
+            "  return 1;\n"
+            "}\n"
+            "static int _sgcc_file_load(FILE *f) {\n"
+            "  unsigned int got = 0;\n"
+            "  for (;;) {\n"
+            // 実機の read_file は置き場に入りきらないと誤り（EIO）を返し、got に入ったぶんを書く。
+            // 「無い」（ENOENT = 1、ほかの形式は -1）だけを -1 にする: 読めないものを "a" で開いて消さない
+            "    int r = __sgx_read_file(f->path, f->buf, (unsigned int)(f->cap - 1), &got);\n"
+            "    if ((int)got < f->cap - 1) {\n"
+            "      if (r != 0) return (r == 1 || r == -1) ? -1 : 1;\n"
+            "      break;\n"
+            "    }\n"
+            "    if (!_sgcc_file_room(f, (long)f->cap + 1L)) return 1;\n"
+            "  }\n"
+            "  f->len = (int)got;\n"
+            "  return 0;\n"
+            "}\n"
             "static int _sgcc_file_open(FILE *f, const char *path, const char *mode) {\n"
             "  if (!f || !path || !mode) return 0;\n"
             "  int rd = 0, wr = 0, ap = 0, plus = 0;\n"
@@ -252,13 +209,10 @@ static const char *lookup_builtin_header(const char *name) {
             "  memcpy(f->path, path, pl);\n"
             "  f->path[pl] = 0;\n"
             "  if (rd) {\n"
-            "    unsigned int got = 0;\n"
-            "    if (__sgx_read_file(f->path, f->buf, (unsigned int)(f->cap - 1), &got) != 0) {\n"
+            "    if (_sgcc_file_load(f) != 0) {\n"
             "      _sgcc_file_clear(f);\n"
             "      return 0;\n"
             "    }\n"
-            "    if ((int)got > f->cap - 1) got = (unsigned int)(f->cap - 1);\n"
-            "    f->len = (int)got;\n"
             "    f->pos = 0;\n"
             "    f->mode = _SGCC_F_READ | (plus ? _SGCC_F_WRITE : 0);\n"
             "  } else if (wr) {\n"
@@ -267,13 +221,12 @@ static const char *lookup_builtin_header(const char *name) {
             "    f->dirty = 1;\n"
             "    f->mode = _SGCC_F_WRITE | (plus ? _SGCC_F_READ : 0);\n"
             "  } else {\n"
-            "    unsigned int got = 0;\n"
-            "    if (__sgx_read_file(f->path, f->buf, (unsigned int)(f->cap - 1), &got) == 0) {\n"
-            "      if ((int)got > f->cap - 1) got = (unsigned int)(f->cap - 1);\n"
-            "      f->len = (int)got;\n"
-            "    } else {\n"
-            "      f->len = 0;\n"
+            "    int r = _sgcc_file_load(f);\n"
+            "    if (r > 0) {\n"
+            "      _sgcc_file_clear(f);\n"
+            "      return 0;\n"
             "    }\n"
+            "    if (r < 0) f->len = 0;\n"
             "    f->pos = f->len;\n"
             "    f->dirty = 1;\n"
             "    f->mode = _SGCC_F_WRITE | _SGCC_F_APPEND | (plus ? _SGCC_F_READ : 0);\n"
@@ -332,7 +285,7 @@ static const char *lookup_builtin_header(const char *name) {
             "  }\n"
             "  if (!(f->mode & _SGCC_F_WRITE)) { f->err = 1; return EOF; }\n"
             "  if (f->mode & _SGCC_F_APPEND) f->pos = f->len;\n"
-            "  if (f->pos < 0 || f->pos >= f->cap) { f->err = 1; return EOF; }\n"
+            "  if (f->pos < 0 || !_sgcc_file_room(f, (long)f->pos + 1L)) { f->err = 1; return EOF; }\n"
             "  f->buf[f->pos++] = (char)c;\n"
             "  if (f->pos > f->len) f->len = f->pos;\n"
             "  f->dirty = 1;\n"
@@ -430,7 +383,9 @@ static const char *lookup_builtin_header(const char *name) {
             "  else if (whence == SEEK_CUR) np = (long)f->pos + off;\n"
             "  else if (whence == SEEK_END) np = (long)f->len + off;\n"
             "  else return -1;\n"
-            "  if (np < 0 || np > f->cap) return -1;\n"
+            "  if (np < 0) return -1;\n"
+            "  if (sizeof(int) == 2 && np > 32766L) return -1;\n"
+            "  if (np > (long)f->len && (f->mode & _SGCC_F_WRITE) && !_sgcc_file_room(f, np)) return -1;\n"
             "  f->pos = (int)np;\n"
             "  f->eof = 0;\n"
             "  f->unget_n = 0;\n"
@@ -959,7 +914,6 @@ static const char *lookup_builtin_header(const char *name) {
             "  va_end(ap);\n"
             "  return r;\n"
             "}\n"
-            "#endif\n"
             "#endif\n";
     }
     if (strcmp(name, "stdlib.h") == 0) {
@@ -3220,6 +3174,8 @@ static const char *lookup_builtin_header(const char *name) {
             "#define EPERM 1\n"
             "#define ENOENT 2\n"
             "#define EIO 5\n"
+            "#define E2BIG 7\n"
+            "#define EBADF 9\n"
             "#define ENOMEM 12\n"
             "#define EACCES 13\n"
             "#define EEXIST 17\n"
@@ -4557,6 +4513,17 @@ static void sb_append(strbuf_t *sb, const char *s, size_t n) {
 }
 
 static void sb_putc(strbuf_t *sb, char c) { sb_append(sb, &c, 1); }
+
+// 展開しない印（C99 6.10.3.4 の 2）。展開中のマクロの名前が置き換えの中に現れたら、その名前は
+// 以後どの走査でも展開しない。展開は文字列で行うので、名前の前にこの 1 バイトを付けて残す。
+// 以前は印を残さず、外側のマクロの再走査でまた展開していた（SELF -> SELF + 1 + 1、
+// z -> z[0][0]。2026-12-18、意地悪テスト a09）。文字列化・連結・最後の出力で外す
+#define PP_NOEXP '\x01'
+
+static void sb_append_unmarked(strbuf_t *sb, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (s[i] != PP_NOEXP) sb_putc(sb, s[i]);
+}
 static void sb_puts(strbuf_t *sb, const char *s) { if (s) sb_append(sb, s, strlen(s)); }
 
 static char *xstrdup_n(const char *s, size_t n) {
@@ -4582,6 +4549,7 @@ typedef struct {
     const char *cur_file;
     int cur_line;
     int inc_depth;
+    bool in_sys; // 内蔵の標準ヘッダの中
 } pp_ctx_t;
 
 // ASCII 英数字・'_' に加え UTF-8 非 ASCII バイト列 (>= 0x80) を識別子として受理
@@ -4778,12 +4746,59 @@ static char *splice_lines(const char *src) {
         sb_putc(&sb, *p++);
     }
     free(tg.buf);
-    return sb.buf ? sb.buf : xstrdup_n("", 0);
+    // 注釈は空白 1 つに置き換える（C99 5.1.1.2 の段階 3）。以前は注釈を字句のまま残していて、
+    // マクロの引数の中の /**/ が文字列化に残った（Q(a/**/b) が "a/**/b"）。
+    // 複数行の注釈は、行番号を保つために中の改行の数だけ改行を足す（2026-12-18、意地悪テスト a03）
+    const char *in = sb.buf ? sb.buf : "";
+    strbuf_t cb = {0};
+    sb_append(&cb, "", 0);
+    char quote = 0;
+    for (const char *p = in; *p; ) {
+        if (quote) {
+            if (p[0] == '\\' && p[1]) {
+                sb_putc(&cb, *p++);
+                sb_putc(&cb, *p++);
+                continue;
+            }
+            if (*p == quote || *p == '\n') quote = 0;
+            sb_putc(&cb, *p++);
+            continue;
+        }
+        if (*p == '"' || *p == '\'') {
+            quote = *p;
+            sb_putc(&cb, *p++);
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '/') {
+            sb_putc(&cb, ' ');
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            int nl = 0;
+            p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                if (*p == '\n') nl++;
+                p++;
+            }
+            if (*p) p += 2;
+            sb_putc(&cb, ' ');
+            while (nl-- > 0) sb_putc(&cb, '\n');
+            continue;
+        }
+        sb_putc(&cb, *p++);
+    }
+    free(sb.buf);
+    return cb.buf ? cb.buf : xstrdup_n("", 0);
 }
 
 // 文字列化 (#arg、C99 6.10.3.2): 前後の空白を除き、字句の間の空白の並びは 1 つの空白に。
 // 文字列・文字定数の中の " と \ にだけ \ を付ける
-static void stringify_arg(const char *s, strbuf_t *out) {
+static void stringify_arg(const char *s0, strbuf_t *out) {
+    strbuf_t um = {0};
+    sb_append(&um, "", 0);
+    sb_append_unmarked(&um, s0, strlen(s0));
+    const char *s = um.buf;
     while (*s && isspace((unsigned char)*s)) s++;
     size_t len = strlen(s);
     while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
@@ -4817,6 +4832,7 @@ static void stringify_arg(const char *s, strbuf_t *out) {
         i++;
     }
     sb_putc(out, '"');
+    free(um.buf);
 }
 
 // ファイル名などの文字列を文字列リテラルにする（__FILE__・#line の印）
@@ -4831,6 +4847,14 @@ static void quote_str(const char *s, strbuf_t *out) {
 
 static void expand_text(pp_ctx_t *ctx, const char *s, size_t len, strbuf_t *out, int depth);
 
+// トップレベルの展開: 印を外して out に足す
+static void expand_top(pp_ctx_t *ctx, const char *s, size_t len, strbuf_t *out) {
+    strbuf_t t = {0};
+    expand_text(ctx, s, len, &t, 0);
+    if (t.buf) sb_append_unmarked(out, t.buf, t.len);
+    free(t.buf);
+}
+
 // 関数マクロ本体へ引数を置換 (# と ## に対応)
 static char *subst_func_macro(pp_ctx_t *ctx, pp_macro_t *m, char **args, int n_args, const char *va_arg) {
     strbuf_t sb = {0};
@@ -4838,7 +4862,14 @@ static char *subst_func_macro(pp_ctx_t *ctx, pp_macro_t *m, char **args, int n_a
     const char *b = m->body;
     size_t blen = strlen(b);
     size_t i = 0;
+    bool prev_paste = false; // 直前が ## （右の引数も展開せず生のまま、C99 6.10.3.3 の 2）
     while (i < blen) {
+        if (isspace((unsigned char)b[i])) {
+            sb_putc(&sb, b[i++]);
+            continue;
+        }
+        const bool after_paste = prev_paste;
+        prev_paste = false;
         if (b[i] == '"' || b[i] == '\'') {
             char q = b[i];
             sb_putc(&sb, b[i++]);
@@ -4853,8 +4884,16 @@ static char *subst_func_macro(pp_ctx_t *ctx, pp_macro_t *m, char **args, int n_a
         // トークン連結 ##
         if (b[i] == '#' && i + 1 < blen && b[i + 1] == '#') {
             while (sb.len > 0 && isspace((unsigned char)sb.buf[sb.len - 1])) sb.buf[--sb.len] = '\0';
+            // 左の字句の印を外す（連結でできる字句は新しい字句で、展開してよい）
+            size_t ls = sb.len;
+            while (ls > 0 && is_id_cont((unsigned char)sb.buf[ls - 1])) ls--;
+            if (ls > 0 && ls < sb.len && sb.buf[ls - 1] == PP_NOEXP) {
+                memmove(sb.buf + ls - 1, sb.buf + ls, sb.len - ls + 1);
+                sb.len--;
+            }
             i += 2;
             while (i < blen && isspace((unsigned char)b[i])) i++;
+            prev_paste = true;
             continue;
         }
         // 文字列化 #param
@@ -4904,12 +4943,20 @@ static char *subst_func_macro(pp_ctx_t *ctx, pp_macro_t *m, char **args, int n_a
                 }
             }
             if (rep) {
-                if (next_paste) {
+                if (next_paste || after_paste) {
                     const char *rs = rep;
                     while (*rs && isspace((unsigned char)*rs)) rs++;
                     size_t rl = strlen(rs);
                     while (rl > 0 && isspace((unsigned char)rs[rl - 1])) rl--;
+                    // 右の引数の先頭の字句は連結されるので印を外す。左の末尾は ## の処理で外す
+                    if (after_paste && rl > 0 && rs[0] == PP_NOEXP) {
+                        rs++;
+                        rl--;
+                    }
                     sb_append(&sb, rs, rl);
+                    if (rl == 0 && after_paste && i < blen &&
+                        !isspace((unsigned char)b[i]))
+                        sb_putc(&sb, ' ');
                 } else {
                     strbuf_t ex = {0};
                     expand_text(ctx, rep, strlen(rep), &ex, 0);
@@ -4961,6 +5008,13 @@ static void expand_text(pp_ctx_t *ctx, const char *line, size_t len, strbuf_t *o
             i = j;
             continue;
         }
+        if (c == (unsigned char)PP_NOEXP) {
+            sb_putc(out, (char)c);
+            i++;
+            while (i < len && is_id_cont((unsigned char)line[i]))
+                sb_putc(out, line[i++]);
+            continue;
+        }
         if (is_id_start(c)) {
             size_t start = i;
             while (i < len && is_id_cont((unsigned char)line[i])) i++;
@@ -5003,14 +5057,25 @@ static void expand_text(pp_ctx_t *ctx, const char *line, size_t len, strbuf_t *o
             }
 
             pp_macro_t *m = pp_find(ctx, line + start, wlen);
-            if (!m || m->expanding) {
+            if (m && m->expanding) {
+                sb_putc(out, PP_NOEXP);
+                sb_append(out, line + start, wlen);
+                continue;
+            }
+            if (!m) {
                 sb_append(out, line + start, wlen);
                 continue;
             }
             if (!m->is_func) {
+                // オブジェクト形式のマクロの ## も連結する（C99 6.10.3.3 の例 hash_hash）
+                char *ob = ((strstr(m->body, "##") != NULL)
+                                ? subst_func_macro(ctx, m, NULL, 0, NULL)
+                                : NULL);
+                const char *bd = ob ? ob : m->body;
                 m->expanding = true;
-                expand_text(ctx, m->body, strlen(m->body), out, depth + 1);
+                expand_text(ctx, bd, strlen(bd), out, depth + 1);
                 m->expanding = false;
+                free(ob);
                 continue;
             }
             // 関数マクロ: 空白の後に '(' があるか確認
@@ -5089,7 +5154,8 @@ static void expand_text(pp_ctx_t *ctx, const char *line, size_t len, strbuf_t *o
                 while (tl > 0 && isspace((unsigned char)ts[tl - 1])) tl--;
                 size_t id_end = tl, id_start = tl;
                 while (id_start > 0 && is_id_cont((unsigned char)ts[id_start - 1])) id_start--;
-                if (id_end > id_start && is_id_start((unsigned char)ts[id_start])) {
+                if (id_end > id_start && is_id_start((unsigned char)ts[id_start]) &&
+                    !(id_start > 0 && ts[id_start - 1] == PP_NOEXP)) {
                     pp_macro_t *fm = pp_find(ctx, ts + id_start, id_end - id_start);
                     if (fm && fm->is_func && !fm->expanding) {
                         need_rescan = true;
@@ -5400,7 +5466,7 @@ static bool eval_pp_if(pp_ctx_t *ctx, const char *expr, size_t len) {
         sb_putc(&pre, expr[i++]);
     }
     strbuf_t exp = {0};
-    expand_text(ctx, pre.buf ? pre.buf : "", pre.len, &exp, 0);
+    expand_top(ctx, pre.buf ? pre.buf : "", pre.len, &exp);
     free(pre.buf);
     pp_expr_t pe = { exp.buf ? exp.buf : "" };
     pv_t val = pe_cond(&pe);
@@ -5454,8 +5520,12 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
     ctx->cur_file = filename;
 
     char *src = splice_lines(raw_src);
-    bool cond_stack[32];
-    bool seen_true[32];
+    // 条件の入れ子は 256 段まで（C99 5.2.4.1 の下限は 63）。以前は 32 段で、越えた分を黙って
+    // 捨てて #endif の対応がずれた（2026-12-18、意地悪テスト a10）。越えたら誤りにする
+    enum { PP_IF_MAX = 256 };
+    static bool cond_stack_s[18][PP_IF_MAX], seen_true_s[18][PP_IF_MAX];
+    bool *cond_stack = cond_stack_s[ctx->inc_depth];
+    bool *seen_true = seen_true_s[ctx->inc_depth];
     int sp = 0;
     bool active = true;
 
@@ -5497,7 +5567,10 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
 
             if (dlen == 2 && memcmp(ls + ds, "if", 2) == 0) {
                 bool cond = active && eval_pp_if(ctx, ls + i, eff_end - i);
-                if (sp < 32) {
+                if (sp >= PP_IF_MAX)
+                    sgcc_error(ctx->diag, filename, lineno,
+                               "#if nesting deeper than %d", PP_IF_MAX);
+                else {
                     cond_stack[sp] = active;
                     seen_true[sp] = cond;
                     active = cond;
@@ -5514,7 +5587,10 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                 size_t ns = i;
                 while (i < eff_end && is_id_cont((unsigned char)ls[i])) i++;
                 bool defined = pp_find(ctx, ls + ns, i - ns) != NULL;
-                if (sp < 32) {
+                if (sp >= PP_IF_MAX)
+                    sgcc_error(ctx->diag, filename, lineno,
+                               "#if nesting deeper than %d", PP_IF_MAX);
+                else {
                     cond_stack[sp] = active;
                     seen_true[sp] = active && defined;
                     active = active && defined;
@@ -5524,7 +5600,10 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                 size_t ns = i;
                 while (i < eff_end && is_id_cont((unsigned char)ls[i])) i++;
                 bool defined = pp_find(ctx, ls + ns, i - ns) != NULL;
-                if (sp < 32) {
+                if (sp >= PP_IF_MAX)
+                    sgcc_error(ctx->diag, filename, lineno,
+                               "#if nesting deeper than %d", PP_IF_MAX);
+                else {
                     cond_stack[sp] = active;
                     seen_true[sp] = active && !defined;
                     active = active && !defined;
@@ -5606,7 +5685,7 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                 }
             } else if (active && dlen == 4 && memcmp(ls + ds, "line", 4) == 0) {
                 strbuf_t lx = {0};
-                expand_text(ctx, ls + i, eff_end - i, &lx, 0);
+                expand_top(ctx, ls + i, eff_end - i, &lx);
                 if (lx.buf) {
                     char *ep = NULL;
                     long nl = strtol(lx.buf, &ep, 10);
@@ -5669,7 +5748,14 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                         const char *builtin = lookup_builtin_header(inc_name);
                         if (builtin) {
                             snprintf(full, sizeof(full), "<%s>", inc_name);
+                            const bool outer = !ctx->in_sys;
+                            if (outer) sb_putc(out, SGCC_SYS_BEGIN);
+                            ctx->in_sys = true;
                             bool ok = pp_run(ctx, builtin, full, out);
+                            if (outer) {
+                                ctx->in_sys = false;
+                                sb_putc(out, SGCC_SYS_END);
+                            }
                             if (!ok) {
                                 free(src);
                                 ctx->cur_file = prev_file;
@@ -5715,6 +5801,12 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                 pp_scan_parens(cur_ls, cur_len, &pdepth, &in_block,
                                &in_quote, &esc);
                 if ((pdepth <= 0 && !in_block) || !*p) break;
+                // 括弧の中の #if などは指令（マクロの引数の中なら C99 では未定義）
+                if (!in_block) {
+                    const char *q = p;
+                    while ((*q == ' ') || (*q == '\t')) q++;
+                    if (*q == '#') break;
+                }
                 sb_putc(&logical, '\n');
                 const char *nls = p;
                 while (*p && *p != '\n') p++;
@@ -5725,8 +5817,7 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                 cur_ls = nls;
                 cur_len = nl;
             }
-            expand_text(ctx, logical.buf ? logical.buf : "", logical.len,
-                        out, 0);
+            expand_top(ctx, logical.buf ? logical.buf : "", logical.len, out);
             free(logical.buf);
             sb_putc(out, '\n');
         } else {
@@ -5829,7 +5920,7 @@ char *sgcc_preprocess_string(const char *src, const char *filename,
         return NULL;
     }
     if (!out.buf) return xstrdup_n("", 0);
-    return out.buf;
+    return (char *)realloc(out.buf, (out.len + 1)); // 倍々で伸ばした余りを返す
 }
 
 char *sgcc_preprocess_file(const char *path, const sgcc_opts_t *opts,

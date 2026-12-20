@@ -8,6 +8,7 @@
   -T スクリプトと __attribute__((section("..."))) の結合試験
 - スクリプト／配置エラーの検査
 """
+import hostcc
 import os
 import struct
 import subprocess
@@ -44,9 +45,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sgcc_link_test_") as td:
         # 1. 配置エンジン単体試験
         unit_exe = os.path.join(td, "test_link_unit")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined", f"-I{SGCC_DIR}", f"-I{INC_DIR}",
+            "-fsanitize=address,undefined", "-DSGCC_PLAIN_ALLOC",
+            f"-I{SGCC_DIR}", f"-I{INC_DIR}",
             f"-I{os.path.join(REPO, 'src')}",
             os.path.join(SGCC_DIR, "sgcc_link.c"),
             os.path.join(SGCC_DIR, "sgcc_pp.c"),
@@ -64,7 +66,7 @@ def main():
 
         # 2. ホストの sgcc（ASan + UBSan + -Werror）
         exe = os.path.join(td, "sgcc_host")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-DSGCC_HOST_TEST",
             f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
@@ -78,21 +80,21 @@ def main():
 
         # CP/M のホストランナー
         run80 = os.path.join(td, "run_cpm80")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", CPU_DIR,
             os.path.join(HERE, "host_cpu", "run_cpm80.c"),
             os.path.join(CPU_DIR, "cpu_z80.c"), "-o", run80,
         ], capture_output=True, text=True)
         check(r.returncode == 0, "build host CP/M-80 runner")
         run65 = os.path.join(td, "run_cpm65")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", CPU_DIR,
             os.path.join(HERE, "host_cpu", "run_cpm65.c"),
             os.path.join(CPU_DIR, "cpu6502.c"), "-o", run65,
         ], capture_output=True, text=True)
         check(r.returncode == 0, "build host CP/M-65 runner")
         run68 = os.path.join(td, "run_m68k")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", CPU_DIR,
             os.path.join(HERE, "host_cpu", "run_m68k.c"),
             os.path.join(CPU_DIR, "cpu68000.c"), "-o", run68,
@@ -150,7 +152,8 @@ SECTIONS {
   __link_magic = 0x4000;
 }
 '''
-        out_m33, rr = compile_target("m33_link", "m33-sgx", m33_src, m33_ld, ".sgx")
+        out_m33, rr = compile_target("m33_link", "m33-sgx", m33_src, m33_ld, ".sgx",
+                                     ("-O0",)) # 番地と大きさを見るので形を決める
         if rr.returncode == 0:
             d = open(out_m33, "rb").read()
             magic, maj, mino, hsz, link_base, img_sz, bss_sz, entry = \
@@ -344,7 +347,7 @@ SECTIONS {
         out, rr = compile_target("err_overflow", "m33-sgx", minimal,
                                  "MEMORY { img : ORIGIN = 0x54, LENGTH = 0x100 }\n"
                                  "SECTIONS { .text : { *(.text) } > img }\n",
-                                 ".sgx", expect=1)
+                                 ".sgx", ("-O0",), expect=1)
         check("overflows MEMORY" in rr.stderr, "MEMORY overflow is reported")
         out, rr = compile_target("err_entry", "m33-sgx", minimal,
                                  "ENTRY(no_such_symbol)\n" + base_ld, ".sgx", expect=1)

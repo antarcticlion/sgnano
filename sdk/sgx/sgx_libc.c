@@ -123,405 +123,66 @@ int _vsniprintf_r(struct _reent *r, char *buf, size_t n, const char *fmt,
     return vsnprintf(buf, n, fmt, ap);
 }
 
-// ---- malloc（PSRAM の置き場。64KB から始め、空きが 32KB を切ったら 64KB 増やし、
-//      空きが 128KB になったら空いた 64KB の塊を返す。スクリプト/アプリは sgx_heap_reserve() で
-//      もっと大きな最小値を指定できる）----
+// ---- malloc（PSRAM の置き場）----
+// 中身はファームの sgx_heap_fw.c（ABI 5.49、2026-12-19）。ここには状態と、C の名前の薄い口だけを置く。
+// 64KB から始め、空きが 32KB を切ったら 64KB 増やし、128KB 空いたら 64KB 返す。sgx_heap_reserve() で最小値を上げられる
 #include "sgnano_heap.h"
-#define SGX_HEAP_MAX_CHUNKS 48u
-typedef struct blk {
-    uint32_t size;
-    uint32_t used;
-} blk_t; // size は頭も入れた大きさ（8 の倍数）
-typedef struct {
-    uint8_t *mem;
-    uint32_t size, used_blocks;
-    bool fixed;
-} heap_chunk_t; // fixed = sgx_heap_add_region で渡された置き場（返さない）
-static heap_chunk_t chunks[SGX_HEAP_MAX_CHUNKS];
-static uint32_t heap_total, heap_free_bytes, heap_peak, heap_in_use;
-static uint32_t heap_min_bytes = SGNANO_HEAP_MIN;
-uint32_t sgx_heap_bytes;
-// 【2026-11-06】malloc / free / realloc は SGX のミューテックスで守る。POV-Ray のように同じ優先度のタスクが時間で切り替わると、
-// 守らなければヒープの鎖が壊れる。ミューテックスは最初の malloc で作る（その時点でタスクが 1 つだけなら取り合わない）。
-// 作れなければ守らずに続ける（タスクを作らないプログラムなら困らない）
-// 【2026-11-24】Core 0 サブタスク（ABI 5.19）と Core 1 RTOS タスクの両方から malloc / free できるよう、
-// SRAM 上のスピンロック（sgx_sram_locks[0]）で排他する。64 回スピンしたら 50µs 譲り、Core 1 内の優先度逆転を防ぐ。
-// [0] heap, [1] compat boost::thread glock, [2] __cxa_get_globals
+#include "sgx_heap_abi.h"
+static sgx_heap_t heap;
+uint32_t sgx_heap_bytes; // いま確保してある合計（見るだけ）
+// SRAM の印（Core 0 のサブタスクとも取り合うため）。[0] heap, [1] compat boost::thread glock, [2] __cxa_get_globals
 volatile uint8_t *sgx_sram_locks;
-static sgx_mutex_t *heap_mx;
-static bool heap_mx_tried;
-static inline bool sgx_on_core0(void) {
-    return ((((sgx && (sgx->size >=
-                       (offsetof(sgx_api_t, core_id) + sizeof sgx->core_id))) &&
-              sgx->core_id) &&
-             (sgx->core_id() == 0u)));
-}
-static void heap_lock(void) {
-    volatile uint8_t *lk = sgx_sram_locks;
-    if (lk) {
-        unsigned spins = 0;
-        while ((__atomic_exchange_n((&lk[0]), 1u, __ATOMIC_ACQUIRE) != 0u)) {
-            if (((++spins) >= 64u)) {
-                spins = 0;
-                sgx->sleep_us(50u);
-            }
-        }
-        return;
-    }
-    if (((!heap_mx) && (!heap_mx_tried))) {
-        heap_mx_tried = true;
-        heap_mx = sgx->mutex_new();
-    }
-    if (heap_mx)
-        (void)sgx->mutex_lock(heap_mx, SGX_WAIT_FOREVER);
-}
-static void heap_unlock(void) {
-    volatile uint8_t *lk = sgx_sram_locks;
-    if (lk) {
-        __atomic_store_n((&lk[0]), 0u, __ATOMIC_RELEASE);
-        return;
-    }
-    if (heap_mx)
-        sgx->mutex_unlock(heap_mx);
-}
-
-// 空きの数え直し（全部の塊をたどる）。ふだんは malloc / free が heap_free_bytes を差分で直す（2026-11-06: 毎回たどっていて、
-// 余りのページ 1.8MB を足した POV-Ray では malloc が core1 の時間の 2 割を使っていた）。塊を返したときだけ呼ぶ
-static void heap_stats(void) {
-    uint32_t fr = 0;
-    for (unsigned c = 0; (c < SGX_HEAP_MAX_CHUNKS); (c++)) {
-        if ((!chunks[c].mem))
-            continue;
-        uint8_t *p = chunks[c].mem;
-        const uint8_t *end = ((p + chunks[c].size));
-        while ((p < end)) {
-            const blk_t *b = (const blk_t *)p;
-            if (((b->size < sizeof(blk_t)) || (b->size > (uint32_t)(end - p))))
-                break;
-            if ((!b->used))
-                fr += ((b->size - sizeof(blk_t)));
-            p += b->size;
-        }
-    }
-    heap_free_bytes = fr;
-    sgx_heap_bytes = heap_total;
-}
-static bool heap_add(uint32_t bytes) {
-    if (sgx_on_core0())
-        return false;
-    bytes =
-        ((((bytes + SGNANO_HEAP_CHUNK) - 1u) & (~(SGNANO_HEAP_CHUNK - 1u))));
-    if ((bytes < SGNANO_HEAP_CHUNK))
-        bytes = SGNANO_HEAP_CHUNK;
-    if (((bytes > SGNANO_HEAP_MAX) || (heap_total > (SGNANO_HEAP_MAX - bytes))))
-        return false;
-    for (unsigned c = 0; (c < SGX_HEAP_MAX_CHUNKS); (c++)) {
-        if (chunks[c].mem)
-            continue;
-        uint8_t *mem = sgx->psram_alloc(bytes, 8);
-        if ((!mem))
-            return false;
-        ((blk_t *)mem)->size = bytes;
-        ((blk_t *)mem)->used = 0;
-        chunks[c].mem = mem;
-        chunks[c].size = bytes;
-        chunks[c].used_blocks = 0;
-        chunks[c].fixed = false;
-        heap_total += bytes;
-        heap_free_bytes += ((bytes - (uint32_t)sizeof(blk_t)));
-        sgx_heap_bytes = heap_total;
-        return true;
-    }
-    return false;
-}
-static bool heap_up(void) {
-    if (heap_total)
-        return true;
-    while ((heap_total < heap_min_bytes))
-        if ((!heap_add(SGNANO_HEAP_CHUNK)))
-            return false;
-    return true;
-}
-static uint32_t heap_reserve_unlocked(uint32_t bytes);
-uint32_t sgx_heap_reserve(uint32_t bytes) {
-    heap_lock();
-    const uint32_t r = heap_reserve_unlocked(bytes);
-    heap_unlock();
-    return r;
-}
-static uint32_t heap_reserve_unlocked(uint32_t bytes) {
-    if ((bytes < SGNANO_HEAP_MIN))
-        bytes = SGNANO_HEAP_MIN;
-    if ((bytes > SGNANO_HEAP_MAX))
-        bytes = SGNANO_HEAP_MAX;
-    if ((bytes > heap_min_bytes))
-        heap_min_bytes = bytes;
-    if ((!heap_up()))
-        return heap_total;
-    while ((heap_total < heap_min_bytes))
-        if ((!heap_add(SGNANO_HEAP_CHUNK)))
-            break;
-    return (((heap_total < heap_min_bytes) ? heap_total : heap_min_bytes));
-}
-static void heap_shrink(void) {
-    if (sgx_on_core0())
-        return;
-    while (((heap_total > heap_min_bytes) &&
-            ((heap_total - heap_in_use) >= SGNANO_HEAP_HIGH))) {
-        int pick = -1;
-        for (unsigned c = 0; (c < SGX_HEAP_MAX_CHUNKS); (c++)) {
-            if ((((!chunks[c].mem) || chunks[c].used_blocks) ||
-                 chunks[c].fixed))
-                continue;
-            if (((heap_total - chunks[c].size) < heap_min_bytes))
-                continue;
-            if ((pick < 0))
-                pick = (int)c;
-            if ((chunks[c].size == SGNANO_HEAP_CHUNK)) {
-                pick = (int)c;
-                break;
-            }
-        }
-        if ((pick < 0))
-            break;
-        sgx->psram_free(chunks[pick].mem);
-        heap_total -= chunks[pick].size;
-        chunks[pick].mem = NULL;
-        chunks[pick].size = 0;
-        heap_stats();
-    }
-}
-// 前もって伸ばす（空きが SGNANO_HEAP_LOW を切ったとき）のに失敗したら、0.5 秒は前もって伸ばさない（2026-11-06）。PSRAM が尽きると
-// malloc のたびにファームの psram_alloc が断って UART に知らせを書き（1 回 約 1ms）、POV-Ray の受け手のタスクが 1 秒に 9 ブロックまで遅くなった。
-// 入る空きが本当に無いときは今までどおり毎回伸ばしてみる（足りないのに NULL を返さない）
-static uint32_t heap_grow_fail_ms;
-static bool heap_grow_ahead(void) {
-    if (sgx_on_core0())
-        return false;
-    if ((heap_grow_fail_ms && ((sgx->ms() - heap_grow_fail_ms) < 500u)))
-        return false;
-    if (heap_add(SGNANO_HEAP_CHUNK)) {
-        heap_grow_fail_ms = 0;
-        return true;
-    }
-    heap_grow_fail_ms = ((sgx->ms() | 1u));
-    return false;
-}
-static void *malloc_unlocked(size_t n) {
-    if (((!heap_up()) || (n > 0x7FFFFFF0u))) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    const uint32_t need = (((((uint32_t)n + sizeof(blk_t)) + 7u) & (~7u)));
-    while ((heap_free_bytes < SGNANO_HEAP_LOW))
-        if ((!heap_grow_ahead()))
-            break;
-    for (;;) {
-        for (unsigned c = 0; (c < SGX_HEAP_MAX_CHUNKS); (c++)) {
-            if ((!chunks[c].mem))
-                continue;
-            uint8_t *p = chunks[c].mem;
-            const uint8_t *end = ((p + chunks[c].size));
-            while ((p < end)) {
-                blk_t *b = (blk_t *)p;
-                if (((b->size < sizeof(blk_t)) ||
-                     (b->size > (uint32_t)(end - p))))
-                    break;
-                if (b->used) {
-                    p += b->size;
-                    continue;
-                }
-                while ((((p + b->size) < end) &&
-                        (!((blk_t *)(p + b->size))->used))) {
-                    b->size += ((blk_t *)(p + b->size))->size;
-                    heap_free_bytes += (uint32_t)sizeof(blk_t);
-                } // うしろの空きとつなぐ
-                if ((b->size < need)) {
-                    p += b->size;
-                    continue;
-                }
-                if (((b->size - need) >= 32u)) {
-                    blk_t *r = (blk_t *)(p + need);
-                    r->size = ((b->size - need));
-                    r->used = 0;
-                    b->size = need;
-                    heap_free_bytes -= need;
-                } else
-                    heap_free_bytes -= ((b->size - (uint32_t)sizeof(blk_t)));
-                b->used = 1;
-                chunks[c].used_blocks++;
-                heap_in_use += b->size;
-                if ((heap_in_use > heap_peak))
-                    heap_peak = heap_in_use;
-                if ((heap_free_bytes < SGNANO_HEAP_LOW))
-                    (void)heap_grow_ahead();
-                return ((p + sizeof(blk_t)));
-            }
-        }
-        const uint32_t add =
-            (((need > SGNANO_HEAP_CHUNK) ? need : SGNANO_HEAP_CHUNK));
-        if ((!heap_add(add))) {
-            errno = ENOMEM;
-            return NULL;
-        }
-    }
-}
-static void free_unlocked(void *q) {
-    if ((!q))
-        return;
-    blk_t *b = (blk_t *)((uint8_t *)q - sizeof(blk_t));
-    for (unsigned c = 0; (c < SGX_HEAP_MAX_CHUNKS); (c++)) {
-        if ((!chunks[c].mem))
-            continue;
-        uint8_t *mem = chunks[c].mem;
-        const uint8_t *end = ((mem + chunks[c].size));
-        if ((((uint8_t *)b < mem) || ((uint8_t *)b >= end)))
-            continue;
-        const uint32_t sz = b->size;
-        b->used = 0;
-        if (chunks[c].used_blocks)
-            chunks[c].used_blocks--;
-        heap_in_use -= sz;
-        heap_free_bytes += ((sz - (uint32_t)sizeof(blk_t)));
-        heap_shrink();
-        return;
-    }
-}
-// 【2026-11-06】memset は volatile な関数ポインタ越しに呼ぶ。GCC は「malloc のあとの memset(0)」を calloc に置き換えるので、
-// そのまま書くと calloc が自分を末尾で呼び続けて止まらなかった（sgnano_povray が実機で見つけた。-fno-builtin-calloc では止まらない）
-// 切り分け用（2026-11-06）: sgx_heap_trace_min を 0 より大きくすると、その大きさ以上の malloc を呼び出しの道筋つきでログへ出す
-// （C++ のプログラムなら巻き戻しの表から番地を拾う。番地は像の頭からの位置で出すので、nm の値と比べられる）
+// 切り分け用（2026-11-06）: 0 より大きくすると、その大きさ以上の malloc を呼び出しの道筋つきでログへ出す
 uint32_t sgx_heap_trace_min;
-#include <unwind.h>
-extern char __sgx_image_size[];
-struct heap_bt {
-    uintptr_t pc[8];
-    unsigned n;
-};
-static _Unwind_Reason_Code heap_bt_cb(struct _Unwind_Context *c, void *a) {
-    struct heap_bt *b = a;
-    if ((b->n >= 8u))
-        return _URC_END_OF_STACK;
-    b->pc[(b->n++)] = (uintptr_t)_Unwind_GetIP(c);
-    return _URC_NO_REASON;
-}
 extern const sgx_header_t sgx_header;
-static void heap_trace(size_t n, void *p) {
-    struct heap_bt b;
-    b.n = 0;
-    (void)_Unwind_Backtrace(heap_bt_cb, (&b));
-    const uintptr_t base = (uintptr_t)(&sgx_header);
-    char line[200];
-    int k = snprintf(line, sizeof line,
-                     "[heap] malloc %lu -> %p in use %lu:", (unsigned long)n, p,
-                     (unsigned long)heap_in_use);
-    for (unsigned i = 0;
-         (((i < b.n) && (k > 0)) && (k < ((int)sizeof line - 12))); (i++))
-        k += snprintf((line + k), (sizeof line - (size_t)k), " %lx",
-                      (unsigned long)(b.pc[i] - base));
-    if (((k > 0) && (k < ((int)sizeof line - 1)))) {
-        line[(k++)] = '\n';
-        sgx->log(line, (unsigned)k);
+// 呼び出しの道筋は sgx_heap_bt.c（巻き戻しの表を読む）を一緒に組んだときだけ（2026-12-18）。ここで
+// _Unwind_Backtrace を呼ぶと、malloc を使うすべての SGX に libgcc の巻き戻し（約 4KB）が入った
+__attribute__((weak)) unsigned sgx_heap_backtrace(uintptr_t *pc, unsigned max);
+static sgx_heap_t *heap_get(void) {
+    heap.api = sgx;
+    heap.lock = sgx_sram_locks;
+    heap.trace_min = sgx_heap_trace_min;
+    if ((!heap.struct_size)) {
+        heap.backtrace = sgx_heap_backtrace;
+        heap.image_base = (uintptr_t)(&sgx_header);
+        heap.struct_size = sizeof heap;
     }
-}
-// ---- 小さい確保の速い道（2026-11-07）----
-// 頭も入れて 512 バイトまでは、16 バイトごとの大きさの組（32 組）に分け、返されたものを組ごとの鎖に積んで次に使う。
-// 新しいものは 16KB の塊（下の malloc_unlocked から取る）を頭から切り出す。塊は返さない（組の鎖に戻るだけ）。
-// それより大きいものは今までの道（塊の頭から探す）。POV-Ray は小さな確保が非常に多く（ホストで 1 枚に 270 万回）、
-// 余りのページ 1.8MB をヒープに足すと頭から探す道が数千の塊をたどり、core1 の時間の 7 割が malloc だった
-#define SM_STEP 16u
-#define SM_MAX 512u
-#define SM_SLAB (16u * 1024u)
-#define SM_USED 3u // blk_t.used: 小さい道で使っている（今までの道は 1 / 0）
-#define SM_FREE 5u // 小さい道で返されて鎖にいる
-static blk_t *sm_list[SM_MAX / SM_STEP];
-static uint8_t *sm_cur;
-static uint32_t sm_left;
-uint32_t sgx_heap_small_live, sgx_heap_small_cached,
-    sgx_heap_small_slabs; // 切り分け用: 小さい道で使っている・鎖にいるバイト数、取った塊の数
-static void *small_alloc(uint32_t need) {
-    const unsigned c = (((need / SM_STEP) - 1u));
-    blk_t *b = sm_list[c];
-    if (b) {
-        sm_list[c] = (*(blk_t **)(void *)(b + 1));
-        b->used = SM_USED;
-        sgx_heap_small_live += need;
-        sgx_heap_small_cached -= need;
-        return ((b + 1));
-    }
-    if ((sm_left < need)) {
-        uint8_t *slab = malloc_unlocked((SM_SLAB - sizeof(blk_t)));
-        if ((!slab))
-            return NULL;
-        sm_cur = slab;
-        sm_left = (((SM_SLAB - (uint32_t)sizeof(blk_t)) & (~(SM_STEP - 1u))));
-        sgx_heap_small_slabs++;
-    }
-    b = (blk_t *)(void *)sm_cur;
-    sm_cur += need;
-    sm_left -= need;
-    b->size = need;
-    b->used = SM_USED;
-    sgx_heap_small_live += need;
-    return ((b + 1));
+    return (&heap);
 }
 void *malloc(size_t n) {
-    const uint32_t need =
-        (((n <= SM_MAX)
-              ? (((((uint32_t)n + (uint32_t)sizeof(blk_t)) + SM_STEP) - 1u) &
-                 (~(SM_STEP - 1u)))
-              : 0u));
-    heap_lock();
-    void *p =
-        (((need && (need <= SM_MAX)) ? small_alloc(need) : malloc_unlocked(n)));
-    heap_unlock();
-    if ((sgx_heap_trace_min && (n >= sgx_heap_trace_min)))
-        heap_trace(n, p);
+    void *p = sgx_hf_malloc(heap_get(), n);
+    sgx_heap_bytes = heap.total;
+    if ((!p))
+        errno = ENOMEM;
     return p;
 }
 void free(void *q) {
     if ((!q))
         return;
-    blk_t *b = (blk_t *)((uint8_t *)q - sizeof(blk_t));
-    heap_lock();
-    if ((b->used == SM_USED)) { // 小さい道: 組の鎖に積む
-        const unsigned c = (((b->size / SM_STEP) - 1u));
-        b->used = SM_FREE;
-        sgx_heap_small_live -= b->size;
-        sgx_heap_small_cached += b->size;
-        *(blk_t **)(void *)(b + 1) = sm_list[c];
-        sm_list[c] = b;
-    } else
-        free_unlocked(q);
-    heap_unlock();
+    sgx_hf_free(heap_get(), q);
+    sgx_heap_bytes = heap.total;
+}
+void *realloc(void *q, size_t n) {
+    void *p = sgx_hf_realloc(heap_get(), q, n);
+    sgx_heap_bytes = heap.total;
+    if (((!p) && n))
+        errno = ENOMEM;
+    return p;
+}
+uint32_t sgx_heap_reserve(uint32_t bytes) {
+    const uint32_t r = sgx_hf_reserve(heap_get(), bytes);
+    sgx_heap_bytes = heap.total;
+    return r;
 }
 // 置き場をヒープに足す（2026-11-06）。fb_lend_spare で借りた FB のページなど、プログラムの終わりまで持つものに使う。
 // 返さないので、終わる前に元へ返す（fb_return など）ときはその前に使い終えること。8 バイトに揃えて使う
 int sgx_heap_add_region(void *p, uint32_t bytes) {
-    uint8_t *m = (uint8_t *)(((uintptr_t)p + 7u) & (~(uintptr_t)7u));
-    if (((!p) || (bytes < ((uint32_t)(m - (uint8_t *)p) + 256u))))
-        return -1;
-    bytes = (((bytes - (uint32_t)(m - (uint8_t *)p)) & (~7u)));
-    heap_lock();
-    int rc = -1;
-    for (unsigned c = 0; (c < SGX_HEAP_MAX_CHUNKS); (c++)) {
-        if (chunks[c].mem)
-            continue;
-        ((blk_t *)m)->size = bytes;
-        ((blk_t *)m)->used = 0;
-        chunks[c].mem = m;
-        chunks[c].size = bytes;
-        chunks[c].used_blocks = 0;
-        chunks[c].fixed = true;
-        heap_total += bytes;
-        heap_free_bytes += ((bytes - (uint32_t)sizeof(blk_t)));
-        sgx_heap_bytes = heap_total;
-        rc = 0;
-        break;
-    }
-    heap_unlock();
+    const int rc = sgx_hf_add_region(heap_get(), p, bytes);
+    sgx_heap_bytes = heap.total;
     return rc;
 }
+// 【2026-11-06】memset は volatile な関数ポインタ越しに呼ぶ。GCC は「malloc のあとの memset(0)」を calloc に置き換えるので、
+// そのまま書くと calloc が自分を末尾で呼び続けて止まらなかった（sgnano_povray が実機で見つけた。-fno-builtin-calloc では止まらない）
 static void *(*volatile const calloc_memset)(void *, int, size_t) = memset;
 void *calloc(size_t a, size_t b) {
     if ((a && (b > (SIZE_MAX / a)))) {
@@ -533,35 +194,17 @@ void *calloc(size_t a, size_t b) {
         calloc_memset(p, 0, (a * b));
     return p;
 }
-void *realloc(void *q, size_t n) {
-    if ((!q))
-        return malloc(n);
-    if ((!n)) {
-        free(q);
-        return NULL;
-    }
-    const blk_t *b = (const blk_t *)((uint8_t *)q - sizeof(blk_t));
-    const size_t old = ((b->size - sizeof(blk_t)));
-    if ((old >= n))
-        return q;
-    void *p = malloc(n);
-    if (p) {
-        memcpy(p, q, old);
-        free(q);
-    }
-    return p;
-}
 uint32_t sgx_heap_peak(void) {
-    return heap_peak;
+    return heap.peak;
 }
 uint32_t sgx_heap_total(void) {
-    return heap_total;
+    return heap.total;
 }
 uint32_t sgx_heap_free_bytes(void) {
-    return heap_free_bytes;
+    return heap.free_bytes;
 }
 uint32_t sgx_heap_min_bytes(void) {
-    return heap_min_bytes;
+    return (heap.min_bytes ? heap.min_bytes : SGNANO_HEAP_MIN);
 }
 
 // ---- 終わり ----
@@ -857,10 +500,60 @@ void *__dso_handle = (&__dso_handle);
 enum {
 #define SGX_DF(n) SGX_DF_N_##n,
 #include "sgx_dfuncs.inc"
+// ABI 5.49: C の関数も同じ表の続きで（sgx_cfuncs.inc）
+#define SGX_DFR(n) SGX_DF(n)
+#include "sgx_cfuncs.inc"
+#undef SGX_DFR
 #undef SGX_DF
     SGX_DF_COUNT
 };
 const void *const *__sgx_dtab;
+
+// 文字列から浮動小数点へ（ABI 5.48、2026-12-18）: --wrap（sgx.cmake）でファームの newlib の版へ。
+// 各 SGX が strtod・mprec・gdtoa（約 10KB）を持たないため。5.48 より前のファームはプログラムの
+// abi_minor で読み込みを断るので、表の口はいつもある
+struct _reent;
+double __wrap_strtod(const char *s, char **end);
+float __wrap_strtof(const char *s, char **end);
+double __wrap__strtod_r(struct _reent *r, const char *s, char **end);
+float __wrap__strtof_r(struct _reent *r, const char *s, char **end);
+double __wrap_strtod(const char *s, char **end) {
+    return sgx->strtod(s, end);
+}
+float __wrap_strtof(const char *s, char **end) {
+    return sgx->strtof(s, end);
+}
+double __wrap__strtod_r(struct _reent *r, const char *s, char **end) {
+    (void)r;
+    return sgx->strtod(s, end);
+}
+float __wrap__strtof_r(struct _reent *r, const char *s, char **end) {
+    (void)r;
+    return sgx->strtof(s, end);
+}
+// float から double への変換（2026-12-18）。表（sgx_dfuncs.inc）に無く、libgcc では倍精度の足し算と同じ
+// 部品（_arm_addsubdf3.o、約 900 B）にあるので、printf に float を渡すだけで足し算まで入っていた。
+// ビットの組み替えだけで済む（非正規化数は正規化し、NaN は静かな NaN にする。ホストの cast と 7,700 万通りで一致）
+uint64_t __aeabi_f2d(uint32_t f);
+uint64_t __extendsfdf2(uint32_t f) __attribute__((alias("__aeabi_f2d")));
+uint64_t __aeabi_f2d(uint32_t f) {
+    const uint64_t s = ((uint64_t)(f >> 31)) << 63;
+    int e = (int)((f >> 23) & 0xFFu);
+    uint32_t m = f & 0x7FFFFFu;
+    if ((e == 0xFF)) {
+        return (((s | 0x7FF0000000000000ull) | ((uint64_t)m << 29)) |
+                (m ? 0x0008000000000000ull : 0u));
+    }
+    if ((e == 0)) {
+        if ((!m))
+            return s;
+        const int sh = (__builtin_clz(m) - 8);
+        m = ((m << sh) & 0x7FFFFFu);
+        e = (1 - sh);
+    }
+    return ((s | ((uint64_t)(e + 896) << 52)) | ((uint64_t)m << 29));
+}
+
 void sgx_libc_init(const sgx_api_t *api) {
     __sgx_dtab = 0;
     if (((((api->abi_major >= 2u) || (api->abi_minor >= 1u)) &&
@@ -872,6 +565,8 @@ void sgx_libc_init(const sgx_api_t *api) {
         if ((t && (n >= SGX_DF_COUNT)))
             __sgx_dtab = t;
     }
+    if ((!__sgx_dtab)) // 下の memset も表を通る。止めるのは sgx_start
+        return;
     if (((!sgx_sram_locks) && api->sram_alloc)) {
         uint8_t *lk = (uint8_t *)api->sram_alloc(32u, 32u);
         if (lk) {

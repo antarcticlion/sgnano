@@ -13,6 +13,7 @@
 #include "filer/fstr.h"
 #include "filer/fshot.h"
 #include "filer/filer.h"
+#include "filer/filer_int.h"
 #include "filer/fjob.h"
 #include "filer/fcopy.h"
 #include "app/app.h"
@@ -206,7 +207,9 @@ bool fshot_start_ex(const char *cwd, bool silent, const char **why) {
     S->w = w;
     S->h = h;
     S->row = app_alloc((row_raw(w) + 3u), 4, "screen png row");
-    S->out = app_alloc_psram(png_len(w, h), 32, "screen png");
+    // 2026-12-18: 出力（約 900KB）は上の端から取る（取れなければ下から）。下の端から取ると、言語の
+    // ヒープ（Python は下から伸ばす）の行き先を塞ぎ、撮っている間に伸ばせず空きも細切れになった
+    S->out = app_alloc_psram_any(png_len(w, h), 32, "screen png");
     S->box = ((silent ? NULL
                       : app_alloc_psram_high(((BOX_W * BOX_H) * 8u), 4,
                                              "screen png box")));
@@ -294,6 +297,9 @@ static void cap_fail(const char *why) {
     render_cap_n = 0;
     S->ok = false;
     snprintf(S->text, sizeof S->text, "screen -> PNG: %s", why);
+    // 遠隔の SHOT は頼んだ時点で OK を返すので、失敗の理由をログにも残す（2026-12-18。
+    // アプリ時間なので printf せず fio_log に溜める）
+    fio_log(S->text);
     S->st = S_DONE;
     S->dirty = true;
 }
@@ -411,6 +417,9 @@ void fshot_work(void) {
     else
         snprintf(S->text, sizeof S->text, "screen -> PNG: saved %s (%lu KB)",
                  S->name, (unsigned long)(S->pos / 1024u));
+    // 遠隔の SHOT は頼んだ時点で OK を返すので、結果をログにも残す（2026-12-18。
+    // 開始後の長い仕事なので直接出してよい）
+    printf("[shot] %s\n", S->text);
     S->st = S_DONE;
     S->dirty = true;
 }

@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME ar / as (Seapáini
 ui	IME の言語（日本語 / English / 한국어）	Teanga GS (Seapáinis / Béarla / Cóiréis)
 ui	ひらがな / カタカナで確定	Tiomantas mar hiragana / katakana
 ui	エディタのヘルプ	Cabhair an eagarthóra
-ui	シェル	Bhlaosc
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (fothacar csh. scoir / Ctrl-D le filleadh, liostaíonn cuidigh na horduithe)
 ui	一覧と移動	Liosta agus bogadh
 ui	ファイルの操作	Oibríochtaí comhaid
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Mar
 msg.phrase	12 Quit	12 Scoir
 msg.phrase	3 Save	3 Sábh
 msg.phrase	Version %s	Leagan %s
+ui	起動後の画面	Scáileán tosaithe
+ui	ファイラー	Bainisteoir comhad

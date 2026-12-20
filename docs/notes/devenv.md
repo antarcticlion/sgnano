@@ -2447,3 +2447,22 @@ BIOS** に相当する。このコードは **BIOS ROM からではなく、DOS/
 - **マウス**: 操作で終了する。PC-98 バスマウス（IRQ 13）と
   ゲストの PS/2（`[mouse] intno=6`）の不一致が疑わしい。次は
   `.e98` を `mouse=off` にして画面を切り分け、PS/2 を実装する。
+
+## 2026-12-19 デバッグプローブが 2 台のとき
+
+2 台目のプローブ（別の基板）がつながると、OpenOCD がそちらを開き、`check_cores.sh` が NG になった。書き込みの道具も同じで、
+別の基板へ書くおそれがあった（今回は読んだだけで、書いていない）。
+
+- `scripts/probe.cfg` を足した。コンソールの口（`SGNANO_TTY`、既定 `/dev/ttyACM0`）と同じ USB のシリアルのプローブだけを開く。
+  `SGNANO_PROBE=<シリアル>` でも指名できる。口が無く 2 台以上あるときは止まる。
+- `flash_swd.sh`・`flash_chunks.sh`・`check_cores.sh`・`test_device.py` など、プローブを開く 10 本はこれを読む。手で OpenOCD を打つときも
+  `-f interface/cmsis-dap.cfg` の代わりに `-f scripts/probe.cfg` を使う。
+- `ttyACM` の番号はつなぎ直すと入れ替わることがある。怪しいときは遠隔の `PING` で、どちらが sgnano かを確かめる。
+
+## 2026-12-19 デバッグプローブだけが USB で応えなくなったとき
+
+書き込みの途中で OpenOCD が進まなくなり、止めたあとも `CMSIS-DAP command CMD_INFO failed` が続いた（`lsusb` には出る）。
+基板ではなくプローブの側。そのプローブの USB デバイスへ `USBDEVFS_RESET`（ioctl 0x5514）を送り、もう 1 度書き込んだら戻った。
+抜き差しは要らない。プローブが 2 台あるので、`/sys/bus/usb/devices/*/serial` で見分けてから送る。**戻ると `/dev/ttyACMn` の
+番号が変わることがある**（ttyACM1 -> ttyACM2）。`timeout` で書き込みのスクリプトを止めると OpenOCD だけが残るので、
+残っていないかも見る。

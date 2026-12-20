@@ -117,6 +117,9 @@ SW = [
     # 【2026-11-16 ユーザー指示】起動バナーの星のオブジェクトは、サブプロジェクト sgnano_remote のアイコンの絵
     # （resources/icons/sgnano_remote_{64,32,16}.png）を回したもの（scripts/make_banner_objs.py -> src/app/banner_objs.inc）
     ('sgnano_remote', 'star icon artwork for the boot banner objects', 'MIT', lambda: read(os.path.join(REMOTE, 'LICENSE'))),
+    # 2026-12-18: FreeBSD libc iconv（Citrus Project 由来。A:/bin/iconv.sgx・SGX SDK・sgcc 内蔵 <iconv.h>）
+    ('FreeBSD libc iconv (Citrus Project)', 'character encoding conversion (iconv command, SGX SDK library, sgcc built-in <iconv.h>)', 'BSD-2-Clause / BSD-3-Clause',
+     lambda: read(os.path.join(ROOT, 'sdk/sgx/ICONV_LICENSES.txt'))),
 ]
 
 def c_str(t):

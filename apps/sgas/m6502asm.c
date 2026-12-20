@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "m6502asm.h"
+#include "sgas_obj.h"
+#include "sgas_pp.h"
 
 #define M6502_NAME_MAX 128
 #define CPM_LOAD_BASE 0x0200u
@@ -222,8 +224,8 @@ static const op_entry_t k_ops[] = {
 };
 
 // ---- シンボル・式・項目 ----
-typedef enum { SYM_UNDEF = 0, SYM_ZP, SYM_BSS, SYM_TEXT, SYM_EQU } sym_kind_t;
-typedef enum { EK_CONST = 0, EK_ZP, EK_BSS, EK_TEXT } ekind_t;
+typedef enum { SYM_UNDEF = 0, SYM_ZP, SYM_BSS, SYM_TEXT, SYM_EQU, SYM_EXT } sym_kind_t;
+typedef enum { EK_CONST = 0, EK_ZP, EK_BSS, EK_TEXT, EK_EXT } ekind_t;
 
 typedef struct {
     char *name;
@@ -330,6 +332,10 @@ typedef struct {
     int n_zp, cap_zp;
     uint32_t *mem_sites;
     int n_mem, cap_mem;
+
+    sgas_obj_t *obj; // -c のとき
+    int ext_sym;     // 直前に解いた EK_EXT の記号
+    uint32_t align;
 } ctx_t;
 
 static void m6502_err(ctx_t *c, int line, const char *fmt, ...) {
@@ -512,6 +518,12 @@ static bool sym_resolve_base(ctx_t *c, int sid, int line, ekind_t *kind,
         if (s->kind == SYM_BSS) {
             *kind = EK_BSS;
             *val = acc + s->value;
+            return true;
+        }
+        if (s->kind == SYM_EXT) { // -c: よそで定義される名前
+            *kind = EK_EXT;
+            *val = acc;
+            c->ext_sym = cur;
             return true;
         }
         if (s->kind == SYM_TEXT) {
@@ -1604,6 +1616,11 @@ static void handle_directive(ctx_t *c, const char *name, char *rest, int line) {
             free_list(list, n);
             return;
         }
+        if (is_zp && c->obj) {
+            m6502_err(c, line, ".zp cannot be used with -c (use __zp_tmp, __zp_tmp2, __zp_ptr)");
+            free_list(list, n);
+            return;
+        }
         if (is_zp) {
             if (c->zp_usage + (uint32_t)sz > 255u) {
                 m6502_err(c, line, "zero-page usage exceeds 255 bytes");
@@ -1672,7 +1689,8 @@ static void handle_directive(ctx_t *c, const char *name, char *rest, int line) {
     }
     if (ci_eq(d, "text") || ci_eq(d, "data") || ci_eq(d, "rodata") ||
         ci_eq(d, "code") || ci_eq(d, "global") || ci_eq(d, "globl") ||
-        ci_eq(d, "section")) {
+        ci_eq(d, "extern") || ci_eq(d, "section")) {
+        if (c->obj && (ci_eq(d, "global") || ci_eq(d, "globl"))) sgas_obj_global(c->obj, rest);
         // 単一のフラットなイメージなので印だけ（何もしない）
         return;
     }
@@ -1948,7 +1966,7 @@ static void finalize_items(ctx_t *c) {
                 return;
             }
             if (!expr_resolve(c, &in->expr, 0, it->line, &kind, &v)) return;
-            if (kind != EK_TEXT) {
+            if (kind != EK_TEXT && kind != EK_EXT) {
                 m6502_err(c, it->line, "branch target must be a text label");
                 return;
             }
@@ -1966,6 +1984,7 @@ static int64_t branch_delta(ctx_t *c, item_t *it) {
     ekind_t kind = EK_CONST;
     int64_t target = 0;
     if (!expr_resolve(c, &in->expr, it->addr, it->line, &kind, &target)) return 0;
+    if (kind == EK_EXT) return 0x10000; // 長い形のまま
     if (kind != EK_TEXT) {
         m6502_err(c, it->line, "branch target must be a text label");
         return 0;
@@ -2079,7 +2098,8 @@ static bool layout(ctx_t *c) {
     } else {
         text_end = c->base_origin;
     }
-    if (c->raw) c->bss_base = text_end;
+    if (c->obj) c->bss_base = 0u; // 別の節
+    else if (c->raw) c->bss_base = text_end;
     else c->bss_base = text_end + CPM_PBLOCK_SIZE;
     return true;
 }
@@ -2100,6 +2120,13 @@ static void site_add(uint32_t **arr, int *n, int *cap, uint32_t off, int line,
         }
         (*arr)[(*n)++] = off;
     }
+}
+
+// -c: 今の位置 off の欄に、番地（kind と値）の再配置を 1 つ足す
+static void obj_ref(ctx_t *c, uint32_t off, uint32_t type, ekind_t kind, int64_t val) {
+    const char *nm = (kind == EK_EXT) ? c->syms[c->ext_sym].name
+                                      : ((kind == EK_BSS) ? "$bss" : "$text");
+    sgas_obj_reloc(c->obj, off, type, nm, (int32_t)val);
 }
 
 static int cmp_u32(const void *a, const void *b) {
@@ -2147,6 +2174,12 @@ static uint32_t emit_expr8(ctx_t *c, buf_t *b, const expr_t *e, uint32_t pc,
             outv = (uint32_t)val & 0xFFu;
             add_zp = true;
         }
+    } else if (c->obj) {
+        if (e->pp == PP_NONE) {
+            m6502_err(c, line, "address symbol needs < or > in an 8-bit value");
+            return 0;
+        }
+        obj_ref(c, b->len, (e->pp == PP_HI) ? SGAS_R_6502_HI : SGAS_R_6502_LO, kind, val);
     } else if (kind == EK_TEXT || kind == EK_BSS) {
         if (e->pp == PP_HI) {
             outv = ((uint32_t)val >> 8) & 0xFFu;
@@ -2172,6 +2205,13 @@ static uint32_t emit_expr16(ctx_t *c, buf_t *b, const expr_t *e, uint32_t pc,
     if (!expr_resolve(c, e, pc, line, &kind, &val)) return 0;
     uint32_t outv = 0;
     bool add_zp = false, add_text = false;
+    if (c->obj && (kind == EK_TEXT || kind == EK_BSS || kind == EK_EXT)) {
+        obj_ref(c, b->len, (e->pp == PP_NONE) ? SGAS_R_6502_ABS16
+                           : ((e->pp == PP_HI) ? SGAS_R_6502_HI : SGAS_R_6502_LO), kind, val);
+        buf8(b, 0);
+        buf8(b, 0);
+        return b->len;
+    }
     if (e->pp != PP_NONE) {
         uint32_t v8 = expr_apply_pp(e->pp, val);
         if (kind == EK_TEXT || kind == EK_BSS) {
@@ -2269,9 +2309,28 @@ static bool emit_item(ctx_t *c, buf_t *b, item_t *it, uint32_t *pc_io) {
             int64_t target = 0;
             if (!expr_resolve(c, &in->expr, it->addr, it->line, &kind, &target))
                 return false;
-            if (kind != EK_TEXT) {
+            if (kind != EK_TEXT && kind != EK_EXT) {
                 m6502_err(c, it->line, "branch target must be a text label");
                 return false;
+            }
+            if (c->obj && in->long_form) { // 番地は再配置で入れる
+                if (in->opcode != 0x80) {
+                    buf8(b, (uint8_t)(in->opcode ^ 0x20u));
+                    buf8(b, 0x03);
+                }
+                buf8(b, 0x4C);
+                obj_ref(c, b->len, SGAS_R_6502_ABS16, kind, target);
+                buf8(b, 0);
+                buf8(b, 0);
+                pc += (in->opcode == 0x80) ? 3u : 5u;
+                break;
+            }
+            if (kind == EK_EXT) {
+                obj_ref(c, b->len + 1u, SGAS_R_6502_BR8, kind, target);
+                buf8(b, in->opcode);
+                buf8(b, 0);
+                pc += 2;
+                break;
             }
             if (in->long_form) {
                 if (in->opcode == 0x80) {
@@ -2321,7 +2380,7 @@ static bool emit_item(ctx_t *c, buf_t *b, item_t *it, uint32_t *pc_io) {
             int64_t val = 0;
             if (!expr_resolve(c, &in->expr, it->addr, it->line, &kind, &val))
                 return false;
-            if (kind == EK_TEXT || kind == EK_BSS) {
+            if (kind == EK_TEXT || kind == EK_BSS || kind == EK_EXT) {
                 m6502_err(c, it->line, "zero-page operand must be a zero-page address");
                 return false;
             }
@@ -2386,7 +2445,7 @@ static void append_reloc_stream(buf_t *b, const uint32_t *sites, int n) {
 
 static bool emit_and_write(ctx_t *c, const char *out_path) {
     buf_t img = {0};
-    if (!c->raw) buf_zeros(&img, CPM_ENTRY_OFF);
+    if (!c->raw && !c->obj) buf_zeros(&img, CPM_ENTRY_OFF);
     uint32_t pc = c->base_origin;
     for (int i = 0; i < c->n_items && !c->has_error; i++) {
         item_t *it = &c->items[i];
@@ -2397,6 +2456,29 @@ static bool emit_and_write(ctx_t *c, const char *out_path) {
             return false;
         }
         if (!emit_item(c, &img, it, &pc)) break;
+    }
+    if (!c->has_error && c->obj) {
+        sgas_obj_t *o = c->obj;
+        sgas_obj_define(o, "$text", SGAS_SEC_TEXT, 0u, false);
+        sgas_obj_define(o, "$bss", SGAS_SEC_BSS, 0u, false);
+        for (int i = 0; i < c->n_zp; i++) // ゼロページの番地。値はそのまま、場所だけを知らせる
+            sgas_obj_reloc(o, c->zp_sites[i], SGAS_R_6502_ZP, "$text", 0);
+        for (int i = 0; i < c->n_syms; i++) {
+            const sym_t *s = &c->syms[i];
+            if (s->kind == SYM_EXT || s->kind == SYM_ZP) continue;
+            ekind_t k = EK_CONST;
+            int64_t v = 0;
+            if (!sym_resolve_base(c, i, s->line, &k, &v)) break;
+            if (k == EK_EXT || k == EK_ZP) continue; // よその名前の別名は出せない
+            sgas_obj_define(o, s->name,
+                            (k == EK_TEXT) ? SGAS_SEC_TEXT
+                                           : ((k == EK_BSS) ? SGAS_SEC_BSS : SGAS_SEC_ABS),
+                            (uint32_t)v, false);
+        }
+        bool done = !c->has_error && sgas_obj_write(o, img.data, img.len, c->align, c->bss_usage,
+                                                    out_path, c->errfn);
+        free(img.data);
+        return done;
     }
     if (!c->has_error) {
         if (!c->raw) {
@@ -2452,27 +2534,6 @@ static bool emit_and_write(ctx_t *c, const char *out_path) {
     return ok;
 }
 
-static char *read_whole_file(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) { fclose(fp); return NULL; }
-    for (;;) {
-        if (len + 4096 > cap) {
-            cap *= 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) { free(buf); fclose(fp); return NULL; }
-            buf = nb;
-        }
-        size_t got = fread(buf + len, 1, cap - len - 1, fp);
-        len += got;
-        if (got == 0) break;
-    }
-    fclose(fp);
-    buf[len] = '\0';
-    return buf;
-}
 
 static void parse_source(ctx_t *c, const char *src) {
     const char *p = src;
@@ -2506,12 +2567,14 @@ static void free_ctx(ctx_t *c) {
 }
 
 bool m6502asm_assemble_file(const char *in_path, const char *out_path,
-                            int cpu, bool raw, m6502asm_error_fn errfn) {
+                            int cpu, bool raw, bool obj, m6502asm_error_fn errfn) {
     if (cpu < M6502_CPU_6502 || cpu > M6502_CPU_65C02) {
         if (errfn) errfn("sgas: error: invalid 6502 CPU selection\n");
         return false;
     }
-    char *src = read_whole_file(in_path);
+    bool pp_reported = false;
+    char *src = sgas_pp_load(in_path, errfn, &pp_reported);
+    if (!src && pp_reported) return false;
     if (!src) {
         char msg[512];
         snprintf(msg, sizeof msg, "sgas: cannot open '%s'\n", in_path);
@@ -2525,10 +2588,28 @@ bool m6502asm_assemble_file(const char *in_path, const char *out_path,
     c.cpu = cpu;
     c.raw = raw;
     c.default_expand_long = true;
-    c.base_origin = raw ? 0u : CPM_ENTRY_OFF;
+    c.base_origin = (raw || obj) ? 0u : CPM_ENTRY_OFF;
+    c.align = 1u;
+    if (obj) {
+        c.raw = raw = false;
+        c.obj = sgas_obj_new(SGAS_EM_6502, (cpu == M6502_CPU_65C02) ? 1u : 0u, false);
+        if (!c.obj) m6502_err(&c, 0, "out of memory");
+        // ゼロページは sgcc の実行時が割り当て済みなので、関数の中で壊してよい作業場と
+        // 戻り値の場所を名前で渡す（target_6502.c の ZP_*）
+        static const struct { const char *name; int at; } k_zp[] = {
+            {"__zp_sp", 0}, {"__zp_fp", 2}, {"__zp_ptr", 4}, {"__zp_res", 6},
+            {"__zp_op", 10}, {"__zp_tmp", 14}, {"__zp_tmp2", 18}};
+        for (size_t i = 0; i < sizeof k_zp / sizeof k_zp[0]; i++) {
+            int id = sym_get_or_add(&c, k_zp[i].name, 0, false);
+            if (id < 0) break;
+            c.syms[id].kind = SYM_ZP;
+            c.syms[id].defined = true;
+            c.syms[id].value = k_zp[i].at;
+        }
+    }
 
     // CP/M-65 の頭の 4 番地（BDOS への JMP）は呼び出せるラベルとして預ける
-    if (!raw) {
+    if (!raw && !obj) {
         int id = sym_get_or_add(&c, "__bdos", 0, false);
         if (id >= 0) {
             c.syms[id].kind = SYM_TEXT;
@@ -2541,7 +2622,10 @@ bool m6502asm_assemble_file(const char *in_path, const char *out_path,
     if (!c.has_error) {
         // 参照したまま定義されていないシンボルを報告する
         for (int i = 0; i < c.n_syms; i++) {
-            if (!c.syms[i].defined) {
+            if (!c.syms[i].defined && c.obj) {
+                c.syms[i].defined = true;
+                c.syms[i].kind = SYM_EXT;
+            } else if (!c.syms[i].defined) {
                 m6502_err(&c, c.syms[i].line, "undefined symbol '%s'",
                           c.syms[i].name);
                 break;
@@ -2552,6 +2636,7 @@ bool m6502asm_assemble_file(const char *in_path, const char *out_path,
     if (!c.has_error) layout(&c);
     bool ok = false;
     if (!c.has_error) ok = emit_and_write(&c, out_path);
+    sgas_obj_free(c.obj);
     free_ctx(&c);
     free(src);
     return ok;

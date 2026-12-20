@@ -1,6 +1,6 @@
 # SGNANO SGX（C / C++）アプリ開発入門ガイド
 
-対象: sgnano α3 ファームウェア（SGX ABI 5.36、`sdk/sgx/` MIT ライセンス） / 作成日: 2026-12-05
+対象: sgnano α4 開発（`alpha4`、SGX ABI 5.47、`sdk/sgx/` MIT ライセンス） / 更新日: 2026-12-18
 
 本書は、C / C++ で sgnano 用のネイティブ実行ファイル（`.sgx`）を開発・ビルド・実機実行するための入門ガイドです。API の網羅的な定義は [sgx_abi.md](sgx_abi.md)（PDF 版 `sgx_abi.pdf`）を参照してください。
 
@@ -8,7 +8,7 @@
 
 ## 1. SGX の仕組みと `sdk/sgx/` の構成
 
-SGX（Sgnano Executable）は、RP2350B の PSRAM 上へ動的に読み込み・再配置して実行する位置独立バイナリ形式です。OS の機能は入口引数 `const sgx_api_t *api`（関数ポインタ表）経由で呼び出すため、ファームウェアを更新しても古い ABI で組んだ `.sgx` がそのまま動作します（現在 `SGX_ABI_MAJOR = 5`, `SGX_ABI_MINOR = 36`, 互換 `SGX_ABI_COMPAT_MAJOR = 4`）。
+SGX（Sgnano Executable）は、RP2350B の PSRAM 上へ動的に読み込み・再配置して実行する位置独立バイナリ形式です。OS の機能は入口引数 `const sgx_api_t *api`（関数ポインタ表）経由で呼び出すため、ファームウェアを更新しても古い ABI で組んだ `.sgx` がそのまま動作します（現在 `SGX_ABI_MAJOR = 5`, `SGX_ABI_MINOR = 47`, 互換 `SGX_ABI_COMPAT_MAJOR = 4`）。
 
 ### `sdk/sgx/` の主要ファイル
 
@@ -23,6 +23,10 @@ SGX（Sgnano Executable）は、RP2350B の PSRAM 上へ動的に読み込み・
 | `sdk/sgx/include/sgx_api.h` | 公開 ABI ヘッダ本体（定数・構造体・関数テーブル） |
 | `sdk/sgx/include/sgx_progress.h` | `run_context()` に応じて端末・ログ・`progress_box` を自動切替するヘッダ |
 | `sdk/sgx/include/sgx_overlay.h` | 4 MB 以上の大規模アプリ向けオーバーレイ API（ABI 4.1） |
+| `sdk/sgx/sgx_iconv.c` | POSIX iconv の C ライブラリ（FreeBSD libc iconv / Citrus Project 由来。UTF-8・ASCII・Shift_JIS・ISO-2022-JP・EUC-JP・UTF-16LE・UTF-16BE） |
+| `sdk/sgx/include/iconv.h` | iconv の公開ヘッダ（`iconv_open` / `iconv` / `iconv_close`） |
+| `sdk/sgx/iconv_tables.inc` | `scripts/gen_iconv_tables.py` が FreeBSD の JIS 変換表から作る差分圧縮の生成物 |
+| `sdk/sgx/ICONV_LICENSES.txt` | iconv 部品の著作権表示・BSD-2/3-Clause の条件・JIS 表の出所 |
 
 ---
 
@@ -135,3 +139,37 @@ Core 1 から最大 4 本まで Core 0 上の計算専用サブタスクを起�
 - **Core 0 から安全に呼べる API**: `core_id`, `task_alive`, `task_exit`, `task_self`, `stop_requested`, `yield`, `sleep_us`, `us`, `ms`, `utc_us`, `clock_set`, `random_seed`, `program_id`, `program_dir`, `program_path`, `vsnprintf`, `sem_give`（doorbell 経由で Core 1 を起床）, `double_funcs`。
 - **Core 0 から呼んではいけない API（Core 1 専用）**: ファイル I/O、端末出力、画面モード変更、`psram_alloc` / `sram_alloc`、`mutex_*` / `queue_*` / `sem_take`、`task_create` / `spawn`、ネットワーク。
 - **PSRAM 上の不可分命令に注意**: RP2350 の PSRAM 上では `LDREX`/`STREX` が成立しないため、`std::atomic` の CAS ループは使えません。計算バッファの確保・I/O は Core 1 で行い、Core 0 からの完了通知には `api->sem_give()` または Core 1 側の `api->task_join()` を使ってください。
+
+### 4.5 文字コード変換（iconv、`sdk/sgx/sgx_iconv.c`）
+
+`sdk/sgx/` には POSIX iconv の C ライブラリが入っています（2026-12-18）。FreeBSD libc iconv（Citrus Project 由来）の移植で、BSD-2-Clause / BSD-3-Clause です。著作権表示と条件、変換表の出所は `sdk/sgx/ICONV_LICENSES.txt` にあります。
+
+使うには `sgx_add_program` の `SOURCES` に `sdk/sgx/sgx_iconv.c` を足し、`sdk/sgx/include` をインクルードパスに含めて `<iconv.h>` を読込みます。
+
+```c
+#include <iconv.h>
+#include <string.h>
+
+iconv_t cd = iconv_open("Shift_JIS", "UTF-8");
+if (cd != (iconv_t)-1) {
+    char in[] = {0xE6, 0x97, 0xA5}; /* 日 */
+    char out[16];
+    char *ip = in;
+    size_t il = sizeof in;
+    char *op = out;
+    size_t ol = sizeof out;
+    if (iconv(cd, &ip, &il, &op, &ol) != (size_t)-1) {
+        size_t n = (size_t)(op - out);
+        /* out[0..n-1] を書き出す */
+    }
+    iconv_close(cd);
+}
+```
+
+- **対応する文字コード**: `UTF-8`・`ASCII`・`Shift_JIS`・`ISO-2022-JP`・`EUC-JP`・`UTF-16LE`・`UTF-16BE`。名前の大文字・小文字と `-` `_` の違いは無視します。
+- **戻り値と `errno`**: `iconv_open` は失敗で `(iconv_t)-1` を返します。`iconv()` は変換できない・不正な入力列で `EILSEQ`、入力が途中で終わった（不完全）状態で `EINVAL`、出力の置き場が足りない状態で `E2BIG` を入れ、`(size_t)-1` を返します。失敗後も未変換の入力と出力済みの位置は引数に反映されます。
+- **状態の操作**: `iconv(cd, NULL, NULL, &op, &ol)` でシフト状態を吐き出し（ISO-2022-JP の終わりの `ESC ( B` など）、`iconv(cd, NULL, NULL, NULL, NULL)` で初期状態へ戻します。
+- **UTF-16**: 復号のとき先頭に BOM があれば読み飛ばし、符号化のとき BOM は付けません。
+- **JIS の表**: FreeBSD の JIS 変換表を元にし、JIS X 0208:1978 / 1990 と JIS X 0212、半角カナ、ISO-2022-JP の ASCII / ローマ字切替を扱います。JIS X 0208:1990 の 0x213D は U+2014 に復号し、U+2015 は 0x213D に符号化します。Shift_JIS と EUC-JP の 0x5C・0x7E は U+00A5・U+203E に対応します。
+
+sgcc で M33 の `.sgx` を作るときは、sgcc の内蔵 `<iconv.h>` に同じ実装と表が埋め込まれるため、`sdk/sgx/include/iconv.h` と `sgx_iconv.c` を別に足す必要はありません（M33 以外のターゲットでは宣言だけで、実装はリンクされません）。

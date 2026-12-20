@@ -55,6 +55,39 @@ static int run_realpath(int argc, char **argv) {
 SU_MAIN(run_realpath)
 
 #elif defined(CMD_CAT)
+// 大きいファイルは少しずつ流す（2026-12-19。丸ごと読むと 4MB を越えるものが出せなかった）。
+// 開けなければ false（前からの道で）。途中で読めなければ *err
+static bool cat_big(const char *fn, bool *err) {
+    enum { STEP = 64 * 1024 };
+    if (strcmp(fn, "-") == 0) {
+        // パイプは続いた置き場に入りきらなくてよい
+        char *const in = (char *)su_alloc(STEP);
+        if (!in) return false;
+        int got = su_stdin_some(in, STEP);
+        if (got < 0) { su_free(in); return false; }
+        while ((got > 0) && !su_stop()) {
+            su_out(in, (uint32_t)got);
+            got = su_stdin_some(in, STEP);
+        }
+        su_free(in);
+        return true;
+    }
+    su_stat_t st;
+    if (!su_stat(fn, &st) || st.is_dir || (st.size < (8u * STEP))) return false;
+    su_ra_t *f = su_ra_open(fn);
+    if (!f) return false;
+    char *b = (char *)su_alloc(STEP);
+    if (!b) { su_ra_close(f); return false; }
+    for (uint32_t at = 0; (at < st.size) && !su_stop();) {
+        const uint32_t n = (((st.size - at) < STEP) ? (st.size - at) : STEP);
+        if (!su_ra_read(f, at, b, n)) { *err = true; break; }
+        su_out(b, n);
+        at += n;
+    }
+    su_free(b);
+    su_ra_close(f);
+    return true;
+}
 static int run_cat(int argc, char **argv) {
     bool num = false;
     int i = 1;
@@ -69,6 +102,11 @@ static int run_cat(int argc, char **argv) {
     int nf = (i < argc) ? (argc - i) : 1;
     for (int f = 0; f < nf && !su_stop(); f++) {
         const char *fn = (i < argc) ? argv[i + f] : "-";
+        bool err = false;
+        if (!num && cat_big(fn, &err)) {
+            if (err) { su_err("cat: cannot read "); su_err(fn); su_err("\n"); rc = 1; }
+            continue;
+        }
         uint32_t len = 0;
         char *b = su_read_arg(fn, &len);
         if (!b) { su_err("cat: cannot open "); su_err(fn); su_err("\n"); rc = 1; continue; }
@@ -93,24 +131,70 @@ static int run_cat(int argc, char **argv) {
 SU_MAIN(run_cat)
 
 #elif defined(CMD_CP)
+// 大きいファイルは少しずつ写す（2026-12-19。丸ごと読んでいたので、PSRAM の空きより大きい
+// 数 MB のファイルが写せなかった）。別の名前で作ってから入れ替えるので、途中で失敗しても元の
+// 行き先は残り、自分自身への写しでも壊れない。できなければ *tried を立てずに戻る
+#define CP_BIG (512u * 1024u)
+#define CP_STEP (64u * 1024u) // 書く位置と長さは 512 の倍数（終わりの端数はよい）
+static bool cp_big(const char *src, const char *dst, uint32_t size, bool *tried) {
+    char tmp[336];
+    snprintf(tmp, sizeof tmp, "%s.~new", dst);
+    *tried = false;
+    su_ra_t *in = su_ra_open(src);
+    if (!in) return false;
+    if (!su_ra_create(tmp, size)) { // S: など
+        su_ra_close(in);
+        return false;
+    }
+    *tried = true;
+    su_ra_t *out = su_ra_open(tmp);
+    char *b = (char *)su_alloc(CP_STEP);
+    bool ok = ((out != NULL) && (b != NULL));
+    for (uint32_t at = 0; ok && (at < size);) {
+        const uint32_t n = (((size - at) < CP_STEP) ? (size - at) : CP_STEP);
+        ok = (!su_stop() && su_ra_read(in, at, b, n) && su_ra_write(out, at, b, n));
+        at += n;
+    }
+    su_free(b);
+    if (out) su_ra_close(out);
+    su_ra_close(in);
+    su_stat_t st;
+    if (ok && su_stat(dst, &st)) ok = su_remove(dst); // 読み出し専用ならここで断られる
+    if (!ok) {
+        (void)su_remove(tmp);
+        return false;
+    }
+    return su_rename(tmp, dst);
+}
+
 static bool cp_one(const char *src, const char *dst, bool rec, uint32_t depth) {
-    if (depth > 32u || su_stop()) return false;
+    if (su_stop()) return false;
+    if (depth > 32u) { su_err("cp: too deep: "); su_err(src); su_err("\n"); return false; }
     su_stat_t st;
     if (!su_stat(src, &st)) { su_err("cp: cannot stat "); su_err(src); su_err("\n"); return false; }
     if (st.is_dir) {
         if (!rec) { su_err("cp: omitting directory "); su_err(src); su_err("\n"); return false; }
         su_mkdir(dst);
         su_list_t l = {0};
-        if (!su_list_dir(src, &l)) return false;
+        if (!su_list_dir(src, &l)) { su_err("cp: cannot read "); su_err(src); su_err("\n"); return false; }
         bool ok = true;
         for (uint32_t i = 0; i < l.n; i++) {
             char s2[320], d2[320];
-            snprintf(s2, sizeof s2, "%s/%s", src, l.v[i].name);
-            snprintf(d2, sizeof d2, "%s/%s", dst, l.v[i].name);
+            if (!su_join(s2, sizeof s2, src, l.v[i].name) || !su_join(d2, sizeof d2, dst, l.v[i].name)) {
+                su_err("cp: path too long: "); su_err(src); su_err("/"); su_err(l.v[i].name); su_err("\n");
+                ok = false;
+                continue;
+            }
             if (!cp_one(s2, d2, true, depth + 1u)) ok = false;
         }
         su_list_free(&l);
         return ok;
+    }
+    if (st.size >= CP_BIG) {
+        bool tried = false;
+        const bool done = cp_big(src, dst, st.size, &tried);
+        if (tried && !done) { su_err("cp: cannot write "); su_err(dst); su_err("\n"); }
+        if (tried) return done;
     }
     uint32_t len = 0;
     char *b = su_read_file(src, &len);
@@ -139,7 +223,11 @@ static int run_cp(int argc, char **argv) {
         if (dst_is_dir) {
             const char *bn = strrchr(argv[i], '/');
             bn = bn ? (bn + 1) : argv[i];
-            snprintf(out, sizeof out, "%s/%s", dst, bn);
+            if (!su_join(out, sizeof out, dst, bn)) {
+                su_err("cp: path too long: "); su_err(argv[i]); su_err("\n");
+                rc = 1;
+                continue;
+            }
         } else {
             snprintf(out, sizeof out, "%s", dst);
         }
@@ -189,13 +277,19 @@ static int run_mv(int argc, char **argv) {
     const char *dst = argv[argc - 1];
     su_stat_t dst_st;
     bool dst_is_dir = su_stat(dst, &dst_st) && dst_st.is_dir;
+    // 行き先がフォルダでないのに 2 つ以上を移すと、次々に上書きして最後の 1 つしか残らない（2026-12-19）
+    if (argc - i > 2 && !dst_is_dir) { su_err("mv: target is not a directory\n"); return 1; }
     int rc = 0;
     for (; i < argc - 1; i++) {
         char out[320];
         if (dst_is_dir) {
             const char *bn = strrchr(argv[i], '/');
             bn = bn ? (bn + 1) : argv[i];
-            snprintf(out, sizeof out, "%s/%s", dst, bn);
+            if (!su_join(out, sizeof out, dst, bn)) {
+                su_err("mv: path too long: "); su_err(argv[i]); su_err("\n");
+                rc = 1;
+                continue;
+            }
         } else {
             snprintf(out, sizeof out, "%s", dst);
         }
@@ -206,30 +300,31 @@ static int run_mv(int argc, char **argv) {
 SU_MAIN(run_mv)
 
 #elif defined(CMD_RM)
+// -f は「無いものを黙って飛ばす」だけ。消せなかったものは -f でも知らせて失敗を返す（2026-12-19。
+// 以前は消し残しがあっても成功を返した）。中身が残ったフォルダは消そうとしない
+static bool rm_err(const char *why, const char *path) {
+    su_err("rm: "); su_err(why); su_err(path); su_err("\n");
+    return false;
+}
 static bool rm_one(const char *path, bool rec, bool force, uint32_t depth) {
-    if (depth > 32u || su_stop()) return false;
+    if (su_stop()) return false;
+    if (depth > 32u) return rm_err("too deep: ", path);
     su_stat_t st;
-    if (!su_stat(path, &st)) {
-        if (!force) { su_err("rm: cannot remove "); su_err(path); su_err("\n"); return false; }
-        return true;
-    }
+    if (!su_stat(path, &st)) return force ? true : rm_err("cannot remove ", path);
     if (st.is_dir) {
-        if (!rec) { su_err("rm: is a directory: "); su_err(path); su_err("\n"); return false; }
+        if (!rec) return rm_err("is a directory: ", path);
         su_list_t l = {0};
-        if (su_list_dir(path, &l)) {
-            for (uint32_t i = 0; i < l.n; i++) {
-                char ch[320];
-                snprintf(ch, sizeof ch, "%s/%s", path, l.v[i].name);
-                rm_one(ch, true, force, depth + 1u);
-            }
-            su_list_free(&l);
+        if (!su_list_dir(path, &l)) return rm_err("cannot read ", path);
+        bool ok = true;
+        for (uint32_t i = 0; i < l.n; i++) {
+            char ch[320];
+            if (!su_join(ch, sizeof ch, path, l.v[i].name)) ok = rm_err("path too long in ", path);
+            else if (!rm_one(ch, true, force, depth + 1u)) ok = false;
         }
+        su_list_free(&l);
+        if (!ok) return false;
     }
-    if (!su_remove(path) && !force) {
-        su_err("rm: cannot remove "); su_err(path); su_err("\n");
-        return false;
-    }
-    return true;
+    return su_remove(path) ? true : rm_err("cannot remove ", path);
 }
 static int run_rm(int argc, char **argv) {
     bool rec = false, force = false;
@@ -366,12 +461,15 @@ static uint64_t du_walk(const char *path, bool summ, bool all, bool human, uint3
     if (su_list_dir(path, &l)) {
         for (uint32_t i = 0; i < l.n; i++) {
             char ch[320];
-            size_t pl = strlen(path);
-            if (pl > 0 && path[pl - 1] == '/') snprintf(ch, sizeof ch, "%s%s", path, l.v[i].name);
-            else snprintf(ch, sizeof ch, "%s/%s", path, l.v[i].name);
+            if (!su_join(ch, sizeof ch, path, l.v[i].name)) {
+                su_err("du: path too long in "); su_err(path); su_err("\n");
+                continue;
+            }
             tot += du_walk(ch, summ, all, human, depth + 1u);
         }
         su_list_free(&l);
+    } else {
+        su_err("du: cannot read "); su_err(path); su_err("\n");
     }
     if (!summ || depth == 0u) du_print(tot, path, human);
     return tot;

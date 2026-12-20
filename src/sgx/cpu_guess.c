@@ -498,10 +498,15 @@ static bool cg_is_cpm80(const uint8_t *d, uint32_t n) {
     if (n < 4u || d[0] != 0xC3u) return false;
     const uint32_t target = (uint32_t)d[1] | ((uint32_t)d[2] << 8);
     if (target < 0x0100u || target >= 0x0100u + n) return false;
+    // DOS の呼び出しは「MOV AH,imm …; INT 21h / 20h」（8 バイト以内に B4）で見る。
+    // CD 21 だけで見ると、Z80 の CALL xx21h（CD 21 xx）を DOS と取り違えて x86 として走らせ、
+    // 先頭の C3（x86 の RET）ですぐ終わっていた（2026-12-18、sgcc の意地悪テスト a07b）
     const uint32_t lim = n < 256u ? n : 256u;
     for (uint32_t i = 0; i + 1u < lim; i++) {
-        if (d[i] == 0xCDu && (d[i + 1u] == 0x20u || d[i + 1u] == 0x21u))
-            return false;
+        if (d[i] != 0xCDu || (d[i + 1u] != 0x20u && d[i + 1u] != 0x21u))
+            continue;
+        for (uint32_t k = (i > 8u) ? (i - 8u) : 0u; (k + 1u) < i; k++)
+            if (d[k] == 0xB4u) return false;
     }
     return true;
 }
@@ -630,4 +635,23 @@ int cpu_guess_binary(const uint8_t *data, uint32_t len) {
     if (s6502 > s86 && s6502 >= 2) return CPU_GUESS_6502;
     if (s6502 == s86 && s6502 >= 4) return CPU_GUESS_6502;
     return CPU_GUESS_UNKNOWN;
+}
+
+// 順番は cpu_guess_binary と同じ（68000 の 4 形式は印で決まる）
+const char *cpu_guess_format(const uint8_t *data, uint32_t len) {
+    switch (cpu_guess_binary(data, len)) {
+    case CPU_GUESS_X86:
+        return "x86 DOS";
+    case CPU_GUESS_6502:
+        return (cg_is_cpm65(data, len) ? "6502 CP/M-65" : "6502");
+    case CPU_GUESS_Z80:
+        return "Z80 CP/M-80";
+    case CPU_GUESS_68000:
+        if (cg_is_os9_68k(data, len)) return "68000 OS-9";
+        if (cg_is_cpm68k(data, len)) return "68000 CP/M-68K";
+        if (cg_is_human68k_x(data, len)) return "68000 Human68k";
+        return "68000 flat";
+    default:
+        return NULL;
+    }
 }

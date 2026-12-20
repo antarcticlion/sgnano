@@ -1,6 +1,6 @@
 # sgcc マニュアル — sgnano 自前 C99 コンパイラ
 
-対象: sgnano α3 パッチ 2（`alpha3-2026.12.2`、`sgcc 0.1.0`、SGX ABI 5.47） / 作成日: 2026-12-16
+対象: sgnano α4 開発（`alpha4`、`sgcc 0.1.0`、SGX ABI 5.47） / 更新日: 2026-12-18
 
 本書は、sgnano の自前 C99 コンパイラ **sgcc**（外部ストレージの `bin/sgcc.sgx`、例 `A:/bin/sgcc.sgx`、MIT ライセンス）の使い方をまとめたマニュアルです。要点だけを見たいときは `man sgcc`、CPU ごとの実行環境は [comrun_guide.md](comrun_guide.md) と各 CPU ガイドも参照してください。
 
@@ -41,6 +41,7 @@ sgcc hello.c -o A:/hello.sgx
 |---|---|
 | `-o <file>` | 出力ファイル名。省略時はターゲットの既定名（`a.sgx`、`a.com`、`a.bin`、`a.x`、`a.68k`、`a.os9`） |
 | `--target=<name>` / `-target <name>` | ターゲットを指定（既定 `m33-sgx`） |
+| `-O0` / `-O1` / `-Os` | 最適化の段（既定 `-Os` = 大きさを小さく。`-O0` は愚直、`-O1` は軽微な最適化） |
 | `--cpu=<name>` / `--cpu <name>` | ターゲットの CPU を指定（下の表） |
 | `--fpu=<name>` / `--fpu <name>` | x86 の FPU（`none`・`8087`・`287`。`on`/`yes`/`1`/`87` は CPU に合わせる） |
 | `-T <script>` / `-T<script>` | GNU ld 風のリンカースクリプト（フラット形式専用。オブジェクトリンクでも使用可） |
@@ -112,13 +113,18 @@ M33 を含む全ターゲットのフロントエンドは、次の C99 機能�
 - 文字列リテラル・文字エスケープ（`\n`、`\xHH`、8 進など）、ワイド文字列と `wchar.h` の UTF-8 変換（M33）
 - 最適化は行わず、読みやすい素直なコードを出します。
 
-### 4.3 組み込み標準ヘッダ（24 本）と `<gfx.h>`
+### 4.3 組み込み標準ヘッダ（24 本）と `<gfx.h>`・`<iconv.h>`
 
 C99 標準ヘッダは 24 本すべてを組み込んでいます。
 
 `<assert.h>` `<complex.h>` `<ctype.h>` `<errno.h>` `<fenv.h>` `<float.h>` `<inttypes.h>` `<iso646.h>` `<limits.h>` `<locale.h>` `<math.h>` `<setjmp.h>` `<signal.h>` `<stdarg.h>` `<stdbool.h>` `<stddef.h>` `<stdint.h>` `<stdio.h>` `<stdlib.h>` `<string.h>` `<tgmath.h>` `<time.h>` `<wchar.h>` `<wctype.h>`
 
-このほか、グラフィックブリッジ用に **`<gfx.h>`** があります（comrun の x86/6502/Z80/68000 フラット向けと、m33-sgx の SGX API 直実行。詳細は 8 章）。ヘッダはソースに埋め込まれており、実機のフォルダにヘッダファイルを置く必要はありません。
+このほか、次の 2 本を組み込んでいます。
+
+- **`<gfx.h>`**: グラフィックブリッジ用（comrun の x86/6502/Z80/68000 フラット向けと、m33-sgx の SGX API 直実行。詳細は 8 章）。
+- **`<iconv.h>`**: POSIX iconv（FreeBSD libc iconv / Citrus Project 由来、BSD-2-Clause / BSD-3-Clause、`sdk/sgx/ICONV_LICENSES.txt`）。m33-sgx は実装と変換表をヘッダに埋め込み、`iconv_open`・`iconv`・`iconv_close` をそのまま使えます。ほかのターゲット（x86・6502・z80・68000）は宣言だけで、呼ぶとリンク時に未定義参照になります。対応する文字コードは UTF-8・ASCII・Shift_JIS・ISO-2022-JP・EUC-JP・UTF-16LE・UTF-16BE で、sgcc の `<errno.h>` に `E2BIG`・`EBADF` を足しています。
+
+ヘッダはソースに埋め込まれており、実機のフォルダにヘッダファイルを置く必要はありません。
 
 ---
 
@@ -184,6 +190,7 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 |---|---|---|---|---|---|
 | 24 本の標準ヘッダ | すべて | すべて | すべて | すべて | すべて |
 | `<gfx.h>` グラフィックブリッジ | ○（SGX API 直） | ○（comrun） | ○（comrun） | ○（comrun） | フラットのみ ○（comrun） |
+| `<iconv.h>` 文字コード変換 | ○（実装込み） | 宣言のみ | 宣言のみ | 宣言のみ | 宣言のみ |
 | `printf` / `sprintf` / `snprintf` | ○ | ○（ソフト実行時、サイズ制限あり） | ○（ソフト実行時、サイズ制限あり） | ○（ソフト実行時、サイズ制限あり） | ○（ソフト実行時） |
 | 可変長引数関数 | ○ | ○ | ○ | ○ | ○ |
 | `malloc`/`free` | ○ | スタブ（0） | スタブ（0） | スタブ（0） | スタブ（0） |
@@ -324,11 +331,11 @@ sgcc --target=68000 -T layout.ld hello.c -o hello.bin
 
 - **x86**: `.COM` のみ（EXE/NE/PE なし）、8086/186/286 まで。386 以降と実物の 8086/80287 実チップは未確認（pcemu の DOS 環境で確認）。ソフト実行時を含むプログラムは 60KB 弱の上限に収める必要があります。
 - **6502/Z80/68000**: 標準ヘッダ 24 本の全項目を用意し、浮動小数点・`long long`・複素数・可変長引数・`printf`・構造体の値渡しはソフト実行時／各ターゲットの実装で扱えます（6502/Z80 はサイズ上限に注意）。`argc`/`argv`、`malloc` の実体、ファイル I/O は未実装（スタブまたは制限）です。実物の CP/M-65、CP/M-80、OS-9/68K、CP/M-68K、X68000（Human68k）での実行は未確認で、ホストのランナーと comrun で確認しています。
-- **M33**: 通常の C プログラムは動きますが、`va_arg(ap, 構造体)` は未対応、`a += b` は左辺を 2 回評価するため副作用のある左辺では結果が異なることがあります。Firmware の `vsnprintf` は小数の表示桁が約 10 桁に制限されます。ホスト版 sgcc を実機用の `.sgx` 生成に使うときは、`sgx_api_t` のオフセット計算のため 32 ビット版で組んでください（実機の `A:/bin/sgcc.sgx` は正しく動作します）。
+- **M33**: 通常の C プログラムは動きますが、`va_arg(ap, 構造体)` は未対応、`a += b` は左辺を 2 回評価するため副作用のある左辺では結果が異なることがあります。Firmware の `vsnprintf` は小数の表示桁が約 10 桁に制限されます。ホスト版 sgcc を実機用の `.sgx` 生成に使うときは、`sgx_api_t` のオフセット計算のため 32 ビット版で組んでください（実機の `A:/bin/sgcc.sgx` は正しく動作します）。`<iconv.h>` の実装は M33 だけで使え、対応する文字コードは UTF-8・ASCII・Shift_JIS・ISO-2022-JP・EUC-JP・UTF-16LE・UTF-16BE に限ります。
 - **共通**: 標準ヘッダ 24 本は C99 の必須項目を全ターゲットで用意しています（非 M33 の `malloc`/`calloc`/`realloc` は 0 を返すスタブ、`free` は何もしないスタブ、ファイル I/O は実行時スタブの制限、16 ビット CPU の `wchar_t` は 16 ビット、`long double` は `double` と同じ）。リンカースクリプトは上記のサブセットだけで、GNU ld の全機能はありません。アーカイブ（静的ライブラリ）には未対応です。複数オブジェクトのリンクは全ターゲットで使えます。リンカは未定義の `__sgcc_*`・`__sgcc_std_*` シンボルを見つけると、必要なソフト実行時を自動で作ってリンクに加えます（x86 の浮動小数点や Z80 の浮動小数点・`long long` など）。
 
 ## 11. ソース・試験・ライセンス
 
-- ソース: `apps/sgcc/`（`sgcc_main.c`、`sgcc_pp.c`、`sgcc_lex.c`、`sgcc_type.c`、`sgcc_parse.c`、`sgcc_link.c`、`sgcc_target.c`、`target_m33.c`、`target_x86.c`、`target_6502.c`、`target_z80.c`、`target_68000.c`）。ライセンスは MIT。
-- 主な試験: `scripts/test_sgcc.py`、`scripts/test_sgcc_x86.py`、`scripts/test_sgcc_6502.py`、`scripts/test_sgcc_z80.py`、`scripts/test_sgcc_68000.py`、`scripts/test_sgcc_link.py`、`scripts/test_make.py`、`scripts/test_crossbench.py`。
+- ソース: `apps/sgcc/`（`sgcc_main.c`、`sgcc_pp.c`、`sgcc_lex.c`、`sgcc_type.c`、`sgcc_parse.c`、`sgcc_link.c`、`sgcc_target.c`、`target_m33.c`、`target_x86.c`、`target_6502.c`、`target_z80.c`、`target_68000.c`）。ライセンスは MIT。内蔵 `<iconv.h>` は `apps/sgcc/sgcc_iconv.inc`（`scripts/gen_sgcc_iconv.py` が `sdk/sgx/sgx_iconv.c` と `sdk/sgx/iconv_tables.inc` から作る生成物）で、iconv 部分の出所と条件は `sdk/sgx/ICONV_LICENSES.txt` にあります。
+- 主な試験: `scripts/test_sgcc.py`、`scripts/test_sgcc_x86.py`、`scripts/test_sgcc_6502.py`、`scripts/test_sgcc_z80.py`、`scripts/test_sgcc_68000.py`、`scripts/test_sgcc_link.py`、`scripts/test_make.py`、`scripts/test_crossbench.py`、`scripts/test_iconv.py`。
 - 設計と記録: `SPEC_sgcc.md`、`docs/notes/sgcc_x86.md`、`docs/notes/sgcc_6502.md`、`docs/notes/sgcc_z80.md`、`docs/notes/sgcc_68000.md`、`docs/notes/sgcc_link.md`、`docs/notes/sgcc_double.md`。

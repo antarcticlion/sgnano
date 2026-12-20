@@ -10,6 +10,6 @@ typedef void (*m6502asm_error_fn)(const char *msg);
 // 6502/65C02 の .s を組み、CP/M-65 再配置可能 .COM（既定）または --raw の
 // フラットバイナリ（起点 0、.org で変更可）を out_path に書く。
 bool m6502asm_assemble_file(const char *in_path, const char *out_path,
-                            int cpu, bool raw, m6502asm_error_fn errfn);
+                            int cpu, bool raw, bool obj, m6502asm_error_fn errfn);
 
 #endif

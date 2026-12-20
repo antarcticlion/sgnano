@@ -48,6 +48,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "pico/stdlib.h"
 #include "hardware/gpio.h"
 #include "hardware/structs/io_bank0.h"
@@ -55,6 +56,8 @@
 #include "hardware/structs/sio.h"
 #include "video/screen.h"
 #include "mod/dynload.h" // DYN（2026-11-28）
+#include "video/lowres.h" // LRCHECK（2026-12-18）
+#include "video/vga.h"
 
 static char line[640];
 // パスの受け場は静的に（2026-10-23）。遠隔コマンドはアプリのタスクのスタック（4KB）の上で走り、待つ間の app_yield がその上で
@@ -498,6 +501,16 @@ static void cmd_ren(const char *arg) {
         memcpy((to + dl), dst, (strlen(dst) + 1u));
     } else if ((!resolve_path(dst, to, sizeof abs2))) {
         send_err(2, "invalid path");
+        return;
+    }
+    // 2026-12-18: 行き先が既にあれば断る（ファイラーの名前の変更と同じ）。rbfs_rename は CRuby の
+    // File.rename に合わせて置き換えるので、遠隔の REN で前からあったファイルが消えていた。
+    // 大文字小文字だけの変更（同じ項目）は通す
+    bool d2 = false;
+    uint32_t s2 = 0;
+    if (((strcasecmp(from, to) != 0) && (rbfs_stat(to, (&d2), (&s2)) == RBFS_OK))) {
+        send_err((int)RBFS_EEXIST, rbfs_strerror(RBFS_EEXIST));
+        rbfs_finish();
         return;
     }
     const rbfs_err_t e = rbfs_rename(from, to);
@@ -1082,6 +1095,32 @@ static void rc_dyn(const char *arg) {
 }
 
 // 動的モジュール目録（2026-11-27）
+// LRCHECK: ローレゾの実機自己検証（高速版と素朴版の画素を全 240 ライン突き合わせる。SPEC §10.2）。
+// 以前はテスト用アプリのキー（c）だけから呼べ、そのアプリを外したので実機で回せなくなっていた
+// （2026-12-18。画面モード 8・9 の M7 のアフィン面も含む）。素朴版は遅いので表示を止めて行う。
+// ローレゾ面を開くプログラム（mode9.sgx など）を走らせている間に送る
+static void rc_lrcheck(const char *arg) {
+    (void)arg;
+    if ((!lr_is_open())) {
+        send_err(2, "the lowres plane is not open");
+        return;
+    }
+    vga_stop();
+    unsigned line = 0, x = 0;
+    const uint32_t t0 = time_us_32();
+    const unsigned bad = lr_selfcheck((&line), (&x));
+    const uint32_t ms = (((time_us_32() - t0) / 1000u));
+    vga_start();
+    if ((bad == LR_SELFCHECK_NO_MEMORY)) {
+        send_err(12, "no memory for the check buffer");
+        return;
+    }
+    char b[96];
+    snprintf(b, sizeof b, "@SG\tLRCHECK\t%s\t%u\t%u\t%u\t%u",
+             (bad ? "NG" : "OK"), bad, line, x, (unsigned)ms);
+    send_line(b);
+}
+
 static void rc_mods(const char *arg) {
     (void)arg;
     const unsigned n = sgmod_count();
@@ -1220,10 +1259,10 @@ static void rc_rbrun(const char *arg) {
         send_err(4, "ruby could not start (see the log)");
 }
 
-// 走っている Ruby/SGX を ESC で止める
+// 走っている Ruby/SGX を止める（ESC を受けるプログラムも。2026-12-18）
 static void rc_rstop(const char *arg) {
     (void)arg;
-    rb_key(KEY_ESC);
+    rb_request_stop();
     send_line("@SG\tOK\tRSTOP");
 }
 
@@ -1682,6 +1721,7 @@ static const rc_entry_t rc_table[] __in_flash("sgremote") = {
     {"MUSICINFO", rc_musicinfo, 0},
     {"DYN", rc_dyn, 0},
     {"MODS", rc_mods, 0},
+    {"LRCHECK", rc_lrcheck, 0},
     // 試し: PSRAM を細切れにする（2026-12-05）
     {"PSRAMFRAG", cmd_psram_frag, 0},
     // 試し: SRAM のアリーナの空きを全部取る / 返す（2026-11-13、#78）

@@ -18,7 +18,9 @@ int sgbasic_builtin_main(const void *api, int argc,
 
 #define CH_OUT_CAP 32768u
 #define CH_ERR_CAP 8192u
-#define CH_IN_CAP 512u
+#define CH_OUT_CAP_SMALL 4096u
+#define CH_ERR_CAP_SMALL 1024u
+#define CH_IN_CAP 2048u
 
 // パイプ（2026-11-03）。PSRAM のシェルのヒープに固定の 8KB を何本か持ち、段のあいだで流す。
 // 書き手は満杯なら眠り、読み手は空なら眠る。最後の段が終わったら reader_gone / eof で解く。
@@ -98,6 +100,7 @@ static int pipe_get(sh_pipe_t *p, char *dst, unsigned max,
 
 typedef struct {
     uint8_t *out, *err;
+    uint32_t out_cap, err_cap;
     volatile uint32_t oh, ot, eh, et;
     char in[CH_IN_CAP];
     volatile uint16_t in_len, in_pos;
@@ -141,9 +144,9 @@ static void child_out(const char *s, unsigned n, bool is_err, void *user) {
         return;
     }
     if (is_err)
-        ring_put(c->err, CH_ERR_CAP, (&c->eh), (&c->et), s, n, c);
+        ring_put(c->err, c->err_cap, (&c->eh), (&c->et), s, n, c);
     else
-        ring_put(c->out, CH_OUT_CAP, (&c->oh), (&c->ot), s, n, c);
+        ring_put(c->out, c->out_cap, (&c->oh), (&c->ot), s, n, c);
 }
 // rbterm の sink の入力口（子のタスクから呼ばれる）。パイプの段ならパイプから、そうでなければ in_want を立てて、
 // シェルのタスクが fill_input で 1 行入れてくれるのを待つ（子のタスクからは端末に触らない）
@@ -179,9 +182,9 @@ static int child_in(unsigned char *buf, unsigned max, void *user) {
 static void drain_one(child_io_t *c, bool err) {
     char tmp[256];
     for (;;) {
-        const uint32_t n = ((err ? ring_get(c->err, CH_ERR_CAP, (&c->eh),
+        const uint32_t n = ((err ? ring_get(c->err, c->err_cap, (&c->eh),
                                             (&c->et), tmp, sizeof tmp)
-                                 : ring_get(c->out, CH_OUT_CAP, (&c->oh),
+                                 : ring_get(c->out, c->out_cap, (&c->oh),
                                             (&c->ot), tmp, sizeof tmp)));
         if ((!n))
             break;
@@ -223,8 +226,31 @@ static void drain_fg(child_io_t *c) {
 static void fill_input(child_io_t *c) {
     if ((!c->in_want))
         return;
+    io_t *io = c->io;
+    if (io->in) { // パイプ・ファイル: バイトのまま、受け場いっぱいに渡す
+        // 1 行ずつ渡すと、行ごとに子との待ち合わせ（1ms 以上）が入り、短い行の
+        // 3MB が 8 分たっても終わらなかった（2026-12-19）。流すパイプ（pipe_get）も
+        // 行では切らないので、受け手は行の途中で切れることを前提にしている
+        uint32_t n = 0;
+        while (((n < CH_IN_CAP) &&
+                ((io->in_pos < io->in_n) || sh_in_more(io)))) {
+            const uint32_t have = ((io->in_n - io->in_pos));
+            const uint32_t room = ((CH_IN_CAP - n));
+            const uint32_t k = (((have < room) ? have : room));
+            memcpy((c->in + n), (io->in + io->in_pos), k);
+            io->in_pos += k;
+            n += k;
+        }
+        c->in_len = (uint16_t)n;
+        c->in_pos = 0;
+        if ((!n))
+            c->in_eof = true;
+        __sync_synchronize();
+        c->in_want = false;
+        return;
+    }
     sbuf_t line = {0};
-    const bool got = io_getline(c->io, (&line));
+    const bool got = io_getline(io, (&line));
     if ((!got))
         c->in_eof = true;
     else {
@@ -258,15 +284,24 @@ static bool ext_is(const char *path, const char *ext) {
     return true;
 }
 
-// 子 1 つぶんの入出力（stdout 32KB・stderr 8KB の環と、1 行の入力）をシェルのヒープから 1 塊で取る
+// 子 1 つぶんの入出力（stdout 32KB・stderr 8KB の環と、1 行の入力）をシェルのヒープから 1 塊で取る。
+// SRAM 単体などシェルヒープが小さい環境では 4KB + 1KB へ自動フォールバックする。
 static child_io_t *child_io_new(io_t *io) {
-    child_io_t *c = sh_alloc(((sizeof *c + CH_OUT_CAP) + CH_ERR_CAP));
+    uint32_t oc = CH_OUT_CAP, ec = CH_ERR_CAP;
+    child_io_t *c = sh_alloc(((sizeof *c + oc) + ec));
+    if ((!c)) {
+        oc = CH_OUT_CAP_SMALL;
+        ec = CH_ERR_CAP_SMALL;
+        c = sh_alloc(((sizeof *c + oc) + ec));
+    }
     if ((!c))
         return NULL;
     memset(c, 0, sizeof *c);
     c->io = io;
+    c->out_cap = oc;
+    c->err_cap = ec;
     c->out = (uint8_t *)(c + 1);
-    c->err = ((c->out + CH_OUT_CAP));
+    c->err = ((c->out + oc));
     return c;
 }
 
@@ -319,7 +354,7 @@ static void child_err(child_io_t *c, bool bg, const char *fmt, ...) {
     const unsigned len =
         (unsigned)((n < (int)sizeof t) ? n : ((int)sizeof t - 1));
     if (bg)
-        ring_put(c->err, CH_ERR_CAP, (&c->eh), (&c->et), t, len, c);
+        ring_put(c->err, c->err_cap, (&c->eh), (&c->et), t, len, c);
     else
         io_ewrite(c->io, t, len);
 }
@@ -537,6 +572,23 @@ static char *sgx_capture_start(void) {
     return cap;
 }
 
+// comrun へ渡す引数（パスと後ろの引数）。sh_free で返す。COM でなければ NULL
+static const char **com_args(const sh_lang_opts_t *o, int *argc) {
+    *argc = 0;
+    if ((o->lang != SH_LANG_COM))
+        return NULL;
+    const unsigned max = (((o->argv && (o->argc > 0)) ? (unsigned)o->argc : 0u));
+    const char **v = sh_alloc(((max + 2u) * sizeof *v));
+    if ((!v))
+        return NULL;
+    if (o->path)
+        v[((*argc)++)] = o->path;
+    for (unsigned i = 0; (i < max); (i++))
+        if (o->argv[i])
+            v[((*argc)++)] = o->argv[i];
+    return v;
+}
+
 // SGX のプログラム（ファイルか、ファームに埋め込んだ像）を子として走らせる。
 // 前景の SGX は画面を持つので sink は付けない
 static int run_sgx(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
@@ -556,21 +608,18 @@ static int run_sgx(const sh_lang_opts_t *o, child_io_t *c, bool bg) {
     } else {
         sp = sink_begin(c, bg, (has_in ? child_in : NULL), (&sk));
     }
-    const char *com_av[8];
     int com_argc = 0;
-    if (o->lang == SH_LANG_COM) {
-        if (o->path) com_av[com_argc++] = o->path;
-        for (int i = 0; ((o->argv && (i < o->argc)) && (com_argc < 8)); i++)
-            if (o->argv[i]) com_av[com_argc++] = o->argv[i];
-    }
+    const char **com_av = com_args(o, (&com_argc));
     const int id =
         ((o->lang == SH_LANG_COM)
-             ? sgx_spawn_image(comrun_image, comrun_image_size, "comrun", dir,
-                               com_argc, (const char *const *)com_av, sp)
+             ? (com_av ? sgx_spawn_image(comrun_image, comrun_image_size,
+                                         "comrun", dir, com_argc, com_av, sp)
+                       : -1)
              : (o->image ? sgx_spawn_image(o->image, o->image_n, o->name, dir,
                                            o->argc, o->argv, sp)
                          : sgx_spawn_program(o->path, dir, o->argc, o->argv,
                                              sp)));
+    sh_free(com_av);
     if ((id < 0)) {
         if (to_tty) {
             rbterm_set_sink(NULL, NULL, NULL);
@@ -1598,21 +1647,18 @@ static const char *start_sgx(sh_job_t *j, const sh_lang_opts_t *o,
     if (fg_direct)
         sgx_fg_take_screen(j);
     const rbterm_sink_t *sp = ((fg_direct ? NULL : sk));
-    const char *com_av[8];
     int com_argc = 0;
-    if (o->lang == SH_LANG_COM) {
-        if (o->path) com_av[com_argc++] = o->path;
-        for (int i = 0; ((o->argv && (i < o->argc)) && (com_argc < 8)); i++)
-            if (o->argv[i]) com_av[com_argc++] = o->argv[i];
-    }
+    const char **com_av = com_args(o, (&com_argc));
     const int id =
         ((o->lang == SH_LANG_COM)
-             ? sgx_spawn_image(comrun_image, comrun_image_size, "comrun", dir,
-                               com_argc, (const char *const *)com_av, sp)
+             ? (com_av ? sgx_spawn_image(comrun_image, comrun_image_size,
+                                         "comrun", dir, com_argc, com_av, sp)
+                       : -1)
              : (o->image ? sgx_spawn_image(o->image, o->image_n, o->name, dir,
                                            o->argc, o->argv, sp)
                          : sgx_spawn_program(o->path, dir, o->argc, o->argv,
                                              sp)));
+    sh_free(com_av);
     if ((id >= 0)) {
         j->prog_id = id;
         return NULL;

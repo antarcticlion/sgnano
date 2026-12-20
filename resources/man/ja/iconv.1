@@ -1,0 +1,45 @@
+ICONV(1)                  sgnano ユーザーコマンド                   ICONV(1)
+
+名前
+    iconv - 文字コードを変換する
+
+書式
+    iconv [-cs] [-f fromcode] [-t tocode] [file ...]
+    iconv -l
+
+説明
+    iconv はテキストをある文字コードから別の文字コードへ変換して標準出力へ
+    書きます。ファイルが無いときやファイルに - を指定したときは標準入力を
+    読みます。対応する文字コードは UTF-8・ASCII・Shift_JIS・ISO-2022-JP・
+    EUC-JP・UTF-16LE・UTF-16BE です。fromcode と tocode の既定はどちらも
+    UTF-8 で、名前の大文字・小文字やハイフン・アンダースコアの違いは無視
+    します。
+
+オプション
+    -f CODE, --from-code=CODE   変換元の文字コード（既定 UTF-8）
+    -t CODE, --to-code=CODE     変換先の文字コード（既定 UTF-8）
+    -c                          不正・変換できない入力バイトを飛ばして続ける
+    -s, --silent                エラーの知らせを出さない
+    -l, --list                  対応する文字コードを一覧して終了する
+    -h, --help                  使い方を表示して終了する
+    --                          オプションの終わり
+
+    -l はほかのオプションやファイル名と組み合わせられません。-c でも、
+    ファイルの末尾で途切れた不完全な入力列はエラーになります。
+
+終了状態
+    成功で 0、誤りで 1 です。-s は知らせを抑えますが終了状態は変えません。
+
+注意
+    UTF-16LE と UTF-16BE は復号のとき先頭の BOM を飛ばし、符号化のとき
+    BOM を出しません。Shift_JIS と EUC-JP は FreeBSD iconv と同じく
+    0x5C・0x7E を U+00A5・U+203E に対応させます。JIS X 0208:1990 の
+    0x213D は U+2014 へ復号し、U+2015 は 0x213D へ符号化します。
+    ISO-2022-JP は JIS X 0208（1978 と 1990）と ASCII・ローマ字の切替を
+    扱います。
+
+    実装は FreeBSD libc iconv（Citrus Project）を元にしています。著作権と
+    ライセンスの条件は sdk/sgx/ICONV_LICENSES.txt にあります。
+
+関連項目
+    man(1), less(1), sgcc(1)

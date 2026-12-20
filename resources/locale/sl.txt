@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	Vklop/izklop IME (japo
 ui	IME の言語（日本語 / English / 한국어）	Jezik IME (japonščina/angleščina/korejščina)
 ui	ひらがな / カタカナで確定	Zaveza kot hiragana/katakana
 ui	エディタのヘルプ	Pomoč urednika
-ui	シェル	školjka
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Lupina (podmnožica csh. izhod / Ctrl-D za vrnitev, pomoč navaja ukaze)
 ui	一覧と移動	Seznam in premikanje
 ui	ファイルの操作	Datotečne operacije
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Kot
 msg.phrase	12 Quit	12 Izhod
 msg.phrase	3 Save	3 Shran
 msg.phrase	Version %s	Različica %s
+ui	起動後の画面	Začetni zaslon
+ui	ファイラー	Upravitelj datotek

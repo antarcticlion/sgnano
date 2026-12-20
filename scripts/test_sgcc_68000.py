@@ -6,6 +6,7 @@
 ホストで作った sgcc で .bin を作り、scripts/host_cpu/run_m68k.c と
 apps/lib/cpu/cpu68000.c で実行する。
 """
+import hostcc
 import os
 import struct
 import subprocess
@@ -321,7 +322,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sgcc_68000_test_") as td:
         sgcc = os.path.join(td, "sgcc_host")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-DSGCC_HOST_TEST",
             f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}", *SGCC_SRCS, "-o", sgcc,
@@ -331,7 +332,7 @@ def main():
             return 1
 
         runner = os.path.join(td, "run_m68k")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-I", CPU_DIR, RUNNER_SRC, CPU_SRC, "-o", runner,
         ], capture_output=True, text=True)
@@ -349,7 +350,7 @@ def main():
             os.path.join(REPO, "src", "sgx", "cpu_guess.c"),
             os.path.join(HERE, "host_cpu", "comrun_host.c"),
         ]
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-I", INC_DIR, "-I", os.path.join(REPO, "src", "sgx"),
             "-I", CPU_DIR, *comrun_srcs, "-lm", "-o", comrun,
@@ -418,7 +419,7 @@ def main():
               ("sgcc68k", "m68k", "m68000", "mc68000", "lc_mc68000", "be", "uchar", "sizes")),
               "predefined macros for 68000")
 
-        # 3. 終了コード・main の引数（argc/argv は 0）・--cpu=68000
+        # 3. 終了コード・main の引数（argc/argv はコマンド行から）・--cpu=68000
         ex_src = r'''
 int main(void) { return 42; }
 '''
@@ -428,7 +429,14 @@ int main(void) { return 42; }
             check(rr.returncode == 42, f"exit status 42 is propagated (got {rr.returncode})")
         args_src = r'''
 int main(int argc, char **argv) {
-    return (argc == 0 && argv == 0) ? 0 : 1;
+    int i;
+    int sum;
+    char *p;
+    if (argv == 0 || argv[argc] != 0 || argv[0][0] != 0) return 99;
+    sum = argc * 16;
+    for (i = 1; i < argc; i++)
+        for (p = argv[i]; *p; p++) sum += *p - '0';
+    return sum;
 }
 '''
         _, args_bin, _ = compile_c("main_args", args_src, ("--cpu=68000",))
@@ -436,8 +444,12 @@ int main(int argc, char **argv) {
             raw = open(args_bin, "rb").read()
             verify_image(raw, "main_args", check)
             rr = run_bin(args_bin)
-            check(rr.returncode == 0,
-                  f"main(argc,argv) receives 0 and NULL: rc={rr.returncode}")
+            check(rr.returncode == 16,
+                  f"main(argc,argv) without args: argc=1 (rc={rr.returncode})")
+            rr = subprocess.run([runner, args_bin, "12", "3"],
+                                capture_output=True, timeout=120)
+            check(rr.returncode == 3 * 16 + 6,
+                  f"main(argc,argv) gets the command line (rc={rr.returncode})")
 
         # 4. 総合 C テスト（型の大きさ・ビッグエンディアン・演算・制御文・関数）
         _, core_bin, _ = compile_c("core", CORE_SRC)

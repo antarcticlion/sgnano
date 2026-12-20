@@ -78,8 +78,9 @@ Status column: ✓ = present. Anything missing is a bug — add it.
 | `write_page` / `=` | `write_page` (property) | `WritePage` (`=`) | |
 | `fb_palette(i[,r,g,b])` | `fb_palette(...)` | `FbPalette(i[,r,g,b])` | get: [r,g,b] (BASIC: RGB555 value) |
 | `Machine::GPIO` | `machine.GPIO` | (`Machine.Gpio*`) | GPIO (SIO) — see below |
-| `Machine::PIO2` | `machine.PIO2` | (`Machine.Pio2*`) | PIO2 — see below |
+| `Machine::PIO2` | `machine.PIO2` | (`Machine.Pio2*`) | PIO2（sgcore では PIO0〜2 選択可） — see below |
 | `Machine::ADC` | `machine.ADC` | (`Machine.Adc*`) | ADC — see below |
+| `Machine::MCULink` | `machine.MCULink` | (`Machine.Ml*`) | MCULINK リンク層（ABI 5.51） — see below |
 | `Machine::Music` | `machine.Music` | (`Machine.Music*`) | music player — see below |
 | `Machine::MIDI` | `machine.MIDI` | (`Machine.Midi*`) | MIDI — see below |
 | `Machine::Archive` | `machine.Archive` | (`Machine.Arc*`) | compression and archives — see below |
@@ -211,6 +212,9 @@ PIO2 をユーザーに開放したもの。PIO0 は映像、PIO1 は音源 0〜
 | Ruby | Python | BASIC | Notes |
 |---|---|---|---|
 | `available?` | `available()` | `Machine.Pio2Available` | このプログラムが使えるか |
+| `available_mask` | `available_mask()` | `Machine.Pio2Mask` | 2026-12-20 (ABI 5.50): 利用可能 PIO マスク（sgnano=`0x4`、sgcore=`0x7`） |
+| `select([idx])` | `select([idx])` | `Machine.Pio2Select([idx])` | 2026-12-20 (ABI 5.50): 対象 PIO（0..2）を切替。省略または負で現在値 |
+| `set_gpio_base(pio, base)` | `set_gpio_base(pio, base)` | `Machine.Pio2GpioBase(pio, base)` | 2026-12-20 (ABI 5.50): 指定 PIO の GPIOBASE を 0 または 16 に設定 |
 | `load([words])` | `load([words])` | `Machine.Pio2Insn i,w` → `Machine.Pio2Load(n)` | 載せた位置（0〜31）を返す |
 | `insn(i, w)` / `load_staged(n)` | 同左 | 同上 | 配列を渡せない言語用 |
 | `gpio_init(pin)` | `gpio_init(pin)` | `Machine.Pio2GpioInit pin` | ピンを PIO2 の入力に（16〜47） |
@@ -245,6 +249,27 @@ v = nil
 pio.sm_enable(0, false)
 pio.sm_unclaim(0)
 ```
+
+## MCULink (`Machine::MCULink` / `machine.MCULink` / `Machine.Ml*`, 2026-12-20)
+
+RP2350 同士の PIO/SPI 基板間リンクおよびメモリ内ループバック（SGX ABI 5.51、`src/gpio/mculink_fw.c`）。
+本流 `sgnano` と `sgcore` の双方で利用できる。
+
+| Ruby | Python | BASIC | Notes |
+|---|---|---|---|
+| `Machine::MCULink.open(opts={})` | `machine.MCULink.open(**kw)` | `Machine.MlOpen(transport, ...)` | ハンドル `0..3`（負はエラー）。`transport`: `LOOPBACK` / `RP2_PIO` / `RP2_SPI` |
+| `Machine::MCULink.close(h)` | `machine.MCULink.close(h)` | `Machine.MlClose(h)` | リンクを閉じる |
+| `Machine::MCULink.poll(h)` | `machine.MCULink.poll(h)` | `Machine.MlPoll(h)` | 送受信を 1 歩進め、状態（`STOPPED` / `HANDSHAKE` / `UP`）を返す |
+| `Machine::MCULink.send(h, str)` | `machine.MCULink.send(h, data)` | `Machine.MlSend(h, s$)` | DATA フレームを送信（バイト数または負） |
+| `Machine::MCULink.recv(h[, max])` | `machine.MCULink.recv(h[, max])` | `Machine.MlRecv$(h)` | 受信データ（無ければ nil / None / `""`） |
+| `Machine::MCULink.state(h)` | `machine.MCULink.state(h)` | `Machine.MlState(h)` | 現在のリンク状態 |
+| `Machine::MCULink.mtu(h)` | `machine.MCULink.mtu(h)` | `Machine.MlMtu(h)` | 最大ペイロード長 |
+| `Machine::MCULink.tx_space(h)` | `machine.MCULink.tx_space(h)` | `Machine.MlSpace(h)` | 送信リング空きバイト数 |
+| `Machine::MCULink.stats(h)` | `machine.MCULink.stats(h)` | `Machine.MlStats(h, idx)` | 統計（Ruby: Hash、Python: dict、BASIC: 0..11 の項目番号） |
+
+Constants: Ruby `Machine::MCULink::LOOPBACK` / `RP2_PIO` / `RP2_SPI` / `IF_SPI_X1..X16` / `IF_DVP8` /
+`F_TX_REVERSE` / `F_RX_REVERSE` / `F_TX_ONLY` / `F_RX_ONLY` / `STOPPED` / `HANDSHAKE` / `UP`、
+Python `machine.MCULink.*`（同名）。
 
 ## ADC (`Machine::ADC` / `machine.ADC` / `Machine.Adc*`)
 

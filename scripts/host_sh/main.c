@@ -530,6 +530,7 @@ static uint16_t i_pal(unsigned i) {
 // （シェルはコマンドの間も sh_poll_intr でキーを全部読むので、使い切ったあとに
 // キーを返し続けると抜けない。すぐ止めると最後のコマンドが Ctrl-C 扱いになる）
 static unsigned starved;
+static unsigned starve_max = 200u; // 時間のかかる試しは SHSTARVE で増やす
 static int i_key(bool wait) {
     (void)wait;
     if ((kpos >= nkeys)) {
@@ -547,7 +548,7 @@ static bool i_key_down(int k) {
 static void i_key_clear(void) {
 }
 static bool i_stop(void) {
-    return ((starved > 200u));
+    return ((starved > starve_max));
 }
 static void i_log(const char *s, unsigned n) {
     fputs("LOG ", stdout);
@@ -640,6 +641,45 @@ static int i_mkdir(const char *p) {
 static int i_rename(const char *a, const char *b) {
     return (int)rbfs_rename(a, b);
 }
+// 大きさを決めて作る・好きな位置の読み書き（sh_spill.c）。S: には作れないのも同じ
+static int i_create(const char *path, uint32_t size) {
+    char p[1024];
+    if ((path[0] == 'S'))
+        return SGX_EROFS;
+    if ((!host_path(path, p, sizeof p)))
+        return SGX_EINVAL;
+    FILE *f = fopen(p, "wb");
+    if ((!f))
+        return SGX_EIO;
+    const int e = ftruncate(fileno(f), (off_t)size);
+    fclose(f);
+    return (e ? SGX_EIO : 0);
+}
+static sgx_file_t *i_ra_open(const char *path, int *err) {
+    char p[1024];
+    FILE *f = (host_path(path, p, sizeof p) ? fopen(p, "r+b") : NULL);
+    *err = (f ? 0 : SGX_ENOENT);
+    return (sgx_file_t *)f;
+}
+static int i_ra_read(sgx_file_t *h, uint32_t off, void *d, uint32_t n) {
+    FILE *f = (FILE *)h;
+    fseek(f, (long)off, SEEK_SET);
+    return ((fread(d, 1, n, f) == n) ? 0 : SGX_EIO);
+}
+static int i_ra_write(sgx_file_t *h, uint32_t off, const void *s, uint32_t n) {
+    FILE *f = (FILE *)h;
+    fseek(f, 0, SEEK_END);
+    const uint32_t size = (uint32_t)ftell(f);
+    // 実機の決まり: 512 の倍数。終わりに届く最後だけ端数でよい。大きさは変えない
+    if (((off % 512u) || ((n % 512u) && ((off + n) != size)) ||
+         ((off + n) > size)))
+        return SGX_EINVAL;
+    fseek(f, (long)off, SEEK_SET);
+    return ((fwrite(s, 1, n, f) == n) ? 0 : SGX_EIO);
+}
+static void i_ra_close(sgx_file_t *h) {
+    fclose((FILE *)h);
+}
 static bool i_writable(const char *p) {
     return rbfs_writable(p);
 }
@@ -664,6 +704,8 @@ static bool i_clock_set(void) {
 
 static int run_keys(const char *file) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (getenv("SHSTARVE"))
+        starve_max = (unsigned)atoi(getenv("SHSTARVE"));
     FILE *f = fopen(file, "r");
     if ((!f))
         return 2;
@@ -709,6 +751,11 @@ static int run_keys(const char *file) {
     a.mkdir = i_mkdir;
     a.rename = i_rename;
     a.writable = i_writable;
+    a.create_file = i_create;
+    a.ra_open = i_ra_open;
+    a.ra_read = i_ra_read;
+    a.ra_write = i_ra_write;
+    a.ra_close = i_ra_close;
     a.strerror = i_strerror;
     a.drives = i_drives;
     i_text_clear(0);

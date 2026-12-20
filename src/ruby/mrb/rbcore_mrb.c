@@ -85,6 +85,33 @@ static rb_vm_state_t *rb_cur_vm(void) {
 const void *rb_ipc_owner(void) {
     return (const void *)rb_cur_vm();
 }
+#ifdef SGNANO_SGCORE
+void rb_core_init_lock(void);
+void rb_core_init_lock(void) {
+    if ((!rb_heap_mx_ready)) {
+        mb_mutex_init((&rb_heap_mx), "rb_heap");
+        rb_heap_mx_ready = true;
+    }
+}
+static void heap_lock(void) {
+    if ((!rb_heap_mx_ready))
+        rb_core_init_lock();
+    while ((mb_mutex_lock((&rb_heap_mx), MB_FOREVER) == MB_ERR_INTR)) {
+    }
+}
+static void heap_unlock(void) {
+    mb_mutex_unlock((&rb_heap_mx));
+}
+static void *rb_cached(const void *p) {
+    return (void *)p;
+}
+static void *rb_uncached(const void *p) {
+    return (void *)p;
+}
+static void rb_cache_inval(const void *c, uint32_t n) {
+    (void)c, (void)n;
+}
+#else
 static void heap_lock(void) {
     if ((!rb_heap_mx_ready)) {
         const bool held = vmem_lock_take();
@@ -124,6 +151,7 @@ static void rb_cache_inval(const void *c, uint32_t n) {
                             (~(uintptr_t)(XIP_CACHE_LINE_SIZE - 1u))));
     xip_cache_invalidate_range(off, (end - off));
 }
+#endif
 
 static uint32_t rb_heap_total_locked(const rb_vm_state_t *vm) {
     uint32_t t = 0;
@@ -187,11 +215,27 @@ static bool rb_heap_add_cached_locked(rb_vm_state_t *vm, uint8_t *base,
     rb_heap_refresh_hint_locked(vm);
     return true;
 }
+static uint32_t rb_chunk_bytes(void) {
+#ifdef SGNANO_SGCORE
+    extern uint32_t psram_bytes;
+    return (psram_bytes ? SGNANO_HEAP_CHUNK : (8u * 1024u));
+#else
+    return SGNANO_HEAP_CHUNK;
+#endif
+}
+static uint32_t rb_low_bytes(void) {
+#ifdef SGNANO_SGCORE
+    extern uint32_t psram_bytes;
+    return (psram_bytes ? SGNANO_HEAP_LOW : (4u * 1024u));
+#else
+    return SGNANO_HEAP_LOW;
+#endif
+}
 static bool rb_heap_add_new_locked(rb_vm_state_t *vm, uint32_t bytes) {
-    bytes =
-        ((((bytes + SGNANO_HEAP_CHUNK) - 1u) & (~(SGNANO_HEAP_CHUNK - 1u))));
-    if ((bytes < SGNANO_HEAP_CHUNK))
-        bytes = SGNANO_HEAP_CHUNK;
+    const uint32_t chunk = rb_chunk_bytes();
+    bytes = ((((bytes + chunk) - 1u) & (~(chunk - 1u))));
+    if ((bytes < chunk))
+        bytes = chunk;
     if (((bytes > SGNANO_HEAP_MAX) ||
          (rb_heap_total_locked(vm) > (SGNANO_HEAP_MAX - bytes))))
         return false;
@@ -252,10 +296,11 @@ static void rb_heap_maybe_shrink_locked(rb_vm_state_t *vm, bool force) {
     rb_heap_refresh_hint_locked(vm);
 }
 static void *rb_raw_alloc_locked(rb_vm_state_t *vm, uint32_t size) {
-    if (((!vm->chunks_n) && (!rb_heap_add_new_locked(vm, SGNANO_HEAP_MIN))))
+    const uint32_t chunk = rb_chunk_bytes();
+    if (((!vm->chunks_n) && (!rb_heap_add_new_locked(vm, chunk))))
         return NULL;
-    if ((vm->heap_free_hint < SGNANO_HEAP_LOW))
-        (void)rb_heap_add_new_locked(vm, SGNANO_HEAP_CHUNK);
+    if ((vm->heap_free_hint < rb_low_bytes()))
+        (void)rb_heap_add_new_locked(vm, chunk);
     for (;;) {
         for (unsigned i = 0; (i < vm->chunks_n); (i++)) {
             mrbc_alloc_set_pool(vm->chunks[i].pool);
@@ -271,8 +316,7 @@ static void *rb_raw_alloc_locked(rb_vm_state_t *vm, uint32_t size) {
             }
         }
         const uint32_t want = (((size > 0xFFFFFFE0u) ? size : (size + 32u)));
-        const uint32_t add =
-            (((want > SGNANO_HEAP_CHUNK) ? want : SGNANO_HEAP_CHUNK));
+        const uint32_t add = (((want > chunk) ? want : chunk));
         if ((!rb_heap_add_new_locked(vm, add)))
             return NULL;
     }
@@ -478,6 +522,9 @@ bool rb_core_files_init(const char *cwd, char *err, unsigned errn) {
         return false;
     }
     rbfile_mrb_init(vm->mrb);
+#ifdef SGNANO_SGCORE
+    mrb_full_gc(vm->mrb);
+#endif
     mrb_load_string(vm->mrb, rbfile_mrb_prelude);
     if (vm->mrb->exc) {
         mrb_value s = mrb_inspect(vm->mrb, mrb_obj_value(vm->mrb->exc));

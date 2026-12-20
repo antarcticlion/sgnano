@@ -1295,6 +1295,7 @@ USBFAT_COLD void usbfat_write_cancel(void) {
 
 USBFAT_COLD bool usbfat_mkdir(const char *path, usbfat_write_done_fn done) {
     if (busy) { printf("[fatwr] busy\n"); return false; }   // 共有の受け口（w_done など）を書き換える前に（2026-11-07）
+    if (usbfat_dir_too_deep(path)) { printf("[fatwr] the folder is nested too deep\n"); return false; }
     w_data = NULL; w_size = 0; w_done = done; w_rdone = NULL;
     return begin_op(OP_MKDIR, path, NULL);
 }

@@ -10,7 +10,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PSRAM_CS_PIN 0u
+#ifdef SGNANO_SGCORE // 起動の設定で選ぶ（sgcore/psram_probe.c）
+extern uint8_t sgcore_psram_cs;
+#define PSRAM_CS_PIN ((unsigned)sgcore_psram_cs)
+#endif
+#ifndef PSRAM_CS_PIN
+#define PSRAM_CS_PIN 0u // QMI の CS1 にできるのは GP0・8・19・47 だけ
+#endif
 #define PSRAM_SIZE_BYTES (8u * 1024u * 1024u)
 #define PSRAM_MAX_HZ 133000000u
 // 通常起動時の分周・RXDELAY。既定は 分周2（clk_sys=302.4MHz で 151.2MHz）/ RXDELAY 4。

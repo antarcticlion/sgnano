@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME activado/desactiva
 ui	IME の言語（日本語 / English / 한국어）	Idioma IME (xaponés/inglés/coreano)
 ui	ひらがな / カタカナで確定	Comprometerse como hiragana/katakana
 ui	エディタのヘルプ	Axuda do editor
-ui	シェル	Concha
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (un subconxunto csh. saír / Ctrl-D para volver, axuda lista os comandos)
 ui	一覧と移動	Lista e mudanza
 ui	ファイルの操作	Operacións de arquivo
@@ -145,7 +145,7 @@ ui	1 属性	1 Atr
 ui	2Drv情報	2 Info
 ui	3 移動	3 Mover
 ui	5 ﾌｫﾙﾀﾞ	5 Mkdir
-ui	6 シェル	6 Concha
+ui	6 シェル	6 Shell
 ui	8 編集	8 Editar
 ui	9 表示	9 Vista
 ui	10S:検査	10 S:chk
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Como
 msg.phrase	12 Quit	12 Saír
 msg.phrase	3 Save	3 Gard
 msg.phrase	Version %s	Versión %s
+ui	起動後の画面	Pantalla de inicio
+ui	ファイラー	Xestor de ficheiros

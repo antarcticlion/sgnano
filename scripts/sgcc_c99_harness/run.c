@@ -31,7 +31,21 @@ void hf_c(uint32_t *sp) { char t[160]; int n = snprintf(t, sizeof t, "\n@@HARDFA
 __attribute__((naked)) static void hard_fault(void) { __asm volatile("tst lr,#4\n ite eq\n mrseq r0,msp\n mrsne r0,psp\n b hf_c"); }
 static void a_exit(int c) { qexit(c); }
 static void a_term_write(const char *s, unsigned n) { oput(s, n); }
-static int a_vsnprintf(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
+// newlib の printf は長さの z・t・j を知らず、実機（pico_printf）では正しいものが試しだけ
+// 違って見えた（2026-12-19）。M33 で同じ幅の l・ll に読み替える
+static int a_vsnprintf(char *b, size_t n, const char *f, va_list ap) {
+    char g[1024]; size_t k = 0;
+    for (; *f && k < sizeof g - 3; f++) {
+        g[k++] = *f;
+        if (*f != '%') continue;
+        while (f[1] && strchr("-+ #0123456789.*", f[1]) && k < sizeof g - 3) g[k++] = *++f;
+        if (f[1] == 'z' || f[1] == 't') { g[k++] = 'l'; f++; }
+        else if (f[1] == 'j') { g[k++] = 'l'; g[k++] = 'l'; f++; }
+        else if (f[1] == '%') g[k++] = *++f;
+    }
+    g[k] = 0;
+    return vsnprintf(b, n, g, ap);
+}
 static uint32_t a_ms(void) { static uint32_t t; return t++; }
 // グラフィックブリッジ（gfX M33・c99 の試し用）: モード 7 の 320x200x8 を模す
 static unsigned char gfx_bm[320 * 200];
@@ -49,7 +63,7 @@ static void *a_palloc(uint32_t b, uint32_t al) { return memalign(al < 8 ? 8 : al
 static void a_pfree(void *p) { free(p); }
 // 試験用の小さなメモリ内ファイル置き場（c-testsuite 00187 のファイル I/O 用）
 #define VFS_MAX_FILES 8
-#define VFS_MAX_SIZE 4096
+#define VFS_MAX_SIZE 16384
 static struct {
     int used;
     char path[64];
@@ -63,11 +77,11 @@ static int vfs_find(const char *path) {
 }
 static int a_read_file(const char *path, void *dst, uint32_t max, uint32_t *got) {
     int i = vfs_find(path);
-    if (i < 0) return -1;
+    if (i < 0) return SGX_ENOENT;
     uint32_t n = vfs[i].len < max ? vfs[i].len : max;
     memcpy(dst, vfs[i].data, n);
     if (got) *got = n;
-    return 0;
+    return (vfs[i].len > max) ? SGX_EIO : 0; // 実機と同じく、入りきらなければ誤り（2026-12-19）
 }
 static int a_write_file(const char *path, const void *src, uint32_t len) {
     if (len > VFS_MAX_SIZE) return -1;

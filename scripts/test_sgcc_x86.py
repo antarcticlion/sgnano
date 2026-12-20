@@ -6,6 +6,7 @@
 ホストで作った sgcc で .COM を作り、FreeDOS の起動フロッピーに入れて
 pcemu のホスト診断ランナーで実行し、画面の出力を確かめる。
 """
+import hostcc
 import os
 import shutil
 import subprocess
@@ -45,9 +46,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sgcc_x86_test_") as td:
         sgcc = os.path.join(td, "sgcc_host")
-        r = subprocess.run([
-            "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-            "-DSGCC_HOST_TEST", f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
+        r = hostcc.run([
+            "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-DSGCC_HOST_TEST", f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
             *SGCC_SRCS, "-o", sgcc,
         ], capture_output=True, text=True)
         if r.returncode != 0:
@@ -55,7 +56,7 @@ def main():
             return 1
 
         host_fat = os.path.join(td, "host_fat")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-Wall", "-Wextra", "-Werror",
             "-I", os.path.join(REPO, "scripts", "host_fat"),
             "-I", os.path.join(REPO, "src"),
@@ -76,7 +77,7 @@ def main():
         with open(run_c, "w", encoding="utf-8") as f:
             f.write(run_src)
         runner = os.path.join(td, "run_pcemu_dx")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror",
             "-I", os.path.join(REPO, "apps", "pcemu"),
             "-I", os.path.join(REPO, "apps", "lib", "cpu"),

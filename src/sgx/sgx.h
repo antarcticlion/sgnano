@@ -6,6 +6,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// 最後に cpu_guess で決まった「CPU と形式」の名前（例 "x86 DOS"）。無ければ NULL
+void sgx_cpu_format_clear(void);
+const char *sgx_cpu_format(void);
 bool sgx_is_image(const uint8_t *p, uint32_t n); // SGX の像か（見出しの印）
 // 走らせる（アプリのタスク）: 像（img、PSRAM の読み込み先でよい。写すので返してよい）を置いて番地を直し、入口のタスクを作る。NULL = できた
 const char *sgx_session_start(const uint8_t *img, uint32_t n, const char *path,

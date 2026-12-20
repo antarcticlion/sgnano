@@ -2535,8 +2535,9 @@ bool sgcc_elf_is_elf_file(const char *path) {
 }
 
 void sgcc_elf_runtime_needs(sgcc_elf_obj_t *const *objs, int nobjs,
-                            bool *need_base, bool *need_math, bool *need_stdio) {
-    bool nb = false, nm = false, ns = false;
+                            bool *need_base, bool *need_math, int *need_stdio) {
+    bool nb = false, nm = false;
+    int ns = -1; // 使う書式の種類（sgcc_soft_stdio.c の SGCC_IO）。負は stdio が要らない
     for (int oi = 0; oi < nobjs; oi++) {
         sgcc_elf_obj_t *o = objs[oi];
         if (!o) continue;
@@ -2547,9 +2548,16 @@ void sgcc_elf_runtime_needs(sgcc_elf_obj_t *const *objs, int nobjs,
             if (strncmp(nm2, "__sgcc_std_", 11) == 0) {
                 nb = true;
                 const char *sfx = nm2 + 11;
+                // 末尾の .m数 は使う書式の種類。読んだら外す（無ければ全部）
+                int io = 255;
+                char *dot = strstr((char *)o->data + (nm2 - (const char *)o->data), ".m");
+                if (dot != NULL) {
+                    io = atoi(dot + 2);
+                    *dot = '\0';
+                }
                 if (strcmp(sfx, "printf") == 0 || strcmp(sfx, "sprintf") == 0 ||
                     strcmp(sfx, "snprintf") == 0 || strcmp(sfx, "vsnprintf") == 0)
-                    ns = true;
+                    ns = ((ns < 0) ? io : (ns | io));
                 else
                     nm = true;
             } else if (strncmp(nm2, "__sgcc_", 7) == 0) {
@@ -2560,6 +2568,31 @@ void sgcc_elf_runtime_needs(sgcc_elf_obj_t *const *objs, int nobjs,
     if (need_base) *need_base = nb;
     if (need_math) *need_math = nm;
     if (need_stdio) *need_stdio = ns;
+}
+
+bool sgcc_elf_defines(sgcc_elf_obj_t *const *objs, int nobjs, const char *name) {
+    for (int oi = 0; oi < nobjs; oi++) {
+        const sgcc_elf_obj_t *const o = objs[oi];
+        for (int i = 0; (o != NULL) && (i < o->nsym); i++) {
+            const char *const nm = o->syms[i].name;
+            if ((nm != NULL) && (o->syms[i].shndx != 0) &&
+                (o->syms[i].bind != SGCC_ELFB_LOCAL) && (strcmp(nm, name) == 0)) return true;
+        }
+    }
+    return false;
+}
+
+void sgcc_elf_strip_optional(sgcc_elf_obj_t *const *objs, int nobjs) {
+    for (int oi = 0; oi < nobjs; oi++) {
+        sgcc_elf_obj_t *const o = objs[oi];
+        for (int i = 0; (o != NULL) && (i < o->nsym); i++) {
+            const char *const nm = o->syms[i].name;
+            if ((nm == NULL) || (o->syms[i].shndx != 0)) continue;
+            const size_t n = strlen(nm);
+            if ((n < 2u) || (nm[n - 1u] != '?')) continue;
+            ((char *)o->data)[(nm - (const char *)o->data) + (ptrdiff_t)n - 1] = '\0';
+        }
+    }
 }
 
 bool sgcc_elf_collect_undefined(sgcc_elf_obj_t *const *objs, int nobjs,
@@ -3262,12 +3295,16 @@ bool sgcc_elf_link_6502(sgcc_elf_obj_t *const *objs, int nobjs,
             const char *nm = o->syms[si].name;
             uint32_t symval = 0;
             if (o->syms[si].shndx == 0) {
-                se_gsym_t *g = se_find_g(gs, ngs, nm);
-                if (!g) {
-                    if (diag) sgcc_error(diag, NULL, 0, "6502: undefined reference to '%s'", nm);
-                    ok = false; break;
+                if (strcmp(nm, "__sgcc_base") == 0) {
+                    symval = 0; // 6502 の .COM 先頭（ヘッダ位置）。ABS16 の再配置で基点になる
+                } else {
+                    se_gsym_t *g = se_find_g(gs, ngs, nm);
+                    if (!g) {
+                        if (diag) sgcc_error(diag, NULL, 0, "6502: undefined reference to '%s'", nm);
+                        ok = false; break;
+                    }
+                    symval = g->value;
                 }
-                symval = g->value;
             } else if (o->syms[si].bind == SGCC_ELFB_LOCAL) {
                 uint16_t sh = o->syms[si].shndx;
                 if (sh == 0xFFF1u) symval = o->syms[si].value;
@@ -3998,6 +4035,8 @@ static bool el_link_z80(elink_ctx_t *L, const char *out_path) {
         return false;
     }
     if (!el_collect_globals(L)) return false;
+    // malloc のヒープの始まり。入力の全部の .bss の後ろ
+    if (!el_add_xsym(L, "__bss_end", (uint32_t)end64, false, false)) return false;
     uint32_t max_end = (uint32_t)end64;
     uint32_t image_base = 0x0100u;
     uint32_t file_len = max_end - image_base;
@@ -4246,7 +4285,9 @@ static bool el_link_x86(elink_ctx_t *L, const char *out_path) {
         free(buf); return false;
     }
     // BSS クリアの即値をシンボルとして提供する
+    const uint32_t image_end = (zero_end > file_end) ? zero_end : ((file_end + 1u) & ~1u);
     if (!el_add_xsym(L, "__x86_bss_start", zero_start, false, false) ||
+        !el_add_xsym(L, "__bss_end", image_end, false, false) ||
         !el_add_xsym(L, "__x86_bss_words", bss_words, false, false)) {
         free(buf); return false;
     }
@@ -4292,10 +4333,7 @@ static bool el_link_x86(elink_ctx_t *L, const char *out_path) {
             } else if (type == 21) { // R_386_PC16
                 if (P + 1u >= file_end) { el_err(L, "x86: internal fixup out of range"); free(buf); return false; }
                 int64_t d = (int64_t)sval + (int64_t)o->rels[ri].addend - (int64_t)P;
-                if (d < -32768 || d > 32767) {
-                    el_err(L, "x86: relative reference to '%s' is out of range (%lld)", en, (long long)d);
-                    free(buf); return false;
-                }
+                // 64KB の区画の中では IP が 16 ビットで一周するので、どこへでも届く
                 wr16le_at(p, (uint16_t)((int32_t)d & 0xFFFF));
             } else {
                 el_err(L, "x86: unknown relocation type %u", (unsigned)type);

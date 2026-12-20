@@ -131,6 +131,8 @@ static void filer_task_main(void *arg) {
         if (((!filer_stop_req) && fstartup_try())) {
             filer_have_key =
                 false; // 起動したフレームのキーは捨てる（新しい画面へ持ち越さない）
+        } else if (((!filer_stop_req) && filer_boot_shell_try())) {
+            filer_have_key = false; // 起動後の画面がシェル（2026-12-18）
         } else if (filer_have_key) {
             filer_have_key = false;
             kbd_trace_mark(3, (uint8_t)filer_key_code, 0);

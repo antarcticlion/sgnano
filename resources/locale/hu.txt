@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME be/ki (japán/ango
 ui	IME の言語（日本語 / English / 한국어）	IME nyelv (japán / angol / koreai)
 ui	ひらがな / カタカナで確定	Elkötelezett hiragana / katakana
 ui	エディタのヘルプ	A szerkesztő segítsége
-ui	シェル	Héj
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (egy csh részhalmaz. exit / Ctrl-D a visszatéréshez, a súgó felsorolja a parancsokat)
 ui	一覧と移動	Lista és mozgó
 ui	ファイルの操作	Fájlműveletek
@@ -1205,3 +1205,5 @@ msg.phrase	2 Open	2 Megnyi
 msg.phrase	4 SaveAs	4 Máskén
 msg.phrase	12 Quit	12 Kilép
 msg.phrase	3 Save	3 Menté
+ui	起動後の画面	Indítási képernyő
+ui	ファイラー	Fájlkezelő

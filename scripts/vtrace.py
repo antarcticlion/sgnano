@@ -27,7 +27,7 @@ for s in ("vtrace_buf", "vtrace_n", "vtrace_arm", "vtrace_frozen", "vtrace_left"
 
 
 def ocd(cmds):
-    a = [O + "/src/openocd", "-s", O + "/tcl", "-f", "interface/cmsis-dap.cfg", "-f", "target/rp2350.cfg", "-c", "adapter speed 5000", "-c", "init"]
+    a = [O + "/src/openocd", "-s", O + "/tcl", "-f", os.path.join(os.path.dirname(os.path.realpath(__file__)), 'probe.cfg'), "-f", "target/rp2350.cfg", "-c", "adapter speed 5000", "-c", "init"]
     for c in cmds: a += ["-c", c]
     a += ["-c", "rp2350.cm0 mww 0xE000EDF0 0xA05F0000", "-c", "rp2350.cm1 mww 0xE000EDF0 0xA05F0000", "-c", "exit"]
     r = subprocess.run(a, capture_output=True, text=True)

@@ -122,8 +122,12 @@ const char *sgcc_elf_obj_name(const sgcc_elf_obj_t *o);
 bool sgcc_elf_is_elf_file(const char *path);
 // 未定義シンボルから実行時に必要なソース（base/math/stdio）を判定する
 void sgcc_elf_runtime_needs(sgcc_elf_obj_t *const *objs, int nobjs,
-                            bool *need_base, bool *need_math, bool *need_stdio);
+                            bool *need_base, bool *need_math, int *need_stdio);
 // 未定義シンボル名を重複なく集める（リンク時の実行時の入口集合に使う）
+// どれかのオブジェクトが name を定義しているか
+bool sgcc_elf_defines(sgcc_elf_obj_t *const *objs, int nobjs, const char *name);
+// libc の口への参照の末尾の '?' を外す（sgcc_libc_ref）
+void sgcc_elf_strip_optional(sgcc_elf_obj_t *const *objs, int nobjs);
 bool sgcc_elf_collect_undefined(sgcc_elf_obj_t *const *objs, int nobjs,
                                 char ***out_names, int *out_n);
 void sgcc_elf_free_names(char **names, int n);

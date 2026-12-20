@@ -58,9 +58,12 @@ static char *d_read_stdin(uint32_t *out_len) {
     return b;
 }
 #else
+#include "../lib/stdin_all.h"
 extern const sgx_api_t *sgx;
-static void *d_alloc(uint32_t n) { return sgx->psram_alloc(n ? n : 1u, 4u); }
-static void d_free(void *p) { if (p) sgx->psram_free(p); }
+// 確保は SDK の malloc（大きな塊を psram_alloc で取って中で配る）。psram_alloc を 1 つずつ呼ぶと、
+// ファームが 1 本のプログラムに持たせる確保の数（48）を超え、途中で NULL になった（2026-12-18）
+static void *d_alloc(uint32_t n) { return malloc(n ? n : 1u); }
+static void d_free(void *p) { free(p); }
 static void d_out(const char *s, uint32_t n) { if (n) sgx->term_write(s, n); }
 static void d_err(const char *s) {
     if (sgx->term_write_err) sgx->term_write_err(s, (uint32_t)strlen(s));
@@ -83,28 +86,7 @@ static char *d_read_file(const char *path, uint32_t *out_len) {
     return b;
 }
 static char *d_read_stdin(uint32_t *out_len) {
-    uint32_t cap = 16384u, n = 0;
-    char *b = (char *)d_alloc(cap + 1u);
-    if (!b) return NULL;
-    for (;;) {
-        if (n >= DIFF_MAX_BUF || d_stop()) break;
-        if (cap - n < 4096u && cap < DIFF_MAX_BUF) {
-            uint32_t nc = cap * 2u;
-            if (nc > DIFF_MAX_BUF) nc = DIFF_MAX_BUF;
-            char *nb = (char *)d_alloc(nc + 1u);
-            if (!nb) break;
-            if (n) memcpy(nb, b, n);
-            d_free(b);
-            b = nb;
-            cap = nc;
-        }
-        int r = sgx->stdin_read ? sgx->stdin_read(b + n, cap - n) : -1;
-        if (r <= 0) break;
-        n += (uint32_t)r;
-    }
-    b[n] = '\0';
-    *out_len = n;
-    return b;
+    return stdin_all(sgx, DIFF_MAX_BUF, out_len);
 }
 #endif
 

@@ -801,7 +801,9 @@ static bool ia6502_emit8(ia6502_t *ia, ia6502_expr_t *e, bool zp_context, int li
             t6502_err(c->diag, line, "6502 inline asm: zero-page address is out of range");
             return false;
         }
-        b8(&c->img, (uint8_t)(v & 0xFF));
+        // 補助ルーチンの文では、ゼロページの番地もローダーにずらしてもらう
+        if (zp_context && c->asm_zp) emit_zp_operand(c, (uint8_t)(v & 0xFF));
+        else b8(&c->img, (uint8_t)(v & 0xFF));
         return true;
     }
     if (e->pp == 1) { emit_imm_lo(c, e->sym, (int32_t)e->val); return true; }
@@ -820,7 +822,8 @@ static bool ia6502_emit16(ia6502_t *ia, ia6502_expr_t *e, int line) {
             t6502_err(c->diag, line, "6502 inline asm: 16-bit value %lld is out of range", (long long)v);
             return false;
         }
-        b8(&c->img, (uint8_t)(v & 0xFF));
+        if (c->asm_zp && (v >= 0) && (v <= 255)) emit_zp_operand(c, (uint8_t)v); // JMP (zp)
+        else b8(&c->img, (uint8_t)(v & 0xFF));
         b8(&c->img, (uint8_t)((v >> 8) & 0xFF));
         return true;
     }

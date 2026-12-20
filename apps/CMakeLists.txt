@@ -39,6 +39,11 @@ sgx_add_program(uuencode NAME "uuencode" SOURCES ${CMAKE_CURRENT_LIST_DIR}/uuenc
     OPTIONS -DSGX_APP_ABI_MINOR=43)
 sgx_add_program(uudecode NAME "uudecode" SOURCES ${CMAKE_CURRENT_LIST_DIR}/uudecode/uudecode.c
     OPTIONS -DSGX_APP_ABI_MINOR=43)
+# iconv（FreeBSD 由来の POSIX iconv シェルコマンド。C ライブラリは sdk/sgx/sgx_iconv.c、2026-12-18）
+sgx_add_program(iconv NAME "iconv"
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/iconv/iconv.c
+            ${CMAKE_SOURCE_DIR}/sdk/sgx/sgx_iconv.c
+    OPTIONS -DSGX_APP_ABI_MINOR=43)
 
 # POSIX シェルユーティリティ群 54 本（2026-12-14、S:/bin/*.sgx）
 set(SHUTILS_TARGETS "")
@@ -91,6 +96,7 @@ sgx_add_program(vdiff NAME "vdiff"
     SOURCES ${CMAKE_CURRENT_LIST_DIR}/vdiff/vdiff.c ${CMAKE_SOURCE_DIR}/sdk/sgx/sgx_curses.c
     OPTIONS -DSGX_APP_ABI_MINOR=43)
 # sgcc（sgnano 自前 C99 コンパイラ、Phase 1、ターゲット口 + Cortex-M33 Thumb-2 バックエンド、2026-12-14）
+# 像もヒープと同じ PSRAM に載るので -Os（2026-12-19）
 sgx_add_program(sgcc NAME "sgcc" STACK 65536
     SOURCES ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_main.c
             ${CMAKE_CURRENT_LIST_DIR}/sgcc/sgcc_pp.c
@@ -107,7 +113,7 @@ sgx_add_program(sgcc NAME "sgcc" STACK 65536
             ${CMAKE_CURRENT_LIST_DIR}/sgcc/target_68000.c
             ${CMAKE_CURRENT_LIST_DIR}/../src/filer/fdisasm.c
     INCLUDES ${CMAKE_CURRENT_LIST_DIR}/../src
-    OPTIONS -DSGX_APP_ABI_MINOR=43)
+    OPTIONS -DSGX_APP_ABI_MINOR=43 -Os)
 # comrun（拡張子 .com の CPU エミュレーションハーネス、2026-12-15）
 sgx_add_program(comrun NAME "comrun" STACK 32768
     SOURCES ${CMAKE_CURRENT_LIST_DIR}/comrun/comrun.c
@@ -124,7 +130,7 @@ sgx_add_program(make NAME "make" STACK 32768
     OPTIONS -DSGX_APP_ABI_MINOR=43)
 # sgas（ARMv8-M Cortex-M33 Thumb-2 / FPv5-SP / RP2350 DCP アセンブラ、MIT、2026-12-14）
 sgx_add_program(sgas NAME "sgas" STACK 32768
-    SOURCES ${CMAKE_CURRENT_LIST_DIR}/sgas/sgas.c ${CMAKE_CURRENT_LIST_DIR}/sgas/x86asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/m6502asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/z80asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/m68kasm.c
+    SOURCES ${CMAKE_CURRENT_LIST_DIR}/sgas/sgas.c ${CMAKE_CURRENT_LIST_DIR}/sgas/x86asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/m6502asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/z80asm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/m68kasm.c ${CMAKE_CURRENT_LIST_DIR}/sgas/sgas_pp.c ${CMAKE_CURRENT_LIST_DIR}/sgas/sgas_obj.c
     OPTIONS -DSGX_APP_ABI_MINOR=43)
 
 # ディスクのデフラグ／エンフラグ（2026-11-03、SGX。ABI 3.2 の sysdisk_*）。
@@ -358,6 +364,8 @@ sgx_add_program(pc98emu NAME "PC98EMU 386SX" FLAGS 1 STACK 32768
 # ここでは隣のフォルダ（既定 ../sgnano_doomgeneric・../sgnano_wav2mp3、-DSGNANO_DOOM_DIR= / -DSGNANO_WAV2MP3_DIR= で変えられる）を
 # それぞれの手順のまま ExternalProject で組み、できた .sgx を今までどおり build/sgx/ に写す。無ければ知らせて飛ばす。
 # 置き場は CMake の控えに残さない（2026-11-17 の教訓: 残ると指定を変えても古い置き場が使われ続けた）
+# 写しは build の段で（2026-12-19）。install の段に置くと、BUILD_BYPRODUCTS に挙げた .sgx が build の段で
+# 変わらないのを見て ninja が install を省き、組み直しても build/sgx に古い .sgx が残った
 include(ExternalProject)
 if(NOT DEFINED SGNANO_DOOM_DIR)
     get_filename_component(SGNANO_DOOM_DIR "${CMAKE_SOURCE_DIR}/../sgnano_doomgeneric" ABSOLUTE)
@@ -372,8 +380,9 @@ if(EXISTS "${SGNANO_DOOM_DIR}/CMakeLists.txt")
         CMAKE_GENERATOR Ninja
         CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=${SGNANO_DOOM_DIR}/cmake/toolchain-arm-none-eabi.cmake
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target doom
-        INSTALL_COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/sgx
-                COMMAND ${CMAKE_COMMAND} -E copy <BINARY_DIR>/sgx/doom.sgx ${CMAKE_BINARY_DIR}/sgx/doom.sgx
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/sgx
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different <BINARY_DIR>/sgx/doom.sgx ${CMAKE_BINARY_DIR}/sgx/doom.sgx
+        INSTALL_COMMAND ""
         BUILD_ALWAYS ON
         BUILD_BYPRODUCTS ${CMAKE_BINARY_DIR}/sgx/doom.sgx)
     message(STATUS "sgnano: DOOM.SGX from ${SGNANO_DOOM_DIR}")
@@ -388,8 +397,9 @@ if(EXISTS "${SGNANO_WAV2MP3_DIR}/CMakeLists.txt")
         CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=${SGNANO_WAV2MP3_DIR}/cmake/arm-none-eabi.cmake
                    -DWAV2MP3_BUILD_HOST=OFF -DWAV2MP3_BUILD_SGX=ON
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target wav2mp3
-        INSTALL_COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/sgx
-                COMMAND ${CMAKE_COMMAND} -E copy <BINARY_DIR>/sgx/wav2mp3.sgx ${CMAKE_BINARY_DIR}/sgx/wav2mp3.sgx
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/sgx
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different <BINARY_DIR>/sgx/wav2mp3.sgx ${CMAKE_BINARY_DIR}/sgx/wav2mp3.sgx
+        INSTALL_COMMAND ""
         BUILD_ALWAYS ON
         BUILD_BYPRODUCTS ${CMAKE_BINARY_DIR}/sgx/wav2mp3.sgx)
     message(STATUS "sgnano: WAV2MP3.SGX from ${SGNANO_WAV2MP3_DIR}")

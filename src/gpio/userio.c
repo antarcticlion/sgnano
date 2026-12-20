@@ -61,6 +61,9 @@ static bool fw_pin(unsigned pin) {
 static bool pin_ok(unsigned pin) {
     return (((pin < NUM_BANK0_GPIOS) && (!fw_pin(pin))));
 }
+bool userio_pin_ok(unsigned pin) {
+    return pin_ok(pin);
+}
 static bool pio2_pin_ok(unsigned pin) {
     return (((pin >= PIO2_PIN_MIN) && (pin <= PIO2_PIN_MAX)));
 } // PIO の設定の範囲（駆動は pin_ok で見る）
@@ -173,6 +176,19 @@ bool userio_gpio_get(unsigned pin) {
 }
 
 // ---- PIO2 ----
+uint32_t userio_pio_available_mask(void) {
+    return ((audio_voice_count() > 4u) ? 0u : 0x4u);
+}
+int userio_pio_select(int pio_idx) {
+    if ((pio_idx < 0))
+        return 2;
+    return ((pio_idx == 2) ? 2 : -SGX_ENODEV);
+}
+int userio_pio_set_gpio_base(unsigned pio_idx, unsigned base) {
+    if (((pio_idx != 2u) || (base != PIO2_GPIO_BASE)))
+        return -SGX_EINVAL;
+    return 0;
+}
 int userio_pio2_available(void) {
     if ((audio_voice_count() > 4u))
         return 0;

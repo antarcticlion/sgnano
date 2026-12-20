@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME mixgħul/mitfi (Ġ
 ui	IME の言語（日本語 / English / 한국어）	Lingwa IME (Ġappuniż / Ingliż / Korean)
 ui	ひらがな / カタカナで確定	Impenja bħala hiragana / katakana
 ui	エディタのヘルプ	L-għajnuna tal-editur
-ui	シェル	Qoxra
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (subsett csh. ħruġ / Ctrl-D biex jirritorna, jgħin jelenka l-kmandi)
 ui	一覧と移動	Lista u ċaqliq
 ui	ファイルの操作	Operazzjonijiet tal-fajl
@@ -145,7 +145,7 @@ ui	1 属性	1 Attr
 ui	2Drv情報	2 Info
 ui	3 移動	3 Nimxu
 ui	5 ﾌｫﾙﾀﾞ	5 Mkdir
-ui	6 シェル	6 Qoxra
+ui	6 シェル	6 Shell
 ui	8 編集	8 Editja
 ui	9 表示	9 Ara
 ui	10S:検査	10 S:chk
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Bħal
 msg.phrase	12 Quit	12 Ħruġ
 msg.phrase	3 Save	3 Issal
 msg.phrase	Version %s	Verżjoni %s
+ui	起動後の画面	Skrin tal-bidu
+ui	ファイラー	Maniġer tal-fajls

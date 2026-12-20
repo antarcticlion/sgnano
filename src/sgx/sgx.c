@@ -4,6 +4,8 @@
 // 画面の頼み（モード・表示・ページ）はアプリ時間に片付ける（rbrun.c の machine_request）。ファイルは usb_lock の中で（rbfs）。
 // フラッシュに置く（Ruby の VM と同じく、走っている間は FB の取得の間 core1 を待たせる: render_park_on）
 #include "gfx/gfx_sys.h"
+#include "sgx/sgx_fmt.h"
+#include "sgx/sgx_strtod.h"
 #include "sgx/sgx.h"
 #include "sgx/cpu_guess.h"
 #include "sgx/sgx_file_select.h"
@@ -66,6 +68,7 @@
 #include <math.h>
 #include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(((sizeof(sgx_lr_obj_t) == sizeof(rbm_lr_obj_t)) &&
@@ -185,10 +188,10 @@ typedef struct sgx_prog {
     uint16_t abi_major,
         abi_minor; // 読み込んだ像の ABI 版（2026-11-29、5.22 の構造体末尾拡張の後方互換用）
     char path[200], dir[200];
-    char args[480];
-    char *argv[9];
+    char **argv; // 並びと字を 1 つの塊で取る（prog_args_new。2026-12-19）
     int argc;
     blk_t blk[MAX_BLOCKS];
+    bool blk_warned; // 上限に当たった知らせを出した
     struct sgx_file *ra; // MAX_RA 個（PSRAM）
     volatile bool stop_req;
     volatile bool suspended; // シェルからの一時停止（MB_SIGSTOP。2026-11-24）
@@ -750,6 +753,13 @@ static void *track(void *p, uint32_t bytes, bool psram) {
             return p;
         }
     psram ? pmem_free(p) : vmem_free(p);
+    // 黙って NULL を返すと気づけない（awk・sed などが途中から壊れた。2026-12-18）。1 本につき 1 度だけ出す
+    if ((!g->blk_warned)) {
+        g->blk_warned = true;
+        printf("[sgx] ** program %d holds %u blocks, the limit: use malloc "
+               "for small ones **\n",
+               g->id, (unsigned)MAX_BLOCKS);
+    }
     return NULL;
 }
 // アリーナはアプリのタスクもアプリ時間に触る。アプリはアプリ時間に usb_lock を持っているので、その中で
@@ -997,8 +1007,9 @@ static void a_log(const char *s, unsigned n) {
     for (unsigned i = 0; (i < n); (i++))
         putchar(s[i]);
 }
+// 浮動小数点の変換は C のとおりに（pico_printf の %g などは形が違う。sgx_fmt.c、2026-12-18）
 static int a_vsnprintf(char *b, size_t n, const char *f, va_list ap) {
-    return vsnprintf(b, n, f, ap);
+    return sgx_fmt_vsnprintf(b, n, f, ap);
 }
 static void a_term_write(const char *s, unsigned n) {
     mb_mutex_lock_always((&term_lock));
@@ -2058,6 +2069,15 @@ static bool a_gpio_get(unsigned pin) {
 }
 static int a_pio2_available(void) {
     return userio_pio2_available();
+}
+static uint32_t a_pio_available_mask(void) {
+    return userio_pio_available_mask();
+}
+static int a_pio_select(int pio_idx) {
+    return userio_pio_select(pio_idx);
+}
+static int a_pio_set_gpio_base(unsigned pio_idx, unsigned base) {
+    return userio_pio_set_gpio_base(pio_idx, base);
 }
 static int a_pio2_load(const uint16_t *insns, unsigned count) {
     return userio_pio2_load(insns, count);
@@ -4044,6 +4064,37 @@ static int a_fft_real(const float *in, float *out, uint32_t n) {
     return ((r ? -SGX_EINVAL : 0));
 }
 
+// 引数の並び（argv[0] = path）と字を 1 つの塊に写す（2026-12-19）。以前は 7 個・480 バイトの
+// 決まった置き場で、入らない分を黙って落とし、`rm *.OUT` が途中までしか消さずに成功を返した
+#define PROG_ARGS_MAX (256u * 1024u)
+static bool prog_args_new(sgx_prog_t *g, int argc, const char *const *argv) {
+    const unsigned n = ((argc > 0) ? (unsigned)argc : 0u);
+    uint32_t bytes = (((n + 2u) * (uint32_t)sizeof(char *)));
+    for (unsigned i = 0; ((i < n) && (bytes <= PROG_ARGS_MAX)); (i++))
+        bytes += (uint32_t)(strlen(argv[i]) + 1u);
+    char **v = NULL;
+    if ((bytes <= PROG_ARGS_MAX)) {
+        usb_lock();
+        v = pmem_alloc(bytes, 8, VMEM_HEAP_HIGH, "sgx args");
+        usb_unlock();
+    }
+    if ((!v)) {
+        printf("[sgx] %s: no room for %u arguments\n", g->path, n);
+        return false;
+    }
+    char *at = ((char *)(v + (n + 2u)));
+    v[0] = g->path;
+    for (unsigned i = 0; (i < n); (i++)) {
+        const size_t l = ((strlen(argv[i]) + 1u));
+        memcpy(at, argv[i], l);
+        v[(i + 1u)] = at;
+        at += l;
+    }
+    v[(n + 1u)] = NULL;
+    g->argv = v;
+    g->argc = (int)(n + 1u);
+    return true;
+}
 static sgx_prog_t *prog_new(const char *path, const char *dir, int argc,
                             const char *const *argv) {
     sgx_prog_t *g = NULL;
@@ -4059,18 +4110,10 @@ static sgx_prog_t *prog_new(const char *path, const char *dir, int argc,
     g->used = true;
     snprintf(g->path, sizeof g->path, "%s", path);
     snprintf(g->dir, sizeof g->dir, "%s", dir);
-    unsigned at = 0;
-    g->argv[0] = g->path;
-    g->argc = 1;
-    for (int i = 0; ((i < argc) && (g->argc < 8)); (i++)) {
-        const unsigned l = (((unsigned)strlen(argv[i]) + 1u));
-        if (((at + l) > sizeof g->args))
-            break;
-        memcpy((g->args + at), argv[i], l);
-        g->argv[(g->argc++)] = ((g->args + at));
-        at += l;
+    if ((!prog_args_new(g, argc, argv))) {
+        g->used = false;
+        return NULL;
     }
-    g->argv[g->argc] = NULL;
     usb_lock();
     g->ra = pmem_alloc((sizeof(struct sgx_file) * MAX_RA), 8, VMEM_HEAP_HIGH,
                        "sgx files");
@@ -4114,11 +4157,17 @@ static void prog_cleanup(sgx_prog_t *g) {
         pmem_free(g->ra);
         g->ra = NULL;
     }
+    if (g->argv) {
+        pmem_free(g->argv);
+        g->argv = NULL;
+        g->argc = 0;
+    }
     usb_unlock();
     sgx_store_drop_owner(
         g->id); // 残っていれば（殺された）書き戻さずに捨てる（ABI 4.0）
     userio_pio2_release(
         g->id); // PIO2 をこのプログラムが持っていたら、SM・命令・FIFO を片づける（ABI 5.0）
+    userio_mculink_release(g->id); // MCULINK ハンドルを片づける（ABI 5.51）
     gfx_sys_release_owner(
         g->id); // 描画の画像を返し、FB・ビットマップの描画の状態を既定へ（ABI 5.3）
     ipc_close_owner(g); // 開いた IPC の口を閉じ、持っていたミューテックスを返す（ABI 5.42）
@@ -4262,9 +4311,9 @@ static int a_spawn(const char *path, int argc, const char *const *argv) {
     sgx_prog_t *g = NULL;
     const char *why = NULL;
     if (((!e) && (got == st.size))) {
-        char dir[260];
-        rb_path_parent(abs, dir, sizeof dir);
-        g = prog_new(abs, dir, argc, argv);
+        // 作業フォルダは呼び手のもの（2026-12-19）。以前は起こすプログラムのフォルダで、
+        // `xargs rm`・`env`・`timeout` などに相対の名前を渡しても見つからなかった
+        g = prog_new(abs, P->dir, argc, argv);
         why = ((g ? load_image(g, tmp, got) : "too many programs"));
     } else
         why = "could not read the file";
@@ -4345,7 +4394,11 @@ static const void *const dfuncs[1] = {
 #define SGX_DF(n)                                                              \
     extern const char sgxdf_##n[] __asm__(                                     \
         #n); // 名前で番地を取る（コンパイラの組み込みの sin などの宣言とぶつからないように）
+// ABI 5.49（2026-12-19）: C の関数を同じ表の続きに。SGX_DFR は、pico_float の版に向け直す前の newlib の版
+#define SGX_DFR(n) extern const char sgxdf_##n[] __asm__("__real_" #n);
 #include "sgx_dfuncs.inc"
+#include "sgx_cfuncs.inc"
+#undef SGX_DFR
 #undef SGX_DF
 // ---- ABI 5.3: FB のプリミティブ描画（src/gfx/、SPEC_gfx.md）----
 // 描く先の番号の DC を引いて呼ぶ。使えない描く先（モード 7 を開いていないビットマップなど）は何もしない
@@ -4732,10 +4785,22 @@ static void a_gfx_text_extent(int t, const char *s, uint32_t len, int32_t *w,
 
 static const void *const dfuncs[] = {
 #define SGX_DF(n) (const void *)sgxdf_##n,
+#define SGX_DFR(n) SGX_DF(n)
 #include "sgx_dfuncs.inc"
+#include "sgx_cfuncs.inc"
+#undef SGX_DFR
 #undef SGX_DF
 };
 #endif
+// 5.48: ファームの strtod / strtof（newlib、フラッシュ）をそのまま渡す（2026-12-18）
+// newlib の版は大きい数で malloc を呼ぶ（ファームでは失敗して止まる）ので自前の版を（sgx_strtod.c）
+static double a_strtod(const char *s, char **end) {
+    return sgx_strtod(s, end);
+}
+static float a_strtof(const char *s, char **end) {
+    return sgx_strtof(s, end);
+}
+
 static const void *const *a_double_funcs(unsigned *count) {
     if (count)
         *count = ((sizeof dfuncs / sizeof dfuncs[0]));
@@ -4877,7 +4942,17 @@ static int a_drive_stat(char letter, sgx_drive_stat_t *out) {
 }
 
 // ---- ABI 5.45（2026-12-15）: プログラムバイナリの CPU 判別 ----
+// comrun は走らせるファイルの中身を全部渡してここで決める。その形式の名前を
+// 覚えておき、ファイラーから走らせたときの終わりの行に出す（2026-12-19）
+static const char *cpu_fmt_last;
+void sgx_cpu_format_clear(void) {
+    cpu_fmt_last = NULL;
+}
+const char *sgx_cpu_format(void) {
+    return cpu_fmt_last;
+}
 static int a_cpu_guess(const void *data, uint32_t len) {
+    cpu_fmt_last = cpu_guess_format((const uint8_t *)data, len);
     return cpu_guess_binary((const uint8_t *)data, len);
 }
 
@@ -5371,6 +5446,20 @@ static const sgx_api_t api = {
     .gfx_image_xform = a_gfx_image_xform,
     .file_select = a_file_select, // 5.37
     .cpu_guess = a_cpu_guess, // 5.45
+    .strtod = a_strtod,       // 5.48
+    .strtof = a_strtof,
+    .pio_available_mask = a_pio_available_mask, // 5.50
+    .pio_select = a_pio_select,
+    .pio_set_gpio_base = a_pio_set_gpio_base,
+    .mculink_open = userio_mculink_open, // 5.51
+    .mculink_close = userio_mculink_close,
+    .mculink_poll = userio_mculink_poll,
+    .mculink_send = userio_mculink_send,
+    .mculink_recv = userio_mculink_recv,
+    .mculink_state = userio_mculink_state,
+    .mculink_mtu = userio_mculink_mtu,
+    .mculink_tx_space = userio_mculink_tx_space,
+    .mculink_stats = userio_mculink_stats,
 };
 
 // ---- 走らせる・後片づけ（アプリのタスクから。rbrun.c）----
@@ -5411,7 +5500,7 @@ static const char *session_start_common(const uint8_t *img, uint32_t n,
     usbwatch_hold_drop =
         true; // 使っていない機器を抜いても USB のホストを作り直さない（Doom から）
     usbufi_play_stop(); // CD の先読みは PSRAM を使う（2026-10-24、ユーザー指示）
-    fs_cache_release(); // exFAT・NTFS の 2MB を返す（大きい world の画面のため。2026-11-09）
+    rbfs_cache_release_wait(); // exFAT・NTFS の 2MB を返す（大きい world の画面のため。2026-11-09）
     sgx_prog_t *g = prog_new(path, dir, argc, argv);
     const char *e =
         (((!g) ? "no room"
@@ -5460,7 +5549,7 @@ sgx_session_start_builtin(int (*entry)(const void *api, int argc, char **argv),
     S->active = true;
     usbwatch_hold_drop = true;
     usbufi_play_stop();
-    fs_cache_release(); // exFAT・NTFS の 2MB を返す（2026-11-09）
+    rbfs_cache_release_wait(); // exFAT・NTFS の 2MB を返す（2026-11-09）
     sgx_prog_t *g = prog_new(path, dir, argc, argv);
     const char *e = ((g ? NULL : "no room"));
     if ((!e)) {

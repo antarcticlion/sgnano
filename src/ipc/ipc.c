@@ -777,6 +777,10 @@ void *ipc_port_self(void) {
     return mb_self();
 }
 bool ipc_port_task_ok(void) {
+#ifdef SGNANO_SGCORE // 両コアとも RTOS のタスク
+    return (mb_self() != NULL);
+#else
     return (((get_core_num() == 1u) && (mb_self() != NULL)));
+#endif
 }
 #endif

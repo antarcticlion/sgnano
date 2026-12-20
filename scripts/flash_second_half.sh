@@ -22,7 +22,7 @@ n=$(( (total + CHUNK - 1) / CHUNK ))
 echo "bin=$BIN $total bytes, $n chunks of $CHUNK at $BASE, SWD ${SPEED} kHz"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-ocd() { "$OPENOCD" -s "$OPENOCD_SCRIPTS" -f interface/cmsis-dap.cfg -f target/rp2350-rescue.cfg "$@"; }
+ocd() { "$OPENOCD" -s "$OPENOCD_SCRIPTS" -f "$(dirname "$(realpath "$0")")/probe.cfg" -f target/rp2350-rescue.cfg "$@"; }
 for i in $(seq "$START_CHUNK" $((n - 1))); do
     off=$((i * CHUNK))
     f="$tmp/chunk_$i.bin"

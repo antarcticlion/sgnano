@@ -36,14 +36,40 @@ bool sgcc_tok_eq(const sgcc_tok_t *t, const char *s) {
     return t->len == slen && memcmp(t->loc, s, (size_t)slen) == 0;
 }
 
-static sgcc_tok_t *new_tok(sgcc_tok_kind_t kind, const char *loc, int len,
-                           const char *file, int line) {
-    sgcc_tok_t *t = (sgcc_tok_t *)calloc(1, sizeof(sgcc_tok_t));
-    if (!t) return NULL;
-    t->kind = kind;
+// トークンはまとめて取る。1 つずつだと、管理の分と合わせて倍近くになる。かたまりの先頭の
+// 1 つは、かたまりどうしをつなぐのに使う（next = 次のかたまり、len = 使った数）
+#define TOK_BLOCK 128
+typedef struct { // 読み飛ばした、標準ヘッダの static 関数
+    const char *start, *end, *name;
+    int len, line;
+    sgcc_tok_t *prev; // この直後に入る
+    sgcc_tok_t *last; // 入れたものの終わり（まだなら NULL）
+    bool need;
+} sys_fn_t;
+typedef struct {
+    sgcc_tok_t *head;   // 先頭の 1 つ（中身は使わない。next が最初のトークン）
+    sgcc_tok_t *block;
+    sys_fn_t *fn;
+    int nfn, cap;
+    bool all; // 実行時ソース: static でない関数も読み飛ばす
+    const char *filename;
+    sgcc_diag_t *diag;
+} lex_t;
+
+static sgcc_tok_t *new_tok(lex_t *lx, sgcc_tok_kind_t kind, const char *loc, int len, int line) {
+    if ((lx->block == NULL) || (lx->block->len >= (TOK_BLOCK - 1))) {
+        sgcc_tok_t *b = (sgcc_tok_t *)calloc(TOK_BLOCK, sizeof(*b));
+        if (b == NULL) {
+            sgcc_error(lx->diag, lx->filename, line, "out of memory");
+            return NULL;
+        }
+        b->next = lx->block;
+        lx->block = b;
+    }
+    sgcc_tok_t *t = &lx->block[++lx->block->len];
+    t->kind = (uint8_t)kind;
     t->loc = loc;
     t->len = len;
-    t->file = file;
     t->line = line;
     return t;
 }
@@ -223,15 +249,157 @@ static int utf8_id_len(const char *p, bool is_start) {
     return n;
 }
 
-sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *diag) {
-    sgcc_tok_t head = {0};
-    sgcc_tok_t *cur = &head;
-    const char *p = src;
-    int line = 1;
+// 注釈・文字列・文字定数なら、その終わりを返す。ほかは p のまま
+static const char *skip_quoted(const char *p, int *line) {
+    if ((p[0] == '/') && (p[1] == '*')) {
+        for (p += 2; (*p != 0) && (!((p[0] == '*') && (p[1] == '/'))); p++) {
+            if (*p == '\n') (*line)++;
+        }
+        return ((*p != 0) ? (p + 2) : p);
+    }
+    if ((p[0] == '/') && (p[1] == '/')) {
+        while ((*p != 0) && (*p != '\n')) p++;
+        return p;
+    }
+    if ((*p == '"') || (*p == '\'')) {
+        const char q = *p++;
+        while ((*p != 0) && (*p != q) && (*p != '\n')) p += (((*p == '\\') && (p[1] != 0)) ? 2 : 1);
+        return ((*p != 0) ? (p + 1) : p);
+    }
+    return p;
+}
 
-    while (*p) {
+// p（static の所）から始まるのが関数の定義か宣言なら、控えて終わりの次を返す。違えば NULL。
+// 標準ヘッダの使わない関数を木にしないため（<stdio.h> だけで 2MB 使い、実機で組めなかった）
+static const char *sys_skip(lex_t *lx, const char *p, int *line, sgcc_tok_t *prev) {
+    const char *const start = p;
+    const char *id = NULL;
+    const char *name = NULL;
+    int id_len = 0;
+    int name_len = 0;
+    int ln = *line;
+    int par = 0;
+    int brace = 0;
+    char last = 0;
+    for (;;) {
+        const char *q = skip_quoted(p, &ln);
+        if (q != p) {
+            p = q;
+            continue;
+        }
+        const char ch = *p;
+        if ((ch == 0) || (ch == SGCC_SYS_END)) return NULL;
+        if (isalpha((unsigned char)ch) || (ch == '_')) {
+            id = p;
+            while (isalnum((unsigned char)*p) || (*p == '_')) p++;
+            id_len = (int)(p - id);
+            last = 'a';
+            continue;
+        }
+        p++;
+        if (ch == '\n') ln++;
+        if (isspace((unsigned char)ch)) continue;
+        if ((ch == '(') && (brace == 0)) {
+            if (name == NULL) { // 最初の括弧の前が名前
+                if ((id == NULL) || (last != 'a')) return NULL;
+                if (is_kw(id, id_len) || (strncmp(id, "__attribute", 11) == 0)) return NULL;
+                name = id;
+                name_len = id_len;
+            }
+            par++;
+        } else if ((ch == ')') && (brace == 0)) {
+            par--;
+        } else if ((brace == 0) && (par == 0)) {
+            if ((name == NULL) && ((ch == ';') || (ch == '=') || (ch == '{') || (ch == ',') ||
+                                   (ch == '['))) return NULL;
+            if ((ch == '=') || (ch == ',')) return NULL;
+            if (ch == ';') break;
+            if (ch == '{') {
+                if (last != ')') return NULL;
+                brace = 1;
+            }
+        } else if (ch == '{') {
+            brace++;
+        } else if ((ch == '}') && (--brace == 0)) {
+            break;
+        }
+        last = ch;
+    }
+    if (lx->nfn >= lx->cap) {
+        const int nc = ((lx->cap != 0) ? (lx->cap * 2) : 64);
+        sys_fn_t *nf = (sys_fn_t *)realloc(lx->fn, ((size_t)nc * sizeof(*nf)));
+        if (nf == NULL) return NULL;
+        lx->fn = nf;
+        lx->cap = nc;
+    }
+    lx->fn[lx->nfn++] = (sys_fn_t){start, p, name, name_len, *line, prev, NULL, false};
+    *line = ln;
+    return p;
+}
+
+static void sys_use(lex_t *lx, const char *s, int len) { // この名前の関数が要る
+    for (int i = 0; i < lx->nfn; i++) {
+        sys_fn_t *f = &lx->fn[i];
+        if ((f->len == len) && (memcmp(f->name, s, (size_t)len) == 0)) f->need = true;
+    }
+}
+static void sys_use_text(lex_t *lx, const char *p, const char *end) { // 文の中の名前を全部
+    while (p < end) {
+        if (isalpha((unsigned char)*p) || (*p == '_')) {
+            const char *id = p;
+            while ((p < end) && (isalnum((unsigned char)*p) || (*p == '_'))) p++;
+            sys_use(lx, id, (int)(p - id));
+        } else {
+            p++;
+        }
+    }
+}
+
+static void free_blocks(sgcc_tok_t *b) {
+    while (b != NULL) {
+        sgcc_tok_t *const nb = b->next;
+        for (int i = 1; i <= b->len; i++) {
+            if ((b[i].kind != TK_STR) && (b[i].kind != TK_ATTR)) continue;
+            free(b[i].str);
+            free(b[i].wstr);
+        }
+        free(b);
+        b = nb;
+    }
+}
+
+// src から end まで（end が NULL なら終わりまで）を読み、cur の後ろにつなぐ。終わりを返す
+static sgcc_tok_t *lex_range(lex_t *lx, const char *src, const char *end, int line,
+                             sgcc_tok_t *cur) {
+    const char *const filename = lx->filename;
+    sgcc_diag_t *const diag = lx->diag;
+    const char *p = src;
+    bool sys = lx->all;
+    int depth = 0;
+
+    while ((*p != 0) && ((end == NULL) || (p < end))) {
         if (*p == '\n') { line++; p++; continue; }
         if (isspace((unsigned char)*p)) { p++; continue; }
+        if ((*p == SGCC_SYS_BEGIN) || (*p == SGCC_SYS_END)) {
+            sys = (*p == SGCC_SYS_BEGIN);
+            depth = 0;
+            p++;
+            continue;
+        }
+        if (sys) {
+            if (*p == '{') depth++;
+            if (*p == '}') depth--;
+            if ((depth == 0) &&
+                (lx->all ? (utf8_id_len(p, true) > 0)
+                         : ((strncmp(p, "static", 6) == 0) && isspace((unsigned char)p[6]))) &&
+                ((cur->loc == NULL) || (cur->loc[0] == ';') || (cur->loc[0] == '}'))) {
+                const char *q = sys_skip(lx, p, &line, cur);
+                if (q != NULL) {
+                    p = q;
+                    continue;
+                }
+            }
+        }
 
         // 行コメント
         if (p[0] == '/' && p[1] == '/') {
@@ -248,7 +416,6 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
             }
             if (!*p) {
                 sgcc_error(diag, filename, line, "unterminated block comment");
-                sgcc_free_tokens(head.next);
                 return NULL;
             }
             p += 2;
@@ -297,7 +464,6 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
                     }
                     if (*r != 'p' && *r != 'P') {
                         sgcc_error(diag, filename, line, "hexadecimal floating constant requires an exponent");
-                        sgcc_free_tokens(head.next);
                         return NULL;
                     }
                     r++;
@@ -322,10 +488,9 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
                     if (*p == 'i' || *p == 'I' || *p == 'j' || *p == 'J') imag = true;
                     p++;
                 }
-                sgcc_tok_t *t = new_tok(TK_NUM, start, (int)(p - start), filename, line);
+                sgcc_tok_t *t = new_tok(lx, TK_NUM, start, (int)(p - start), line);
                 t->is_f32 = f32;
                 t->fval = f32 ? sgcc_round_f32(dv) : dv;
-                t->ival = (int64_t)dv;
                 t->is_float = true;
                 t->is_imag = imag;
                 cur->next = t; cur = t;
@@ -341,7 +506,7 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
                 else lcnt++;
                 p++;
             }
-            sgcc_tok_t *t = new_tok(TK_NUM, start, (int)(p - start), filename, line);
+            sgcc_tok_t *t = new_tok(lx, TK_NUM, start, (int)(p - start), line);
             t->ival = (int64_t)uv;
             t->is_unsigned = is_u;
             t->is_long = (lcnt >= 1);
@@ -390,11 +555,10 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
             }
             if (*p != '\'' || nch == 0) {
                 sgcc_error(diag, filename, line, "unterminated char literal");
-                sgcc_free_tokens(head.next);
                 return NULL;
             }
             p++;
-            sgcc_tok_t *t = new_tok(TK_NUM, start, (int)(p - start), filename, line);
+            sgcc_tok_t *t = new_tok(lx, TK_NUM, start, (int)(p - start), line);
             t->ival = wide ? (int64_t)(int32_t)val : (int64_t)(nch == 1 ? (int64_t)val : (int64_t)(int32_t)val);
             t->is_wide = wide;
             cur->next = t; cur = t;
@@ -408,12 +572,11 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
             size_t cap = 64, len = 0;
             char *buf = (char *)malloc(cap);
             uint32_t *wbuf = wide ? (uint32_t *)malloc(cap * sizeof(uint32_t)) : NULL;
-            if (!buf || (wide && !wbuf)) { free(buf); free(wbuf); sgcc_free_tokens(head.next); return NULL; }
+            if (!buf || (wide && !wbuf)) { free(buf); free(wbuf); return NULL; }
             while (*p && *p != '"') {
                 if (*p == '\n') {
                     free(buf); free(wbuf);
                     sgcc_error(diag, filename, line, "unterminated string literal");
-                    sgcc_free_tokens(head.next);
                     return NULL;
                 }
                 uint32_t ch;
@@ -429,11 +592,11 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
                 if (len + 6 > cap) {
                     cap *= 2;
                     char *nb = (char *)realloc(buf, cap);
-                    if (!nb) { free(buf); free(wbuf); sgcc_free_tokens(head.next); return NULL; }
+                    if (!nb) { free(buf); free(wbuf); return NULL; }
                     buf = nb;
                     if (wide) {
                         uint32_t *nw = (uint32_t *)realloc(wbuf, cap * sizeof(uint32_t));
-                        if (!nw) { free(buf); free(wbuf); sgcc_free_tokens(head.next); return NULL; }
+                        if (!nw) { free(buf); free(wbuf); return NULL; }
                         wbuf = nw;
                     }
                 }
@@ -448,13 +611,12 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
             if (*p != '"') {
                 free(buf); free(wbuf);
                 sgcc_error(diag, filename, line, "unterminated string literal");
-                sgcc_free_tokens(head.next);
                 return NULL;
             }
             p++;
             if (wide) wbuf[len] = 0;
             buf[len++] = '\0';
-            sgcc_tok_t *t = new_tok(TK_STR, start, (int)(p - start), filename, line);
+            sgcc_tok_t *t = new_tok(lx, TK_STR, start, (int)(p - start), line);
             t->str = buf;
             t->str_len = (int)len;
             t->is_wide = wide;
@@ -516,10 +678,10 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
                             if (q < attr_end && *q == '"') q++;
                             nm[nl] = 0;
                             if (nl > 0) {
-                                sgcc_tok_t *at = new_tok(TK_ATTR, id0, (int)(q - id0), filename, attr_line);
-                                if (!at) { sgcc_free_tokens(head.next); return NULL; }
+                                sgcc_tok_t *at = new_tok(lx, TK_ATTR, id0, (int)(q - id0), attr_line);
+                                if (!at) { return NULL; }
                                 at->str = (char *)malloc(nl + 1);
-                                if (!at->str) { free(at); sgcc_free_tokens(head.next); return NULL; }
+                                if (!at->str) return NULL;
                                 memcpy(at->str, nm, nl + 1);
                                 cur->next = at; cur = at;
                             }
@@ -531,7 +693,7 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
                 continue;
             }
             sgcc_tok_kind_t k = is_kw(start, len) ? TK_KW : TK_IDENT;
-            sgcc_tok_t *t = new_tok(k, start, len, filename, line);
+            sgcc_tok_t *t = new_tok(lx, k, start, len, line);
             cur->next = t; cur = t;
             continue;
         }
@@ -540,7 +702,7 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
         int plen = 0;
         for (int i = 0; k_puncts[i]; i++) {
             int l = (int)strlen(k_puncts[i]);
-            if (memcmp(p, k_puncts[i], (size_t)l) == 0) { plen = l; break; }
+            if (strncmp(p, k_puncts[i], (size_t)l) == 0) { plen = l; break; }
         }
         if (plen == 0 && ispunct((unsigned char)*p)) plen = 1;
         if (plen > 0) {
@@ -553,27 +715,99 @@ sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *di
             else if (plen == 2 && memcmp(p, "%>", 2) == 0) { loc = "}"; tlen = 1; }
             else if (plen == 2 && memcmp(p, "%:", 2) == 0) { loc = "#"; tlen = 1; }
             else if (plen == 4) { loc = "##"; tlen = 2; }
-            sgcc_tok_t *t = new_tok(TK_PUNCT, loc, tlen, filename, line);
+            sgcc_tok_t *t = new_tok(lx, TK_PUNCT, loc, tlen, line);
             p += plen;
             cur->next = t; cur = t;
             continue;
         }
 
         sgcc_error(diag, filename, line, "unexpected character 0x%02x", (unsigned char)*p);
-        sgcc_free_tokens(head.next);
         return NULL;
     }
 
-    cur->next = new_tok(TK_EOF, p, 0, filename, line);
-    return head.next;
+    return cur;
+}
+
+static bool unit_defines(const sgcc_unit_t *u, const char *s, int len) {
+    for (const sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+        if (g->is_func && g->is_defined && (strncmp(g->name, s, (size_t)len) == 0) &&
+            (g->name[len] == 0)) return true;
+    }
+    return false;
+}
+
+sgcc_tok_t *sgcc_tokenize(const char *src, const char *filename, sgcc_diag_t *diag) {
+    return sgcc_tokenize_needed(src, filename, NULL, NULL, diag);
+}
+
+sgcc_tok_t *sgcc_tokenize_needed(const char *src, const char *filename, const sgcc_names_t *need,
+                                 const sgcc_unit_t *u, sgcc_diag_t *diag) {
+    lex_t lx = {0};
+    lx.all = (need != NULL);
+    lx.filename = filename;
+    lx.diag = diag;
+    lx.head = new_tok(&lx, TK_EOF, NULL, 0, 0);
+    sgcc_tok_t *const first = ((lx.head != NULL) ? new_tok(&lx, TK_EOF, NULL, 0, 0) : NULL);
+    sgcc_tok_t *end = ((lx.head != NULL) ? lex_range(&lx, src, NULL, 1, lx.head) : NULL);
+    lx.all = false;
+    if (end != NULL) {
+        bool has_asm = false;
+        for (int i = 0; (need != NULL) && (i < lx.nfn); i++) {
+            if (unit_defines(u, lx.fn[i].name, lx.fn[i].len)) lx.fn[i].len = -1;
+        }
+        for (int i = 0; (need != NULL) && (i < need->n); i++) {
+            sys_use(&lx, need->names[i], (int)strcspn(need->names[i], "."));
+        }
+        for (const sgcc_tok_t *t = lx.head->next; t != NULL; t = t->next) {
+            if (t->kind != TK_IDENT) continue;
+            if (lx.nfn > 0) sys_use(&lx, t->loc, t->len);
+            has_asm = (has_asm || sgcc_tok_eq(t, "asm") || sgcc_tok_eq(t, "__asm__"));
+        }
+        // アセンブラの文字列の中から呼ばれることがある
+        for (const sgcc_tok_t *t = lx.head->next; has_asm && (t != NULL); t = t->next) {
+            if (t->kind == TK_STR) sys_use_text(&lx, t->loc, (t->loc + t->len));
+        }
+        // 読んだ関数の中に出てきた名前の分も。前から順に入れれば、同じ所に入るものも並びが保てる
+        for (bool again = true; again;) {
+            again = false;
+            for (int i = 0; i < lx.nfn; i++) {
+                sys_fn_t *f = &lx.fn[i];
+                if ((!f->need) || (f->name == NULL)) continue;
+                sys_use_text(&lx, f->start, f->end);
+                f->name = NULL;
+                f->len = -1; // もう見た
+                again = true;
+            }
+        }
+        for (int i = (lx.nfn - 1); (i >= 0) && (end != NULL); i--) { // 後ろから入れる
+            sys_fn_t *f = &lx.fn[i];
+            if (!f->need) continue;
+            sgcc_tok_t *next = f->prev->next;
+            f->prev->next = NULL;
+            sgcc_tok_t *last = lex_range(&lx, f->start, f->end, f->line, f->prev);
+            if (last == NULL) {
+                end = NULL;
+            } else {
+                last->next = next;
+                if (f->prev == end) end = last;
+            }
+        }
+    }
+    sgcc_tok_t *eof = ((end != NULL) ? new_tok(&lx, TK_EOF, (src + strlen(src)), 0, 0) : NULL);
+    free(lx.fn);
+    if (eof == NULL) {
+        free_blocks(lx.block);
+        return NULL;
+    }
+    eof->line = ((end->line > 0) ? end->line : 1);
+    end->next = eof;
+    // 最初のトークンを head のすぐ後ろへ写し、head にかたまりの並びを控える（返すときに辿る）
+    *first = *lx.head->next;
+    lx.head->next->kind = TK_PUNCT; // 文字列の持ち主は写した先
+    lx.head->next = lx.block;
+    return first;
 }
 
 void sgcc_free_tokens(sgcc_tok_t *tok) {
-    while (tok) {
-        sgcc_tok_t *nxt = tok->next;
-        free(tok->str);
-        free(tok->wstr);
-        free(tok);
-        tok = nxt;
-    }
+    if (tok != NULL) free_blocks(tok[-1].next);
 }

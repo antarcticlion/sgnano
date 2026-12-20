@@ -20,6 +20,11 @@
 typedef struct {
     uint8_t *data;
     uint32_t len, cap;
+    // -O1 / -Os のためのもの（sgcc_x86_opt.inc）
+    uint32_t *j; // 分岐の位置（最上位ビット = 条件つき）
+    uint32_t n_j, cap_j;
+    uint32_t ax_at, zf_at; // len がこの値のままなら、AX に局所変数 ax_d・ZF に AX の真偽がある
+    int ax_d, ax_size;
 } xbuf_t;
 
 static void xb_reserve(xbuf_t *b, uint32_t add) {
@@ -46,6 +51,17 @@ static void xb_patch16(xbuf_t *b, uint32_t off, uint16_t v) {
 }
 static void xb_align2(xbuf_t *b) {
     if (b->len & 1u) xb8(b, 0x90u); // NOP
+}
+
+static void xb_note_jump(xbuf_t *b, uint32_t at) {
+    if (b->n_j >= b->cap_j) {
+        const uint32_t nc = ((b->cap_j != 0u) ? (b->cap_j * 2u) : 64u);
+        uint32_t *nj = (uint32_t *)realloc(b->j, (nc * sizeof(uint32_t)));
+        if (nj == NULL) return;
+        b->j = nj;
+        b->cap_j = nc;
+    }
+    b->j[b->n_j++] = at;
 }
 
 // ---- x86 の世代と FPU ----
@@ -141,6 +157,10 @@ typedef struct {
     bool is_default;
 } x86_sw_patch_t;
 
+#define X86_MAX_CASES 1024 // 入れ子の switch を合わせた case の数
+#define X86_MAX_LABELS 256
+#define X86_MAX_LOOPS 64
+
 typedef struct {
     const sgcc_unit_t *unit;
     sgcc_diag_t *diag;
@@ -156,23 +176,33 @@ typedef struct {
 
     uint32_t *ret_jumps;
     uint32_t n_ret, cap_ret;
-    uint32_t *break_jumps[16];
-    uint32_t n_break[16], cap_break[16];
-    uint32_t *cont_jumps[16];
-    uint32_t n_cont[16], cap_cont[16];
-    bool is_switch_frame[16];
+    uint32_t *break_jumps[X86_MAX_LOOPS];
+    uint32_t n_break[X86_MAX_LOOPS], cap_break[X86_MAX_LOOPS];
+    uint32_t *cont_jumps[X86_MAX_LOOPS];
+    uint32_t n_cont[X86_MAX_LOOPS], cap_cont[X86_MAX_LOOPS];
+    bool is_switch_frame[X86_MAX_LOOPS];
     int loop_depth;
 
-    x86_label_t labels[64];
+    x86_label_t labels[X86_MAX_LABELS];
     int n_labels;
-    x86_goto_t gotos[64];
+    x86_goto_t gotos[X86_MAX_LABELS];
     int n_gotos;
 
-    x86_sw_patch_t sw_patches[128];
+    x86_sw_patch_t sw_patches[X86_MAX_CASES + 16]; // 後ろの 16 は default の分
     int n_sw_patches;
 
     const sgcc_type_t *cur_ret_ty;
     uint32_t cur_va_off;
+
+    // -O1 / -Os（sgcc_x86_opt.inc）
+    int opt;
+    bool fo;                        // いまの関数を新しい形で出している
+    uint32_t *ol;                   // 札の番地
+    uint32_t n_ol, cap_ol;
+    uint32_t *op;                   // 分岐の位置と札の番号の組
+    uint32_t n_op, cap_op;
+    int obrk[X86_MAX_LOOPS];
+    int ocont[X86_MAX_LOOPS];
 
     // 最終配置で決まるもの
     uint32_t data_file_off; // データのファイル内の位置
@@ -189,6 +219,7 @@ typedef struct {
     uint32_t addr_stderr;
     uint32_t addr_errno;
     uint32_t addr_sig_tbl;
+    uint32_t addr_image_end; // 像と .bss の終わり（__bss_end）
 
     // リンカースクリプト（-T）のときの断片と ELF オブジェクト（-c）
     bool link_mode;
@@ -313,6 +344,7 @@ static void xb_setcc_16(xbuf_t *b, int cond) {
 // 近い Jcc / JMP / CALL（rel16）を置き、あとで埋める
 static uint32_t xb_jmp_placeholder(xbuf_t *b) {
     uint32_t off = b->len;
+    xb_note_jump(b, off);
     xb8(b, 0xE9u);
     xb16(b, 0);
     return off;
@@ -323,6 +355,7 @@ static uint32_t xb_jcc_placeholder(xbuf_t *b, int cond) {
     xb8(b, (uint8_t)(0x70u + (uint8_t)(cond ^ 1)));
     xb8(b, 0x03u);
     uint32_t off = b->len;
+    xb_note_jump(b, (off | 0x80000000u));
     xb8(b, 0xE9u);
     xb16(b, 0);
     return off;
@@ -335,6 +368,10 @@ static uint32_t xb_call_placeholder(xbuf_t *b) {
 }
 static void xb_patch_rel16(xbuf_t *b, uint32_t inst_off, uint32_t target) {
     int32_t d = (int32_t)target - (int32_t)(inst_off + 3u);
+    if (target == b->len) { // ここで合流する
+        b->ax_at = 0xFFFFFFFFu;
+        b->zf_at = 0xFFFFFFFFu;
+    }
     xb_patch16(b, inst_off + 1u, (uint16_t)d);
 }
 static void xb_patch_jcc16(xbuf_t *b, uint32_t inst_off, uint32_t target) {
@@ -384,6 +421,9 @@ static const sgcc_type_t k_ty_double_x86 = {
     .kind = TY_DOUBLE, .size = 8, .align = 2, .is_unsigned = false};
 
 static bool common_is_unsigned(const sgcc_type_t *a, const sgcc_type_t *b) {
+    // int より狭い型は、符号なしでも int に上がる（2026-12-18 に直した）
+    if (a && a->size < 2) a = &k_ty_int_x86;
+    if (b && b->size < 2) b = &k_ty_int_x86;
     if (!a) return (b && b->is_unsigned);
     if (!b) return a->is_unsigned;
     if (a->size != b->size) return (a->size > b->size) ? a->is_unsigned : b->is_unsigned;
@@ -400,6 +440,7 @@ static const sgcc_type_t *call_func_type(const sgcc_node_t *n) {
 
 static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n);
 static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n);
+static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n);
 
 static bool x86_fpu_on(x86_ctx_t *c) { return c->fpu != X86_FPU_NONE; }
 
@@ -605,9 +646,14 @@ static void emit_store_to_bx(x86_ctx_t *c, const sgcc_type_t *t) {
     }
 }
 
+static int loop_enter(x86_ctx_t *c, const sgcc_node_t *n);
+static uint32_t align_up(uint32_t v, uint32_t a);
+#include "sgcc_x86_opt.inc"
+
 // ---- アドレス ----
 static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n) {
     if (!n) return;
+    if (c->fo && ox_addr(c, n)) return;
     if (n->kind == ND_VAR && n->var) {
         if (n->var->is_local) {
             uint16_t d = (uint16_t)(0u - (uint16_t)n->var->offset);
@@ -656,6 +702,7 @@ static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n) {
 // ---- 式 ----
 static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     if (!n || c->diag->has_error) return;
+    if (c->fo && ox_expr(c, n)) return;
     switch (n->kind) {
     case ND_NUM:
         if (ty_is_fp(n->ty)) {
@@ -1065,11 +1112,10 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
                 else xb8(&c->code, 0xF8u);
                 xb8(&c->code, (uint8_t)sh);
             } else {
+                // 変数の回数はもう CX にある（AX で上書きしていた。2026-12-18）
                 if (const_shift) {
                     xb8(&c->code, 0xB1u);
                     xb8(&c->code, (uint8_t)sh);
-                } else {
-                    xb_mov_rr(&c->code, R_CX, R_AX);
                 }
                 if (n->kind == ND_SHL) xb8(&c->code, 0xD3u), xb8(&c->code, 0xE0u);
                 else if (is_u) xb8(&c->code, 0xD3u), xb8(&c->code, 0xE8u);
@@ -1172,8 +1218,8 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             return;
         }
         int hi_cond = is_u ? 2 : 12; // JB / JL
-        int lo_cond = is_u ? ((n->kind == ND_LE) ? 6 : 2)
-                           : ((n->kind == ND_LE) ? 14 : 12);
+        // 下位の語は符号によらず符号なしで比べる（2026-12-18 に直した）
+        int lo_cond = (n->kind == ND_LE) ? 6 : 2; // JBE / JB
         xb_alu_rr(&c->code, 0x39u, R_DX, R_CX); // CMP DX,CX
         uint32_t j_true1 = xb_jcc_placeholder(&c->code, hi_cond);
         uint32_t j_false1 = xb_jcc_placeholder(&c->code, 5); // JNE
@@ -1258,8 +1304,18 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
 // ---- 文 ----
 #include "sgcc_inline_x86.inc"
 
+// 輪・switch の入れ子に入る。深すぎれば -1
+static int loop_enter(x86_ctx_t *c, const sgcc_node_t *n) {
+    if (c->loop_depth >= X86_MAX_LOOPS) {
+        sgcc_error(c->diag, NULL, n->line, "loops are nested too deeply");
+        return -1;
+    }
+    return c->loop_depth++;
+}
+
 static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
     if (!n || c->diag->has_error) return;
+    if (c->fo && ox_stmt(c, n)) return;
     switch (n->kind) {
     case ND_BLOCK:
         for (const sgcc_node_t *s = n->body; s; s = s->next) gen_stmt(c, s);
@@ -1301,41 +1357,58 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_LABEL:
-        if (c->n_labels < 64 && n->label_name) {
+        if (c->n_labels < X86_MAX_LABELS && n->label_name) {
             c->labels[c->n_labels].name = n->label_name;
             c->labels[c->n_labels].addr = c->code.len;
             c->n_labels++;
+        } else {
+            x86_error(c, n, "too many labels");
         }
         gen_stmt(c, n->lhs);
         return;
     case ND_GOTO:
-        if (c->n_gotos < 64 && n->label_name) {
+        if (c->n_gotos < X86_MAX_LABELS && n->label_name) {
             c->gotos[c->n_gotos].name = n->label_name;
             c->gotos[c->n_gotos].inst_off = c->code.len;
             c->n_gotos++;
             xb_jmp_placeholder(&c->code);
+        } else {
+            x86_error(c, n, "too many goto statements");
         }
         return;
     case ND_SWITCH: {
         gen_expr(c, n->cond);
-        int d = c->loop_depth++;
+        const bool sw32 = (ty_bytes(n->cond->ty) == 4);
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->n_break[d] = 0;
         c->n_cont[d] = 0;
         c->is_switch_frame[d] = true;
         int sw_base = c->n_sw_patches;
         for (const sgcc_node_t *cs = n->case_next; cs; cs = cs->case_next) {
+            uint32_t j_hi = 0;
+            if (sw32) {
+                xb_mov_reg_imm16(&c->code, R_CX,
+                                 (uint16_t)((uint64_t)cs->ival >> 16));
+                xb_alu_rr(&c->code, 0x39u, R_DX, R_CX); // CMP DX,CX
+                j_hi = xb_jcc_placeholder(&c->code, 5); // JNE 次の case
+            }
             xb_mov_reg_imm16(&c->code, R_CX, (uint16_t)cs->ival);
             xb_alu_rr(&c->code, 0x39u, R_AX, R_CX);
-            if (c->n_sw_patches < 128) {
-                c->sw_patches[c->n_sw_patches].node = cs;
-                c->sw_patches[c->n_sw_patches].j_off = c->code.len;
-                c->sw_patches[c->n_sw_patches].is_default = false;
-                c->n_sw_patches++;
+            // 埋める位置は短い Jcc の後ろの JMP（戻り値）。前は Jcc の頭を書き潰していた
+            uint32_t j_case = xb_jcc_placeholder(&c->code, 4);
+            if (sw32) xb_patch_jcc16(&c->code, j_hi, c->code.len);
+            if (c->n_sw_patches >= X86_MAX_CASES) {
+                x86_error(c, cs, "too many case labels");
+                return;
             }
-            xb_jcc_placeholder(&c->code, 4);
+            c->sw_patches[c->n_sw_patches].node = cs;
+            c->sw_patches[c->n_sw_patches].j_off = j_case;
+            c->sw_patches[c->n_sw_patches].is_default = false;
+            c->n_sw_patches++;
         }
         uint32_t j_def = xb_jmp_placeholder(&c->code);
-        if (n->default_case && c->n_sw_patches < 128) {
+        if (n->default_case && c->n_sw_patches < (X86_MAX_CASES + 16)) {
             c->sw_patches[c->n_sw_patches].node = n->default_case;
             c->sw_patches[c->n_sw_patches].j_off = j_def;
             c->sw_patches[c->n_sw_patches].is_default = true;
@@ -1383,7 +1456,8 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_WHILE: {
-        int d = c->loop_depth++;
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->n_break[d] = 0;
         c->n_cont[d] = 0;
         uint32_t lbl_top = c->code.len;
@@ -1403,7 +1477,8 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_DO: {
-        int d = c->loop_depth++;
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->n_break[d] = 0;
         c->n_cont[d] = 0;
         uint32_t lbl_top = c->code.len;
@@ -1422,7 +1497,8 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_FOR: {
-        int d = c->loop_depth++;
+        int d = loop_enter(c, n);
+        if (d < 0) return;
         c->n_break[d] = 0;
         c->n_cont[d] = 0;
         if (n->init) gen_stmt(c, n->init);
@@ -1512,6 +1588,13 @@ static bool x86_lookup_runtime(const char *name, uint32_t *off) {
 
 static bool x86_resolve(x86_ctx_t *c, const char *name, uint32_t *addr) {
     uint32_t roff = 0;
+    // プログラムが自分で定義した同じ名前の関数を先に（2026-12-19）
+    for (sgcc_obj_t *g = c->unit->globals; g; g = g->next) {
+        if (g->is_func && g->is_defined && (g->sym_addr != 0) && (strcmp(g->name, name) == 0)) {
+            *addr = g->sym_addr;
+            return true;
+        }
+    }
     if (x86_lookup_runtime(name, &roff)) {
         *addr = (uint32_t)X86_COM_BASE + c->rt_base + roff;
         return true;
@@ -1521,6 +1604,8 @@ static bool x86_resolve(x86_ctx_t *c, const char *name, uint32_t *addr) {
     if (strcmp(name, "stderr") == 0) { *addr = c->addr_stderr; return true; }
     if (strcmp(name, "errno") == 0) { *addr = c->addr_errno; return true; }
     if (strcmp(name, "_sgcc_sig_tbl") == 0) { *addr = c->addr_sig_tbl; return true; }
+    // 像と .bss の終わり。malloc のヒープの始まり（2026-12-19）
+    if (strcmp(name, "__bss_end") == 0) { *addr = c->addr_image_end; return true; }
     // 内蔵ヘッダの静的な関数が参照する外部名の受け皿
     if (strcmp(name, "__sgx_read_file") == 0 || strcmp(name, "__sgx_write_file") == 0 ||
         strcmp(name, "remove") == 0 || strcmp(name, "rename") == 0) {
@@ -1547,6 +1632,7 @@ static bool x86_resolve(x86_ctx_t *c, const char *name, uint32_t *addr) {
 }
 
 static void x86_emit_function(x86_ctx_t *c, sgcc_obj_t *fn) {
+    if ((c->opt != SGCC_O0) && ox_function(c, fn)) return;
     // ローカルのオフセット
     int off = 0;
     for (sgcc_obj_t *l = fn->locals; l; l = l->next) {
@@ -1768,6 +1854,7 @@ static bool emit_linked_x86(x86_ctx_t *c, const sgcc_unit_t *unit, const char *o
         }
     }
     if (file_end < X86_COM_BASE + 1u) file_end = X86_COM_BASE + 1u;
+    c->addr_image_end = (zero_end > file_end) ? zero_end : align_up(file_end, 2);
     uint32_t file_len = file_end - X86_COM_BASE;
     uint8_t *buf = (uint8_t *)calloc(1, file_len ? file_len : 1);
     if (!buf) { sgcc_error(c->diag, NULL, 0, "x86: out of memory"); return false; }
@@ -1917,14 +2004,15 @@ static bool x86_reach_has(const x86_reach_t *r, const char *name) {
 }
 static void x86_reach_mark(x86_reach_t *r, const char *name) {
     if (!name || !*name || x86_reach_has(r, name)) return;
-    if (!x86_find_defined_func(r->unit, name)) return;
+    const sgcc_obj_t *const fn = x86_find_defined_func(r->unit, name);
+    if (fn == NULL) return;
     if (r->n >= r->cap) {
         int nc = r->cap ? r->cap * 2 : 64;
         const char **na = (const char **)realloc(r->names, (size_t)nc * sizeof(char *));
         if (!na) return;
         r->names = na; r->cap = nc;
     }
-    r->names[r->n++] = name;
+    r->names[r->n++] = fn->name; // 節の名前は先に返されるので、関数の側の名前を持つ
 }
 static void x86_reach_walk(x86_reach_t *r, const sgcc_node_t *n) {
     if (!n) return;
@@ -1944,7 +2032,7 @@ static void x86_build_reach(const sgcc_unit_t *u, x86_reach_t *r, bool all_globa
     if (u->reach_roots) {
         for (int i = 0; i < u->n_reach_roots; i++) x86_reach_mark(r, u->reach_roots[i]);
     } else {
-        x86_reach_mark(r, "main");
+        x86_reach_mark(r, u->args_wrapper ? "__sgcc_start_main" : "main");
         for (sgcc_obj_t *g = u->globals; g; g = g->next) {
             if (g->is_func && g->is_defined && !g->is_static &&
                 (all_globals || strncmp(g->name, "__sgcc_", 7) != 0))
@@ -1986,17 +2074,14 @@ static sgcc_obj_t *x86_find_global2(const sgcc_unit_t *u, const char *name) {
         if (g->name && strcmp(g->name, name) == 0) return g;
     return NULL;
 }
-static const char *x86_alias_sym(const char *s) {
+static const char *x86_alias_sym(const sgcc_unit_t *u, const char *s) {
     if (!s) return s;
-    if (strcmp(s, "malloc") == 0 || strcmp(s, "calloc") == 0 ||
-        strcmp(s, "realloc") == 0 || strcmp(s, "__sgx_ms") == 0 ||
-        strcmp(s, "__sgcc_get_fpscr") == 0)
+    const char *const lc = sgcc_libc_ref(u, s); // malloc・ファイルはリンクで足す
+    if (lc != NULL) return lc;
+    if (strcmp(s, "__sgx_ms") == 0 || strcmp(s, "__sgcc_get_fpscr") == 0)
         return "rt_zero";
-    if (strcmp(s, "free") == 0 || strcmp(s, "__sgcc_set_fpscr") == 0)
+    if (strcmp(s, "__sgcc_set_fpscr") == 0)
         return "rt_noop";
-    if (strcmp(s, "__sgx_read_file") == 0 || strcmp(s, "__sgx_write_file") == 0 ||
-        strcmp(s, "remove") == 0 || strcmp(s, "rename") == 0)
-        return "rt_err";
     return s;
 }
 static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len) {
@@ -2108,10 +2193,10 @@ static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
             sym = "__x86_fpconst";
         } else if (f->kind == X86_FIX_ABS16) {
             type = 20;
-            sym = x86_alias_sym(f->sym);
+            sym = x86_alias_sym(c->unit, f->sym);
         } else {
             type = 21; // R_386_PC16
-            sym = x86_alias_sym(f->sym);
+            sym = x86_alias_sym(c->unit, f->sym);
             // 命令は E8/E9 + rel16。再配置位置は rel16 の先頭（命令 + 1）、
             // PC は命令 + 3 なので ELF の S + A - P に合わせて A を -2 にする。
             choff += 1u;
@@ -2131,12 +2216,15 @@ static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
 static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           const char *out_path, uint8_t **out_data,
                           uint32_t *out_len, sgcc_diag_t *diag) {
-    x86_ctx_t c = {0};
+    // 大きいのでスタックには置かない（実機のスタックは小さい）
+    static x86_ctx_t c;
+    memset(&c, 0, sizeof(c));
     c.unit = unit;
     c.diag = diag;
     c.opts = opts;
     c.startup_chunk = c.runtime_chunk = c.fp_chunk = c.builtins_chunk = -1;
     if (!x86_parse_opts(opts, &c.cpu, &c.fpu, diag)) return false;
+    c.opt = ((opts != NULL) ? opts->opt_level : SGCC_OS);
     c.object_mode = (opts && opts->emit_object) ? true : false;
     if (!c.object_mode && opts && opts->linker_script) {
         c.link_mode = true;
@@ -2152,6 +2240,8 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             if (g->ty && g->ty->kind == TY_FUNC) main_np = g->ty->n_params;
         }
     }
+    if (unit->args_wrapper) main_np = 0; // __sgcc_start_main が main(argc, argv) を呼ぶ
+    const char *entry_sym = unit->args_wrapper ? "__sgcc_start_main" : "main";
 
     // スタートアップ（オブジェクトでは main のあるファイルだけ .text.startup へ）
     if (!c.object_mode || has_main) {
@@ -2168,7 +2258,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         xb16(&c.code, 0);
         xb8(&c.code, 0xF3u); xb8(&c.code, 0xABu);   // REP STOSW
         xb8(&c.code, 0x31u); xb8(&c.code, 0xC0u);   // XOR AX,AX
-        for (int i = 0; i < main_np; i++) xb_push_reg(&c.code, R_AX); // argc/argv などは 0
+        for (int i = 0; i < main_np; i++) xb_push_reg(&c.code, R_AX); // argc/argv はラッパーが渡す
         c.startup_main_call_off = xb_call_placeholder(&c.code);
         if (main_np > 0) xb_add_sp_imm16(&c.code, (uint16_t)(main_np * 2));
         xb8(&c.code, 0xB4u); xb8(&c.code, 0x4Cu);   // MOV AH,4Ch
@@ -2183,7 +2273,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             add_fix(&c, c.startup_bss_words_off, X86_FIX_ABS16, false,
                     "__x86_bss_words", 0);
             add_fix(&c, c.startup_main_call_off, X86_FIX_REL16, false,
-                    "main", 0);
+                    entry_sym, 0);
         }
     }
 
@@ -2197,6 +2287,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         x86_emit_function(&c, g);
         x86_chunk_add(&c, (g->section && *g->section) ? g->section : ".text",
                       g->name, 1, c.code.len - cstart, cstart, 0);
+        sgcc_fn_emitted(unit, g);
     }
     free(reach.names);
 
@@ -2213,6 +2304,9 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         }
         free(c.ret_jumps);
         free(c.code.data);
+        free(c.code.j);
+        free(c.ol);
+        free(c.op);
         free(c.fpdata.data);
         return false;
     }
@@ -2348,6 +2442,9 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         free(c.chunk_old);
         free(c.chunk_kind);
         free(c.code.data);
+        free(c.code.j);
+        free(c.ol);
+        free(c.op);
         free(c.data.data);
         free(c.fpdata.data);
         return ok;
@@ -2371,11 +2468,15 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         free(c.chunk_kind);
         sgcc_link_free(c.link_script);
         free(c.code.data);
+        free(c.code.j);
+        free(c.ol);
+        free(c.op);
         free(c.data.data);
         free(c.fpdata.data);
         return ok;
     }
 
+    c.addr_image_end = c.bss_start + c.bss_size;
     // 起動コードの bss と main の埋め
     if (c.bss_size > 0xFFFFu) {
         sgcc_error(diag, NULL, 0, "x86: bss is too large for a .COM file");
@@ -2416,7 +2517,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     // 起動の main 呼び出しは fixup に入れていないので、名前で解決
     uint32_t main_addr = 0;
     for (sgcc_obj_t *g = unit->globals; g; g = g->next)
-        if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0)
+        if (g->is_func && g->is_defined && strcmp(g->name, entry_sym) == 0)
             main_addr = g->sym_addr;
     if (main_addr == 0) {
         sgcc_error(diag, NULL, 0, "x86: main() is not defined");
@@ -2437,7 +2538,10 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     }
     bool ok = true;
     if (fwrite(c.code.data, 1, c.data_file_off, fp) != c.data_file_off) ok = false;
-    if (ok && fwrite(c.data.data, 1, c.data_len, fp) != c.data_len) ok = false;
+    if (ok && (c.data_len != 0) &&
+        (fwrite(c.data.data, 1, c.data_len, fp) != c.data_len)) {
+        ok = false;
+    }
     fclose(fp);
 
     // 後片付け
@@ -2454,6 +2558,9 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     free(c.ret_jumps);
     free(gl);
     free(c.code.data);
+    free(c.code.j);
+    free(c.ol);
+    free(c.op);
     free(c.data.data);
     free(c.fpdata.data);
     return ok;

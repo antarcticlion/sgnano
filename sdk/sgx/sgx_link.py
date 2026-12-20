@@ -10,12 +10,18 @@
 - MOVW / MOVT の絶対番地（R_ARM_THM_MOVW_ABS_NC など）があれば止める（表は 32 ビットの語だけ。-mpure-code などを使わないこと）
 - ファイル = 像（image_size バイト）+ 表（reloc_count 個の 32 ビット、像の頭からのバイトの位置）。見出しの reloc_count を書き込む
 """
-import struct, sys
+import os, re, struct, sys
 
 R_ARM_ABS32, R_ARM_TARGET1 = 2, 38
 BAD = {43: "R_ARM_MOVW_ABS_NC", 44: "R_ARM_MOVT_ABS", 47: "R_ARM_THM_MOVW_ABS_NC", 48: "R_ARM_THM_MOVT_ABS"}
 SHN_UNDEF, SHN_ABS = 0, 0xFFF1
 HDR_RELOC_COUNT = 68                       # sgx_header_t の reloc_count の位置（sgx_api.h と合わせる）
+HDR_ABI_MINOR = 6                          # sgx_header_t の abi_minor の位置（16 ビット）
+# SDK の部品の名前と、その部品が要る ABI の版（minor）。部品が像に残れば見出しの版を上げる
+NEED_MINOR = {b"__wrap_strtod": 48, b"__wrap_strtof": 48, b"__wrap__strtod_r": 48, b"__wrap__strtof_r": 48}
+# ファームの C の関数（include/sgx_cfuncs.inc）の飛び先は 5.49 から（2026-12-19）
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "include", "sgx_cfuncs.inc"), encoding="utf-8") as _f:
+    NEED_MINOR.update({b"__wrap_" + n.encode(): 49 for n in re.findall(r"^SGX_DFR?\((\w+)\)", _f.read(), re.M)})
 
 
 def main():
@@ -46,9 +52,17 @@ def main():
     if not symtab:
         sys.exit("sgx_link: no symbol table")
     syms = []
+    strtab = secs[symtab["link"]]
+    need_minor = 0
     for i in range(symtab["size"] // 16):
         st_name, st_value, st_size, st_info, st_other, st_shndx = struct.unpack_from("<IIIBBH", d, symtab["off"] + i * 16)
         syms.append((st_value, st_info, st_shndx))
+        # 表の新しい口を使う SDK の部品が残っていれば、見出しの版をその版まで上げる（2026-12-18）。
+        # 上げないと、プログラムが古い版を名乗ったまま新しい口を呼び、古いファームでは表の外を読む
+        if st_shndx not in (SHN_UNDEF, SHN_ABS) and st_shndx < len(secs) and (secs[st_shndx]["flags"] & 2):
+            o = strtab["off"] + st_name
+            nm = d[o:d.index(b"\0", o)]
+            need_minor = max(need_minor, NEED_MINOR.get(nm, 0))
     # 再配置（REL）: 読み込む節に当たるものだけ
     relocs = set()
     for s in secs:
@@ -79,6 +93,9 @@ def main():
     magic, = struct.unpack_from("<I", img, 0)
     if magic != 0x31584753:
         sys.exit("sgx_link: the image does not start with the SGX header")
+    abi_minor, = struct.unpack_from("<H", img, HDR_ABI_MINOR)
+    if need_minor > abi_minor:
+        struct.pack_into("<H", img, HDR_ABI_MINOR, need_minor)
     image_size, = struct.unpack_from("<I", img, 16)
     if end < image_size <= end + 64:                # リンカの台本の __sgx_image_end は整列した後ろ: 間は 0 で埋める（2026-10-25、mode7.sgx で 4 バイト）
         img += bytes(image_size - end)

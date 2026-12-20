@@ -2,6 +2,8 @@
 //   sgas --target=z80 input.s -o out.com
 // CP/M-80 .COM（既定の起点 0x100）または --raw のフラットバイナリを出力する。
 #include "z80asm.h"
+#include "sgas_obj.h"
+#include "sgas_pp.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -60,6 +62,7 @@ typedef struct {
     char name[ZA_NAME_MAX];
     int64_t value;
     int line;
+    bool label; // 番地（false = .equ の数）
 } zsym_t;
 
 typedef enum { ZFX_A8, ZFX_D8, ZFX_A16, ZFX_R8 } zfx_kind_t;
@@ -84,7 +87,11 @@ typedef struct {
     int line;
     const char *filename;
     z80asm_error_fn errfn;
+    sgas_obj_t *obj; // -c のとき
+    uint32_t align;
 } zasm_t;
+
+#define ZA_TEXT "$text" // -c: .text の頭を指す記号（名前に使えない字で始める）
 
 static void zerr(zasm_t *c, int line, const char *fmt, ...) {
     if (c->has_error) return;
@@ -107,7 +114,7 @@ static int sym_find(const zasm_t *c, const char *name) {
         if (strcmp(c->syms[i].name, name) == 0) return i;
     return -1;
 }
-static void sym_define(zasm_t *c, const char *name, int64_t value, int line) {
+static void sym_define(zasm_t *c, const char *name, int64_t value, bool label, int line) {
     int i = sym_find(c, name);
     if (i >= 0) {
         zerr(c, line, "symbol '%s' is already defined (line %d)", name, c->syms[i].line);
@@ -121,7 +128,7 @@ static void sym_define(zasm_t *c, const char *name, int64_t value, int line) {
     }
     zsym_t *s = &c->syms[c->nsyms++];
     snprintf(s->name, sizeof s->name, "%s", name);
-    s->value = value; s->line = line;
+    s->value = value; s->line = line; s->label = label;
 }
 static void add_fix2(zasm_t *c, zfx_kind_t kind, uint32_t off, uint32_t base,
                      bool has_sym, const char *sym, const char *sym2, int64_t val, int line) {
@@ -185,6 +192,11 @@ static zval_t zp_primary(zxp_t *x) {
             (void)n; return zv_const((int64_t)v);
         }
         x->p++;
+        if (x->c->obj) {
+            zval_t z = zv_sym(ZA_TEXT);
+            z.add = (int64_t)x->cur;
+            return z;
+        }
         return zv_const((int64_t)x->cur);
     }
     if (ch == '\'') {
@@ -260,6 +272,12 @@ static zval_t zp_primary(zxp_t *x) {
         if (l >= sizeof nm) { zerr(x->c, x->line, "symbol is too long"); return zv_const(0); }
         memcpy(nm, st, l); nm[l] = 0;
         int si = sym_find(x->c, nm);
+        if (si >= 0 && x->c->obj && x->c->syms[si].label) {
+            // -c: 置き場がまだ決まらないので、ラベルは数にせず「.text の頭 + 位置」のまま持つ
+            zval_t z = zv_sym(ZA_TEXT);
+            z.add = x->c->syms[si].value;
+            return z;
+        }
         if (si >= 0) return zv_const(x->c->syms[si].value);
         return zv_sym(nm);
     }
@@ -293,6 +311,7 @@ static zval_t zp_bin(zxp_t *x, zval_t a, zval_t b, char op) {
     if (op == '+' && !a.has_sym && b.has_sym) { b.add += a.val; return b; }
     if (op == '-' && a.has_sym && !b.has_sym) { a.add -= b.val; return a; }
     if (op == '-' && a.has_sym && !a.has_sym2 && b.has_sym && !b.has_sym2) {
+        if (strcmp(a.sym, b.sym) == 0) return zv_const(a.add - b.add);
         a.has_sym2 = true;
         snprintf(a.sym2, sizeof a.sym2, "%s", b.sym);
         a.add -= b.add;
@@ -1084,10 +1103,15 @@ static void handle_directive(zasm_t *c, const char *dname, char *rest, int line,
     if (*d == '.') d++;
     char *s = zs_trim(rest ? rest : "");
     if (zs_ci_eq(d, "text") || zs_ci_eq(d, "data") || zs_ci_eq(d, "rodata") ||
-        zs_ci_eq(d, "code") || zs_ci_eq(d, "global") || zs_ci_eq(d, "globl") ||
+        zs_ci_eq(d, "code") || zs_ci_eq(d, "extern") ||
         zs_ci_eq(d, "section") || zs_ci_eq(d, "list") || zs_ci_eq(d, "nolist")) return;
+    if (zs_ci_eq(d, "global") || zs_ci_eq(d, "globl")) {
+        if (c->obj) sgas_obj_global(c->obj, s);
+        return;
+    }
     if (zs_ci_eq(d, "end")) { c->ended = true; return; }
     if (zs_ci_eq(d, "org")) {
+        if (c->obj) { zerr(c, line, ".org cannot be used with -c"); return; }
         int64_t v = 0;
         if (!eval_const(c, s, line, ins_addr, &v)) return;
         if (v < 0 || v > 0xFFFF) { zerr(c, line, ".org address is out of 16-bit range"); return; }
@@ -1113,7 +1137,7 @@ static void handle_directive(zasm_t *c, const char *dname, char *rest, int line,
         if (!id_start((unsigned char)nm[0])) { zerr(c, line, "invalid symbol '%s'", nm); return; }
         int64_t v = 0;
         if (!eval_const(c, raw[1], line, ins_addr, &v)) return;
-        sym_define(c, nm, v, line);
+        sym_define(c, nm, v, false, line);
         return;
     }
     if (zs_ci_eq(d, "byte") || zs_ci_eq(d, "db") || zs_ci_eq(d, "defb")) {
@@ -1160,6 +1184,7 @@ static void handle_directive(zasm_t *c, const char *dname, char *rest, int line,
         if (!eval_const(c, s, line, ins_addr, &av)) return;
         if (zs_ci_eq(d, "p2align")) { av = 1LL << (av & 31); }
         if (av <= 0 || av > 0x10000 || (av & (av - 1))) { zerr(c, line, "alignment must be a power of two"); return; }
+        if ((uint32_t)av > c->align) c->align = (uint32_t)av;
         while ((c->pos & (uint32_t)(av - 1)) != 0) zemit8(c, 0);
         return;
     }
@@ -1181,7 +1206,7 @@ static void parse_line(zasm_t *c, char *line, int line_no) {
         while (*q == ' ' || *q == '\t') q++;
         if (*q != ':') break;
         char save = *p; *p = 0;
-        sym_define(c, s, (int64_t)c->pos, line_no);
+        sym_define(c, s, (int64_t)c->pos, true, line_no);
         *p = save;
         if (c->has_error) return;
         s = zs_trim(q + 1);
@@ -1196,7 +1221,7 @@ static void parse_line(zasm_t *c, char *line, int line_no) {
         if (*q == '=' && q[1] != '=') {
             char save = *p; *p = 0;
             int64_t v = 0;
-            if (eval_const(c, zs_trim(q + 1), line_no, c->pos, &v)) sym_define(c, s, v, line_no);
+            if (eval_const(c, zs_trim(q + 1), line_no, c->pos, &v)) sym_define(c, s, v, false, line_no);
             *p = save;
             return;
         }
@@ -1204,7 +1229,7 @@ static void parse_line(zasm_t *c, char *line, int line_no) {
         char *ex = NULL;
         if (word_is(q, "equ", &ex) || word_is(q, "set", &ex)) {
             int64_t v = 0;
-            if (eval_const(c, zs_trim(ex), line_no, c->pos, &v)) sym_define(c, s, v, line_no);
+            if (eval_const(c, zs_trim(ex), line_no, c->pos, &v)) sym_define(c, s, v, false, line_no);
             *p = save;
             return;
         }
@@ -1241,7 +1266,44 @@ static bool resolve_fixes(zasm_t *c) {
     for (int i = 0; i < c->nfix && !c->has_error; i++) {
         zfix_t *f = &c->fixes[i];
         int64_t target = f->val;
-        if (f->has_sym) {
+        if (c->obj) {
+            // 記号を .text の中の位置に直す。よそで定義される名前は ext に残す
+            int64_t v[2] = {0, 0};
+            const char *ext = NULL;
+            const char *nm[2] = {f->has_sym ? f->sym : NULL, f->has_sym2 ? f->sym2 : NULL};
+            int nlab = 0;
+            for (int k = 0; k < 2; k++) {
+                if (!nm[k]) continue;
+                int si = sym_find(c, nm[k]);
+                if (si >= 0) v[k] = c->syms[si].value;
+                if (strcmp(nm[k], ZA_TEXT) == 0 || (si >= 0 && c->syms[si].label))
+                    nlab += k ? -1 : 1;
+                else if (si < 0) {
+                    if (nm[1]) { zerr(c, f->line, "undefined symbol '%s'", nm[k]); break; }
+                    ext = nm[k];
+                }
+            }
+            if (c->has_error) break;
+            target = f->val + v[0] - v[1];
+            if (nlab == -1) { zerr(c, f->line, "cannot subtract an address from a constant"); break; }
+            const bool addr = (ext != NULL) || (nlab == 1);
+            if (f->kind == ZFX_R8 && !addr) {
+                zerr(c, f->line, "jump to an absolute address cannot be used with -c");
+                break;
+            }
+            if (addr && (f->kind == ZFX_A8 || f->kind == ZFX_D8)) {
+                zerr(c, f->line, "an address does not fit in 8 bits");
+                break;
+            }
+            if (f->kind == ZFX_A16 && addr) {
+                sgas_obj_reloc(c->obj, f->off, SGAS_R_Z80_16, ext ? ext : ZA_TEXT, (int32_t)target);
+                continue;
+            }
+            if (f->kind == ZFX_R8 && ext) {
+                sgas_obj_reloc(c->obj, f->off, SGAS_R_Z80_BR8, ext, (int32_t)target);
+                continue;
+            }
+        } else if (f->has_sym) {
             int si = sym_find(c, f->sym);
             if (si < 0) { zerr(c, f->line, "undefined symbol '%s'", f->sym); break; }
             target = c->syms[si].value + f->val;
@@ -1277,30 +1339,11 @@ static bool resolve_fixes(zasm_t *c) {
     }
     return !c->has_error;
 }
-static char *read_file_all(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) { fclose(fp); return NULL; }
-    for (;;) {
-        if (len + 4096 > cap) {
-            cap *= 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) { free(buf); fclose(fp); return NULL; }
-            buf = nb;
-        }
-        size_t got = fread(buf + len, 1, cap - len - 1, fp);
-        len += got;
-        if (got == 0) break;
-    }
-    fclose(fp);
-    buf[len] = 0;
-    return buf;
-}
-bool z80asm_assemble_file(const char *in_path, const char *out_path, bool raw,
+bool z80asm_assemble_file(const char *in_path, const char *out_path, bool raw, bool obj,
                           z80asm_error_fn errfn) {
-    char *src = read_file_all(in_path);
+    bool pp_reported = false;
+    char *src = sgas_pp_load(in_path, errfn, &pp_reported);
+    if (!src && pp_reported) return false;
     if (!src) {
         char msg[512];
         snprintf(msg, sizeof msg, "sgas: cannot open '%s'\n", in_path);
@@ -1310,6 +1353,12 @@ bool z80asm_assemble_file(const char *in_path, const char *out_path, bool raw,
     zasm_t c;
     memset(&c, 0, sizeof c);
     c.raw = raw; c.filename = in_path; c.errfn = errfn;
+    c.align = 1u;
+    if (obj) {
+        c.raw = raw = true;
+        c.obj = sgas_obj_new(SGAS_EM_Z80, 0u, false);
+        if (!c.obj) zerr(&c, 0, "out of memory");
+    }
     c.base_origin = c.pos = raw ? 0u : 0x100u;
     const char *p = src;
     int line_no = 0;
@@ -1326,7 +1375,13 @@ bool z80asm_assemble_file(const char *in_path, const char *out_path, bool raw,
     if (!c.has_error && c.pos - c.base_origin > 0x10000u)
         zerr(&c, 0, "output exceeds 64KB (end at 0x%X)", c.pos);
     bool ok = !c.has_error && resolve_fixes(&c);
-    if (ok) {
+    if (ok && c.obj) {
+        sgas_obj_define(c.obj, ZA_TEXT, SGAS_SEC_TEXT, 0u, false);
+        for (int i = 0; i < c.nsyms; i++)
+            sgas_obj_define(c.obj, c.syms[i].name, c.syms[i].label ? SGAS_SEC_TEXT : SGAS_SEC_ABS,
+                            (uint32_t)c.syms[i].value, false);
+        ok = sgas_obj_write(c.obj, c.img.data, c.img.len, c.align, 0u, out_path, errfn);
+    } else if (ok) {
         FILE *fp = fopen(out_path, "wb");
         if (!fp) {
             char msg[512];
@@ -1338,6 +1393,7 @@ bool z80asm_assemble_file(const char *in_path, const char *out_path, bool raw,
             fclose(fp);
         }
     }
+    sgas_obj_free(c.obj);
     free(c.syms); free(c.fixes); free(c.img.data); free(src);
     return ok;
 }

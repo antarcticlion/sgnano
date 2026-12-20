@@ -259,6 +259,10 @@ void *sgnano_py_gc_heap_alloc(size_t n) {
     if (((n > SGNANO_HEAP_MAX) ||
          (p->gc_area_bytes > (SGNANO_HEAP_MAX - (uint32_t)n))))
         return NULL;
+    // 2026-12-18: PSRAM に入る空きが無ければ、取りに行かずに断る（GC が回すたびに失敗の行が出て、
+    // ヒープを PSRAM いっぱいまで伸ばすプログラム（jumps.py）では 1 秒に 1 行以上ログを埋めた）
+    if ((pmem_free_largest() < n))
+        return NULL;
     void *u = pmem_alloc(n, 8, VMEM_PLANE, "python heap");
     if ((!u))
         u = pmem_alloc(n, 8, VMEM_HEAP_HIGH, "python heap");
@@ -373,7 +377,14 @@ void sgnano_py_vm_hook_loop(void) {
     if ((p->gc_area_bytes < p->heap_min)) {
         (void)sgnano_py_heap_reserve(p->heap_min);
     } else if ((info.free < SGNANO_HEAP_LOW)) {
-        py_heap_add_area();
+        // 2026-12-18: 足す前に一度集める。集めずに足していたので、ごみが溜まるたびにヒープが伸び、
+        // jumps.py は PSRAM を使い切った（3.3MB。画面の写しなどほかの仕事が PSRAM を取れなくなった）
+        p->in_gc = true;
+        gc_collect();
+        p->in_gc = false;
+        gc_info_fast((&info));
+        if ((info.free < SGNANO_HEAP_LOW))
+            py_heap_add_area();
     } else if ((((info.free >= SGNANO_HEAP_HIGH) &&
                  (p->gc_area_bytes > p->heap_min)) &&
                 (!p->shrink_tried))) {
@@ -544,11 +555,14 @@ static void py_task(void *arg) {
     // 【2026-12-05、監査・低】ほかの Python だけでなく、Ruby・SGX（シェルを含む）が走っている間は
     // 音を止めない（並行して鳴っている音まで止めていた）。そのときはそれらの終わりが閉じる
     if ((((py_active_count() <= 1u) && (!rb_active())) && (!sgx_active()))) {
-        sndseq_stop();
+        // 2026-12-18: sndseq_stop は曲を止めるだけで曲データ（"sound song"）を返さず、PSRAM の
+        // 真ん中に残って次の大きな取得を割っていた。Ruby の終わりと同じく end_all で返す
+        sndseq_end_all();
         if (snd_is_open())
             snd_close();
     }
     userio_pio2_release(userio_current_owner());
+    userio_mculink_release(userio_current_owner());
     gfx_sys_release_owner(gfx_sys_current_owner());
     s->done = true;
     rbterm_unbind_task(mb_self());
@@ -701,6 +715,7 @@ static void py_free(py_slot_t *s) {
     // 持っていた PIO2 と描画の画像を返す（以前は持ち主が消えたまま残った）
     if ((!s->done)) {
         userio_pio2_release(p->pio2_owner);
+        userio_mculink_release(p->pio2_owner);
         gfx_sys_release_owner(p->gfx_owner);
     }
     if ((p->own_screen && lr_is_open())) {

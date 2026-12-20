@@ -1,5 +1,5 @@
 // CPU パワーの計測（cpubench.sgx、2026-11-20 作成、2026-11-24 両コア対応・1c+2c 一括計測）。
-// 画面の負荷（画面モード 0〜7。ローレゾのモードでは歯抜けの BG と球オブジェクトを並べ、FB のモードは
+// 画面の負荷（画面モード 0〜9。8・9 は BG0 を回したアフィン面、2026-12-19。ローレゾのモードでは歯抜けの BG と球オブジェクトを並べ、FB のモードは
 // 模様を描いた FB を出す。計っている間は動かさない = 表示そのものの負荷）と音の負荷（無し / MP3 / YM2151 + C352 の VGM）を選び、
 // 1 回の実行で 1 コア（Core 1 のみ）と 2 コア（Core 1 + Core 0）の両方・計 12 項目を連続計測する:
 //   - Dhrystone 2.1（third_party/dhrystone、元の版）: Dhrystones/秒、DMIPS（= VAX MIPS = Dhrystones/秒 / 1757）
@@ -22,7 +22,7 @@ extern const sgx_api_t *sgx; // sgx_crt0.c
 #define CSV_MAX (48u * 1024u) // これを超えたら古い行から捨てる
 #define CPU_MHZ 302.4         // clk_sys（CLAUDE.md のハードウェアの節）
 #define BG_TILES 8u
-#define N_MODES 8
+#define N_MODES 10
 #define N_MUSIC 3
 enum { CORES_C1 = 0, CORES_DUAL = 1, CORES_C0 = 2, N_CORES = 3 };
 
@@ -42,6 +42,7 @@ static const char *const MODE_NAME[N_MODES] = {
     "2: text + RGB555 FB",          "3: text + low-res + CLUT8 FB",
     "4: text + low-res + CLUT4 FB", "5: text + low-res",
     "6: low-res only (320 wide)",   "7: text + 320x200 bitmap",
+    "8: text + low-res + M7",       "9: low-res + M7 (320 wide)",
 };
 static const char *const MUSIC_NAME[N_MUSIC] = {"none", "MP3",
                                                 "VGM (YM2151 + C352)"};
@@ -52,11 +53,14 @@ static const char *const CORES_TAG[N_CORES] = {"1c", "2c", "0c"};
 static bool has_core0(void) {
     return ((sgx->task_create_core0 != NULL));
 }
+static bool mode_has_m7(int m) { // BG0 がアフィン面（ABI 5.23）
+    return (((m == SGX_MODE_TEXT_LR_M7) || (m == SGX_MODE_LR_M7)));
+}
 static bool mode_has_lr(int m) {
-    return (((m >= 3) && (m <= 6)));
+    return ((((m >= 3) && (m <= 6)) || mode_has_m7(m)));
 }
 static bool mode_has_text(int m) {
-    return (((m != 0) && (m != 6)));
+    return ((((m != 0) && (m != 6)) && (m != SGX_MODE_LR_M7)));
 }
 
 static char vgm_path[160], mp3_path[160];
@@ -200,6 +204,15 @@ static void lowres_init(void) {
     c->sy[1] = 5; // 2 面を少しずらして重ねる（動かさない）
     sgx->lr_commit();
 }
+// モード 8・9: ほかのローレゾのモードと同じ BG を、画面の真ん中で 30 度回して出す。
+// 全 240 ラインがアフィンの合成を通り、斜めに読むのでタイルの引き直しも多い。
+// 絵とオブジェクトは同じなので、5 と 8・6 と 9 の差がアフィン面の負荷になる
+static void m7_init(void) {
+    const int32_t c = 222, s = 128; // 24.8 の cos 30 度・sin 30 度
+    sgx->lr_m7_set_over(SGX_LR_M7_WRAP);
+    sgx->lr_m7_set_matrix(c, (-s), s, c, 160, 120, 0, 0);
+    sgx->lr_m7_commit();
+}
 static void
 fb_pattern(int mode) { // FB は「出しているだけ」の負荷: 模様を 1 回描いておく
     if ((mode == 3))
@@ -250,6 +263,8 @@ static const char *setup_screen(int mode) {
         fb_pattern(mode);
     if (mode_has_lr(mode))
         lowres_init();
+    if (mode_has_m7(mode))
+        m7_init();
     if ((mode == 7))
         bitmap_pattern();
     return NULL;
@@ -756,6 +771,13 @@ static void run_phase(int cores, int mode, int music, result_t *r) {
     }
 }
 
+// CSV を書く前に、計測の画面を閉じてモード 1 へ戻す。S: を消して書く間
+// （約 56ms）は core1 が描画を手伝えない。core0 だけでは間に合わない
+// モード 8・9 のまま書くと、3 フレームほど表示が乱れた（underrun 約 1,700）
+static void close_screen(void) {
+    sgx->set_mode((1 | SGX_MODE_CLOSE_PLANES));
+}
+
 static char last_why[120]; // うまくいかなかった訳（メニューに出す）
 static bool begin_env(const char *tag, int mode, int music, unsigned n_tests) {
     last_why[0] = 0;
@@ -828,6 +850,7 @@ static bool measure_single(int cores, int mode, int music, result_t *r) {
     free_pre_sram();
     if (r->ok) {
         const result_t *rows[1] = {r};
+        close_screen();
         csv_append_rows(mode, music, rows, 1);
     }
     return r->ok;
@@ -848,6 +871,7 @@ static bool measure_both(int mode, int music, result_t *r1, result_t *r2) {
     free_pre_sram();
     if ((!user_abort)) {
         const result_t *rows[2] = {r1, ((dual ? r2 : NULL))};
+        close_screen();
         csv_append_rows(mode, music, rows, (dual ? 2 : 1));
     }
     return ((r1->ok && ((!dual) || r2->ok)));
@@ -1143,7 +1167,7 @@ static void draw_menu(void) {
                             T("Music"),
                             T("Time per test"),
                             T("Run"),
-                            T("Run all (8 modes x 3 music)"),
+                            T("Run all (10 modes x 3 music)"),
                             T("Clear the results"),
                             T("Quit")};
     for (int i = 0; (i < M_N); (i++)) {
@@ -1297,7 +1321,7 @@ static void run_all(void) {
     char title[120];
     snprintf(title, sizeof title, "%s  /  %s",
              (has_core0() ? "1 Core + 2 Cores" : "1 Core"),
-             T("Run all (8 modes x 3 music)"));
+             T("Run all (10 modes x 3 music)"));
     if ((!countdown(title))) {
         menu_screen();
         return;

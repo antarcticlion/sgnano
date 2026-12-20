@@ -56,7 +56,7 @@ function(sgnano_apply_linker_placement target)
     # filer/filer*.c と ruby/rbrun*.c.o は、ファイルを分割しても新しい .o が同じ扱いになるようにしている。
     set(SGNANO_FLASH_FILES
         usbdiag.c usbiso.c keys.c keys_usb.c app/diag.c testpattern.c filer/filer*.c filer/ftask.c filer/fchrome.c filer/ftext.c filer/fdisasm.c
-        filer/flicense.c filer/fja.c filer/fstr.c sgx/sgx.c sgx/sgx_file_select.c sgx/sgx_char_select.c ipc/ipc.c sgx/sgx_fft.c sgx/sgx_store.c sgx/sgx_ovl_fw.c filer/fata.c filer/fadc.c filer/fclock.c filer/fedit.c filer/fsyntax.c
+        filer/flicense.c filer/fja.c filer/fstr.c sgx/sgx.c sgx/sgx_fmt.c sgx/sgx_strtod.c sgx/sgx_heap_fw.c sgx/sgx_file_select.c sgx/sgx_char_select.c ipc/ipc.c sgx/sgx_fft.c sgx/sgx_store.c sgx/sgx_ovl_fw.c filer/fata.c filer/fadc.c filer/fclock.c filer/fedit.c filer/fsyntax.c
         filer/ime.c filer/imecand.c filer/imeheap.c filer/fcopy.c filer/ftree.c filer/fjob.c filer/fsmf.c filer/fshot.c filer/fsplit.c filer/fassoc.c filer/fmenu.c filer/fdrvfix.c filer/fstartup.c filer/fzm.c
         filer/zmodem.c filer/sgremote_work.c video/ddc.c video/mcursor.c app/banner.c app/banner_job.c audio/music/vgm_unpack.c app/rtc.c app/rtcsave.c net/ecm.c net/net.c
         net/netstack_lwip.c net/netsock.c net/tlsclient.c net/mbedtls_platform.c python/pyrun.c fs/fscore.c fs/exfat.c fs/ntfs.c hardware_adc/adc.c usbata.c usbpart.c input/usbserial.c
@@ -79,7 +79,15 @@ function(sgnano_apply_linker_placement target)
         # 2026-11-27: 動的 SRAM ローダブルモジュール基盤（目録・ローダー・埋込バイナリ・OPL フラッシュフォールバック）はフラッシュへ
         mod/sgmod.c
         # VGA の PIO プログラム生成（モード切替のときだけ。表示は止めてから）
-        video/vga_pio_gen.c)
+        video/vga_pio_gen.c
+        # 2026-12-18（ユーザー指示: SRAM のホットパス以外をフラッシュへ）: SRAM の関数から直接呼ばれず（呼び手が
+        # すべてフラッシュのコード）、割り込み・USB の完了・関数の表からも呼ばれないもの。CPU 判別（SGX・ファイラー・
+        # シェル）、MP3 / OGG の長さとタグ（曲を開くとき）、フォントのインストール、libc / libm の文字列・数の読み・
+        # 暦・複素数の下回り
+        sgx/cpu_guess.c audio/music/music_meta.c filer/finstall.c
+        # ローレゾの自己検証の素朴な描画（遠隔コマンド LRCHECK だけ。表示を止めて走る）
+        video/lowres_ref.c
+        strstr cephes_subr gmtime_r strtoimax strtoll)
     foreach(_flash_file ${SGNANO_FLASH_FILES})
         string(APPEND _cold_sections "*${_flash_file}.o(.text*) ")
     endforeach()
@@ -113,6 +121,10 @@ function(sgnano_apply_linker_placement target)
     # PNG の行を受け取る・入力を渡す関数（解読の中からだけ、関所の中で呼ばれる）。名前がありふれているので fpng.c.o に限る。
     # 読み出しの完了の受け口（s_start / s_data / s_end）と、関所を立てる前に走る fpng_work・setup は SRAM のまま（2026-11-07）
     string(APPEND _cold_sections "*fpng.c.o(.text.rd .text.on_row .text.put_row) ")
+    # 2026-12-18: SRAM に置かれていた冷たい定数（読むのはフラッシュのコードだけ）。曲の設定の既定値（起動のとき
+    # Music.cfg が無ければ書く）・設定の見本・言語の表・EDID の表示の文字列（ddc.c はフラッシュ。video/*.o の文字列を
+    # RAM に残す決まりから外す）
+    string(APPEND _cold_sections "*music_cfg.c.o(.rodata.DEFAULT_CFG) *settings.c.o(.rodata.sample.0) *fstr.c.o(.rodata.K.0) *video/ddc.c.o(.rodata*) ")
 
     # 文字列だけフラッシュに残すが、この .o は除く（毎フレーム読むもの）。
     set(SGNANO_STR_IN_RAM_OBJS "*src/video/*.o *status.c.o *usbfat.c.o *isofs.c.o *fio.c.o *fpng.c.o *fload.c.o *png.c.o *usbmsc.c.o *report.c.o *ansikey.c.o")
@@ -200,6 +212,7 @@ function(sgnano_apply_linker_placement target)
         "        EXCLUDE_FILE(*sgnano-audio/* *third_party/ymfm/*) *third_party/*.o(.text* .rodata*)   /* sgnano: (not sgnano-audio / ymfm: the ymfm synthesis stays in SRAM, 2026-11-08) mruby/c, the compiler and Prism (SPEC_mruby.md; mode 1, no FB; 2026-10-11) */\n"
         "        *ruby/rbcore.c.o(.text* .rodata*) *ruby/rbrun*.c.o(.text* .rodata*) *ruby/rbterm.c.o(.text* .rodata*) *ruby/rblibc.c.o(.text* .rodata*) *ruby/rbfile.c.o(.text* .rodata*) *ruby/rbfs.c.o(.text* .rodata*) *ruby/rbpath.c.o(.text* .rodata*) *ruby/rbmachine.c.o(.text* .rodata*) *mrb/*.c.o(.text* .rodata*) *ruby/rbfh.c.o(.text* .rodata*) *libmruby.a:*(.text* .rodata*)   /* sgnano: Ruby runner, file I/O and Machine (and the mruby prototype) (rbtick.c and rbfsio.c stay in RAM) */\n"
         "        *pico_double/double_math.c.o(.text*) *pico_double/double_sci_m33.S.o(.text*) *libm.a:lib_a-s_erf.o(.text*) *libm.a:lib_a-e_exp.o(.text*) *libm.a:lib_a-s_fabs.o(.text*)   /* sgnano: math used only by Ruby (Math module). Checked: a build without Ruby keeps none of them in RAM */\n"
+        "        *libm.a:lib_a-sf_sin.o(.text* .rodata*) *libm.a:lib_a-sf_cos.o(.text* .rodata*) *libm.a:lib_a-sf_tan.o(.text* .rodata*) *libm.a:lib_a-ef_rem_pio2.o(.text* .rodata*) *libm.a:lib_a-kf_rem_pio2.o(.text* .rodata*) *libm.a:lib_a-kf_sin.o(.text* .rodata*) *libm.a:lib_a-kf_cos.o(.text* .rodata*) *libm.a:lib_a-kf_tan.o(.text* .rodata*) *libm.a:lib_a-sf_scalbn.o(.text* .rodata*) *libm.a:lib_a-sf_fabs.o(.text* .rodata*)   /* sgnano: newlib sinf/cosf/tanf, only handed to SGX programs (ABI 5.49, 2026-12-19) */\n"
         "        *libc.a:lib_a-memchr-stub.o(.text*) *libc.a:lib_a-strpbrk.o(.text*) *libc.a:lib_a-setjmp.o(.text*) *libg.a:lib_a-memchr-stub.o(.text*) *libg.a:lib_a-strpbrk.o(.text*) *libg.a:lib_a-setjmp.o(.text*)   /* sgnano: libc used only by Ruby */\n"
         "        *(.text.flashcold*)   /* sgnano: functions marked cold (usbfat / usbmsc / usbufi) */\n"
         "        *(.rodata.flashcold.*)   /* sgnano: strings of the cold functions (only they use them; 2026-10-09, about 4 KB of SRAM) */\n"

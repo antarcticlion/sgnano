@@ -357,6 +357,32 @@ def main():
         ref = np.array(Image.open(path).convert('RGB')).astype(int)
         e = (ref[:, :, 0] >> 3) | (ref[:, :, 1] >> 3) << 5 | (ref[:, :, 2] >> 3) << 10
         check((a[:110, :150] == e).all(), 'image %s (150x110): same as the reference decoder' % name)
+    # 壊れた TIFF（2026-12-18）: ファイルに書かれた位置を 0xFFFFFFFE などにしても、範囲の確かめが
+    # 32 ビットで回り込まずに断る・0 として読むこと（以前は範囲の外を読んで落ちうる）
+    import struct
+    src_tif = os.path.join(tmp, 'evil_src.tif')
+    Image.fromarray(big, 'RGB').save(src_tif, compression='raw')
+    raw = bytearray(open(src_tif, 'rb').read())
+    assert raw[:2] == b'II'
+    ifd = struct.unpack_from('<I', raw, 4)[0]
+    nent = struct.unpack_from('<H', raw, ifd)[0]
+    for case, tag, typ, cnt, val in (('off', 273, 4, 2, 0xFFFFFFFE),
+                                     ('cnt', 279, 4, 0x40000001, 0xFFFFFFFC),
+                                     ('ifd', None, 0, 0, 0)):
+        b = bytearray(raw)
+        if tag is None:
+            struct.pack_into('<I', b, 4, 0xFFFFFFFE)   # IFD の位置そのもの
+        else:
+            for k in range(nent):
+                e = ifd + 2 + 12 * k
+                if struct.unpack_from('<H', b, e)[0] == tag:
+                    struct.pack_into('<HII', b, e + 2, typ, cnt, val)
+        path = os.path.join(tmp, 'evil_%s.tif' % case)
+        open(path, 'wb').write(b)
+        r = subprocess.run([host, 'image', '0', os.path.join(tmp, 'evil.raw'), path],
+                           capture_output=True, text=True)
+        check(r.returncode in (0, 3), 'broken TIFF (%s): no crash (rc %d %s)'
+              % (case, r.returncode, r.stderr.strip()[-80:]))
     a, out = render(host, 'image', 1, tmp, files['rgb.png'], want_out=True)
     check('IMAGE 37 23' in out, 'CLUT8 image: decodes into the palette of the surface')
     images_2026_12(host, tmp, rgb, rgba, files)

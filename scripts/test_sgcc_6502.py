@@ -8,6 +8,7 @@
 画面出力とヘッダ・再配置表を確かめる。65C02 の出力は、試験用に
 STZ を足した写しの 6502 コアで実行する。
 """
+import hostcc
 import os
 import struct
 import subprocess
@@ -61,7 +62,8 @@ def verify_com(raw, label, check):
     check(raw[7] == 0xD8, f"{label}: entry code starts with CLD (0xd8)")
     need_end = max(len(raw), rel + 165)
     pages = (need_end + 255) // 256
-    check(raw[1] == pages, f"{label}: TPA pages == {pages} (got {raw[1]})")
+    # -O1 / -Os は、関数の置き場とスタックをファイルに入れず、そのうしろに取る
+    check(raw[1] >= pages, f"{label}: TPA pages >= {pages} (got {raw[1]})")
     if rel >= len(raw):
         return
     zp_sites, pos = parse_reloc_stream(raw, rel)
@@ -334,10 +336,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sgcc_6502_test_") as td:
         sgcc = os.path.join(td, "sgcc_host")
-        r = subprocess.run([
-            "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined",
-            "-DSGCC_HOST_TEST", f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
+        r = hostcc.run([
+            "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-DSGCC_HOST_TEST", f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
             *SGCC_SRCS, "-o", sgcc,
         ], capture_output=True, text=True)
         if r.returncode != 0:
@@ -345,7 +346,7 @@ def main():
             return 1
 
         runner = os.path.join(td, "run_cpm65")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror",
             "-I", CPU_DIR, RUNNER_SRC, CPU_SRC, "-o", runner,
         ], capture_output=True, text=True)
@@ -353,39 +354,11 @@ def main():
             sys.stderr.write("RUNNER COMPILE FAILED:\n" + r.stdout + r.stderr)
             return 1
 
-        # 65C02 の STZ を足した試験用の 6502 コア（0x64 を NOP から STZ zp に）
-        cpu_src = open(CPU_SRC, encoding="utf-8").read()
-        old_nop = (
-            "        case 0x04:\n"
-            "        case 0x44:\n"
-            "        case 0x64:\n"
-            "            (void)zp(c);\n"
-            "            c->cycles += 3;\n"
-            "            break;\n"
-        )
-        new_stz = (
-            "        case 0x04:\n"
-            "        case 0x44:\n"
-            "            (void)zp(c);\n"
-            "            c->cycles += 3;\n"
-            "            break;\n"
-            "        case 0x64: {\n"
-            "            const uint16_t a = zp(c);\n"
-            "            WR(a, 0);\n"
-            "            nz(c, 0);\n"
-            "            c->cycles += 3;\n"
-            "        } break;\n"
-        )
-        if old_nop not in cpu_src:
-            sys.stderr.write("cpu6502.c: STZ を足す場所が見つかりません\n")
-            return 1
-        cpu65 = os.path.join(td, "cpu6502_stz.c")
-        with open(cpu65, "w", encoding="utf-8") as f:
-            f.write(cpu_src.replace(old_nop, new_stz, 1))
+        # 65C02 のランナー（部品の 65C02 モード）
         runner65 = os.path.join(td, "run_cpm65_65c02")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-I", CPU_DIR, RUNNER_SRC, cpu65, "-o", runner65,
+            "-DRUN_65C02", "-I", CPU_DIR, RUNNER_SRC, CPU_SRC, "-o", runner65,
         ], capture_output=True, text=True)
         if r.returncode != 0:
             sys.stderr.write("65C02 RUNNER COMPILE FAILED:\n" + r.stdout + r.stderr)

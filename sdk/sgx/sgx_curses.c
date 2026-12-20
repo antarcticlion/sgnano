@@ -30,8 +30,8 @@ extern const sgx_api_t *sgx;
 #define SGX_T_RIGHT_LINE  0x01000000u
 #endif
 
-#define SG_MAX_COLS 80
-#define SG_MAX_ROWS 30
+#define SG_MAX_COLS 240
+#define SG_MAX_ROWS 80
 #define SG_MAX_PAIRS 64
 #define SG_UNGET_MAX 32
 
@@ -77,8 +77,8 @@ static uint8_t g_prev_pad_hat = 8;
 static short g_pair_fg[SG_MAX_PAIRS];
 static short g_pair_bg[SG_MAX_PAIRS];
 
-static sg_cell_t g_newscr[SG_MAX_ROWS * SG_MAX_COLS];
-static sg_cell_t g_phys[SG_MAX_ROWS * SG_MAX_COLS];
+static sg_cell_t *g_newscr = NULL;
+static sg_cell_t *g_phys = NULL;
 static bool g_force_full = true;
 
 static int g_unget[SG_UNGET_MAX];
@@ -107,8 +107,13 @@ void sg_host_push_key(int key) {
 static void *sgc_alloc(size_t n) { return malloc(n ? n : 1u); }
 static void sgc_free(void *p) { free(p); }
 #else
-static void *sgc_alloc(size_t n) { return sgx->psram_alloc((uint32_t)(n ? n : 1u), 4u); }
-static void sgc_free(void *p) { if (p) sgx->psram_free(p); }
+// SDK の malloc（psram_alloc は 1 本 48 個まで。窓 1 枚で 2 つ取るので 24 枚で尽きた。2026-12-18）
+static void *sgc_alloc(size_t n) {
+    return malloc((n ? n : 1u));
+}
+static void sgc_free(void *p) {
+    free(p);
+}
 #endif
 
 // ---- UTF-8 デコード & 全角幅判定 ----
@@ -193,16 +198,26 @@ WINDOW *initscr(void) {
     if (sgx->text_rows && sgx->text_cols) {
         int r = (int)sgx->text_rows();
         int c = (int)sgx->text_cols();
-        if (r > 0 && r <= SG_MAX_ROWS) LINES = r;
-        if (c > 0 && c <= SG_MAX_COLS) COLS = c;
+        if (r > SG_MAX_ROWS) r = SG_MAX_ROWS;
+        if (c > SG_MAX_COLS) c = SG_MAX_COLS;
+        if (r > 0) LINES = r;
+        if (c > 0) COLS = c;
     }
     sgx->key_clear();
 #endif
+    const size_t ncells = (size_t)LINES * (size_t)COLS;
+    g_newscr = (sg_cell_t *)sgc_alloc(ncells * sizeof(sg_cell_t));
+    g_phys = (sg_cell_t *)sgc_alloc(ncells * sizeof(sg_cell_t));
+    if (!g_newscr || !g_phys) {
+        sgc_free(g_newscr); g_newscr = NULL;
+        sgc_free(g_phys); g_phys = NULL;
+        return NULL;
+    }
     for (int i = 0; i < SG_MAX_PAIRS; i++) {
         g_pair_fg[i] = COLOR_WHITE;
         g_pair_bg[i] = COLOR_BLACK;
     }
-    for (int i = 0; i < SG_MAX_ROWS * SG_MAX_COLS; i++) {
+    for (size_t i = 0; i < ncells; i++) {
         g_newscr[i].cp = ' ';
         g_newscr[i].attr = A_NORMAL;
         g_phys[i].cp = 0xFFFFFFFFu;
@@ -225,6 +240,8 @@ int endwin(void) {
         stdscr = NULL;
         curscr = NULL;
     }
+    sgc_free(g_newscr); g_newscr = NULL;
+    sgc_free(g_phys); g_phys = NULL;
     g_inited = false;
 #ifndef SGX_HOST_TEST
     if (sgx->text_clear) sgx->text_clear(SGX_T_FG(7) | SGX_T_BG(0));
@@ -454,7 +471,7 @@ static int win_put_cp(WINDOW *win, uint32_t cp, attr_t at) {
             win_put_cp(win, ' ', at);
         return OK;
     }
-    int w = cp_width(cp);
+    int w = cp_width(cp) * ((at & A_SG_DW) ? 2 : 1);
     if (win->cur_x + w > win->max_x) {
         win_newline(win);
     }
@@ -462,9 +479,9 @@ static int win_put_cp(WINDOW *win, uint32_t cp, attr_t at) {
     int idx = win->cur_y * win->max_x + win->cur_x;
     win->cells[idx].cp = cp;
     win->cells[idx].attr = at;
-    if (w == 2 && win->cur_x + 1 < win->max_x) {
-        win->cells[idx + 1].cp = 0u;
-        win->cells[idx + 1].attr = at;
+    for (int k = 1; k < w && win->cur_x + k < win->max_x; k++) {
+        win->cells[idx + k].cp = 0u;
+        win->cells[idx + k].attr = at;
     }
     win->cur_x += w;
     if (win->cur_x >= win->max_x) {

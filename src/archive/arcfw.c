@@ -43,6 +43,30 @@ static int fail_io(const char *what, const char *path, rbfs_err_t e) {
 // ---- 作業場（キャッシュの窓） ----
 #define AM_MAGIC 0x41524346u // "FCRA"
 #ifndef SGNANO_HOST_TEST
+#ifdef SGNANO_SGCORE
+#include "app/app.h"
+static void pool_release(void) {
+}
+static size_t pool_avail(void) {
+    return 0;
+}
+static void *a_alloc(void *u, size_t n) {
+    (void)u;
+    uint32_t *p = (uint32_t *)pmem_alloc((n + 8u), 8, VMEM_PLANE, "archive");
+    if ((!p))
+        return NULL;
+    p[0] = AM_MAGIC;
+    p[1] = (uint32_t)n;
+    return (((uint8_t *)p + 8u));
+}
+static void a_free(void *u, void *q) {
+    (void)u;
+    if ((!q))
+        return;
+    uint32_t *p = (uint32_t *)((uint8_t *)q - 8u);
+    pmem_free(p);
+}
+#else
 #include "app/app.h"
 #include "sgx/sgx.h"
 #include "video/vga.h"
@@ -181,6 +205,7 @@ static void a_free(void *u, void *q) {
     pmem_free(
         (void *)(((uintptr_t)c - PSRAM_CACHED_BASE) + PSRAM_NOCACHE_BASE));
 }
+#endif
 #else
 #include <stdlib.h>
 static void *a_alloc(void *u, size_t n) {
@@ -922,8 +947,13 @@ static void kid_cb(const rbfs_entry_t *e, void *u) {
 }
 #define KIDS_MAX 1024u
 static int walk_dir(cs_t *c, char *abs, size_t prefix, unsigned depth) {
-    if ((depth > 32u))
-        return 0;
+    // 2026-12-18: 深すぎるフォルダ・長すぎるパスを黙って飛ばすと、中身の欠けた書庫が「成功」で
+    // できていた。項目の数が多すぎるときと同じく、理由を書いて断る
+    if ((depth > 32u)) {
+        // 理由を先に（パスが長いと後ろが切れる）
+        snprintf(why, sizeof why, "nested more than 32 folders deep: %s", abs);
+        return ARC_EUNSUP;
+    }
     kids_t k;
     memset((&k), 0, sizeof k);
     k.c = c;
@@ -944,26 +974,40 @@ static int walk_dir(cs_t *c, char *abs, size_t prefix, unsigned depth) {
             e = fail_io("cannot list", abs, le);
     }
     if (((!e) && (k.over || trunc))) {
-        snprintf(why, sizeof why, "%s has more than %u entries", abs, KIDS_MAX);
+        snprintf(why, sizeof why, "more than %u entries: %s", KIDS_MAX, abs);
         e = ARC_EUNSUP;
     }
+    // 2026-12-18: 子をすべて並びに足し、子の一覧（約 270KB）を返してから子のフォルダへ下りる。
+    // 下りる前に返さないと 1 段ごとに積み重なり、32 段の検査に届く前に PSRAM が尽きて
+    // 「not enough memory」で断っていた（実機、35 段のフォルダ）
     const size_t n0 = strlen(abs);
+    const unsigned first = c->n;
     for (unsigned i = 0; ((!e) && (i < k.n)); (i++)) {
-        if ((((n0 + 1u) + strlen(k.names[i])) >= 299u))
-            continue;
+        if ((((n0 + 1u) + strlen(k.names[i])) >= 299u)) {
+            snprintf(why, sizeof why, "path too long: %s/%s", abs, k.names[i]);
+            e = ARC_EUNSUP;
+            break;
+        }
         abs[n0] = '/';
         strcpy(((abs + n0) + 1), k.names[i]);
         e = cs_add(c, abs, prefix, NULL, k.dirs[i],
                    (k.dirs[i] ? 0 : k.sizes[i]), k.mtimes[i], k.attrs[i]);
-        if (((!e) && k.dirs[i]))
-            e = walk_dir(c, abs, prefix, (depth + 1u));
         abs[n0] = 0;
     }
+    const unsigned last = c->n;
     arc_free(c->env, k.names);
     arc_free(c->env, k.dirs);
     arc_free(c->env, k.sizes);
     arc_free(c->env, k.mtimes);
     arc_free(c->env, k.attrs);
+    for (unsigned j = first; ((!e) && (j < last)); (j++)) {
+        if ((!c->it[j].dir))
+            continue;
+        // 並びの名前の置き場は足すたびに広げ直されるので、番地ではなく位置から写す
+        strcpy(abs, (c->pool + c->it[j].abs_off));
+        e = walk_dir(c, abs, prefix, (depth + 1u));
+        abs[n0] = 0;
+    }
     return e;
 }
 static int cs_next(void *u, arc_entry_t *e, arc_in_t *d) {
@@ -1080,6 +1124,9 @@ static int arcfw_create_impl(const char *abs, int kind, arc_fmt_t method,
                                   : env.mem_limit));
         msink_t m = {NULL, 0, 0, false};
         size_t cap = buf_cap(need);
+        if (((!cap) && ((abs[0] == 'S') || (abs[0] == 's')) &&
+             (pmem_free_largest() > (1024u * 1024u))))
+            cap = (256u * 1024u);
         if ((cap > ((8u * 1024u) * 1024u)))
             cap = (((8u * 1024u) * 1024u));
         if (cap)
@@ -1240,9 +1287,13 @@ static int run(work_t *w, arcfw_tick_fn tick, void *tu) {
         __atomic_store_n((&w_busy), 0, __ATOMIC_RELEASE);
         return ARC_ENOMEM;
     }
+#ifdef SGNANO_SGCORE
+    uint32_t *stk = (uint32_t *)(void *)stk_nc;
+#else
     uint32_t *stk = (uint32_t *)(((uintptr_t)stk_nc - PSRAM_NOCACHE_BASE) +
                                  PSRAM_CACHED_BASE);
     xip_cache_invalidate_range(c_off(stk), c_lines(WSTACK));
+#endif
     mb_task_t *self = mb_self();
     const unsigned prio =
         ((self ? self->base_prio
@@ -1254,7 +1305,9 @@ static int run(work_t *w, arcfw_tick_fn tick, void *tu) {
         __atomic_store_n((&w_busy), 0, __ATOMIC_RELEASE);
         return ARC_ENOMEM;
     }
+#ifndef SGNANO_SGCORE
     mb_task_set_qmi((&w_tcb), true); // スタックが PSRAM
+#endif
     const bool app = app_is_app_task();
     unsigned locks =
         usb_unlock_all(); // 仕事のタスクが USB とファイルを使えるように、持っている鍵を返して待つ
@@ -1282,8 +1335,10 @@ static int run(work_t *w, arcfw_tick_fn tick, void *tu) {
     while ((w_tcb.state != MB_T_DEAD))
         (void)mb_sleep_us(
             1000); // 関数から戻ったタスクが終わるのを待ってからスタックを返す
+#ifndef SGNANO_SGCORE
     xip_cache_clean_range(c_off(stk), c_lines(WSTACK));
     xip_cache_invalidate_range(c_off(stk), c_lines(WSTACK));
+#endif
     pmem_free(stk_nc);
     pool_release();
     __atomic_store_n((&w_busy), 0, __ATOMIC_RELEASE);

@@ -712,6 +712,12 @@ static sgcc_node_t *soft_binary(soft_ctx_t *c, sgcc_node_t *n) {
         sgcc_node_t *b1 = soft_addr_cast(c, rhs, line);
         return soft_out_call2(c, soft_fp_helper(cty, op), a1, b1, cty, line);
     }
+    if (ll && ((k == ND_SHL) || (k == ND_SHR)) && (!soft_is_ll(lty))) {
+        // シフトの型は左の項だけで決まる（C99 6.5.7）。数だけ long long なら int にする
+        n->lhs = lhs;
+        n->rhs = soft_convert_to(c, rhs, sgcc_ty_int(c->u, false), line);
+        return n;
+    }
     if (ll) {
         sgcc_type_t *cty = soft_ll_common(c, lty, rty);
         if (k == ND_SHL || k == ND_SHR) {
@@ -1140,9 +1146,12 @@ static bool soft_x86_printf_ok(const sgcc_node_t *call) {
         if (p[i] != '%') continue;
         i++;
         if (i < n && p[i] == '%') continue;
-        while (i < n && (p[i] == '-' || p[i] == '+' || p[i] == ' ' ||
+        if (i < n && (p[i] == '-' || p[i] == '+' || p[i] == ' ' ||
                          p[i] == '#' || p[i] == '0' || p[i] == '.' ||
-                         (p[i] >= '0' && p[i] <= '9') || p[i] == '*')) i++;
+                         (p[i] >= '0' && p[i] <= '9') || p[i] == '*')) {
+            // 小さい printf は旗・幅・精度を読み飛ばすだけなので、あれば完全な版を使う
+            return false;
+        }
         int ll = 0;
         if (i < n && (p[i] == 'l' || p[i] == 'j' || p[i] == 'z' || p[i] == 't' || p[i] == 'L')) {
             if (p[i] == 'l') { ll = 1; i++; if (i < n && p[i] == 'l') { ll = 2; i++; } }
@@ -1159,7 +1168,90 @@ static bool soft_x86_printf_ok(const sgcc_node_t *call) {
     }
     return true;
 }
-typedef struct { bool math, stdio; } soft_needs_t;
+typedef struct { bool math, stdio; int io; } soft_needs_t;
+
+// sgcc_soft_stdio.c の SGCC_IO の印。書式が読めなければ全部
+enum {
+    IO_FLT = 1, IO_LL = 2, IO_LONG = 4, IO_FLAGS = 8, IO_BUF = 16, IO_HEX = 32,
+    IO_H = 64, IO_DEC = 128, IO_ALL = 255
+};
+
+static int soft_fmt_mask(const sgcc_node_t *f) {
+    while ((f != NULL) && (f->kind == ND_CAST)) f = f->lhs;
+    if (f == NULL) return IO_ALL;
+    if (f->kind == ND_COND) {
+        return (soft_fmt_mask(f->then_br) | soft_fmt_mask(f->else_br));
+    }
+    if ((f->kind == ND_ADDR) && (f->lhs != NULL)) f = f->lhs;
+    // 書き替えられうる配列は見ない（文字列リテラルだけ）
+    if ((f->kind != ND_VAR) || (f->var == NULL) || (f->var->init_data == NULL) ||
+        (f->var->name == NULL) || (strncmp(f->var->name, ".Lstr", 5) != 0)) {
+        return IO_ALL;
+    }
+    const char *p = (const char *)f->var->init_data;
+    const char *e = (p + f->var->init_len);
+    int m = 0;
+    while ((p < e) && (*p != '\0')) {
+        if (*p++ != '%') continue;
+        while ((p < e) && (*p != '\0') && (strchr("-+ #0123456789.*", *p) != NULL)) {
+            m |= IO_FLAGS;
+            p++;
+        }
+        if (p >= e) break;
+        bool ll = false;
+        if (*p == 'h') {
+            m |= IO_H;
+            while (*p == 'h') p++;
+        } else if ((*p == 'l') && (p[1] == 'l')) {
+            ll = true;
+            p += 2;
+        } else if (*p == 'l') {
+            m |= IO_LONG;
+            p++;
+        } else if ((*p == 'j') || (*p == 'L')) {
+            ll = true;
+            p++;
+        } else if ((*p == 'z') || (*p == 't')) {
+            m |= IO_DEC;
+            p++;
+        }
+        const char cv = *p;
+        if (cv == '\0') break;
+        p++;
+        if (strchr("aAeEfFgG", cv) != NULL) m |= IO_FLT;
+        else if (strchr("diu", cv) != NULL) m |= (IO_DEC | (ll ? IO_LL : 0));
+        else if (strchr("xXop", cv) != NULL) m |= (IO_DEC | IO_HEX | (ll ? IO_LL : 0));
+    }
+    return m;
+}
+
+// 標準ヘッダの中で static に定義された包み関数。書式は at 番目の引数
+typedef struct { const char *name; int at; int m; } soft_fmt_fn_t;
+static const soft_fmt_fn_t k_soft_fmt[] = {
+    {"printf", 0, 0}, {"sprintf", 1, IO_BUF}, {"snprintf", 2, IO_BUF},
+    {"vsnprintf", 2, IO_BUF}, {"vsprintf", 1, IO_BUF}, {"fprintf", 1, IO_BUF},
+    {"vfprintf", 1, IO_BUF}, {"vprintf", 0, IO_BUF}
+};
+#define N_SOFT_FMT ((int)(sizeof(k_soft_fmt) / sizeof(k_soft_fmt[0])))
+
+static const soft_fmt_fn_t *soft_fmt_fn(const char *name) {
+    for (int i = 0; (name != NULL) && (i < N_SOFT_FMT); i++) {
+        if (strcmp(name, k_soft_fmt[i].name) == 0) return &k_soft_fmt[i];
+    }
+    return NULL;
+}
+
+static int soft_call_mask(const sgcc_node_t *call) {
+    const soft_fmt_fn_t *f = soft_fmt_fn(call->func_name);
+    if (f == NULL) return IO_ALL;
+    int at = f->at;
+    const sgcc_node_t *a = call->args;
+    while ((at > 0) && (a != NULL)) {
+        a = a->next;
+        at--;
+    }
+    return (f->m | soft_fmt_mask(a));
+}
 static void soft_scan_calls(sgcc_node_t *n, const sgcc_unit_t *u, soft_needs_t *ne) {
     if (!n) return;
     if (n->kind == ND_CALL && n->func_name) {
@@ -1173,12 +1265,22 @@ static void soft_scan_calls(sgcc_node_t *n, const sgcc_unit_t *u, soft_needs_t *
             } else {
                 ne->stdio = true;
             }
+            ne->io |= soft_call_mask(n);
+        } else if (u->sys_stdio && (soft_fmt_fn(n->func_name) != NULL)) {
+            ne->io |= soft_call_mask(n); // ヘッダの包み関数を呼ぶ側の書式
         }
+    }
+    if ((n->kind == ND_VAR) && (n->var != NULL) && n->var->is_func && u->sys_stdio &&
+        (soft_fmt_fn(n->var->name) != NULL)) {
+        ne->io = IO_ALL;
     }
     if (n->kind == ND_VAR && n->var && n->var->is_func &&
         !soft_user_defines(u, n->var->name)) {
         if (soft_name_in(n->var->name, k_soft_math_names)) ne->math = true;
-        if (soft_name_in(n->var->name, k_soft_stdio_names)) ne->stdio = true;
+        if (soft_name_in(n->var->name, k_soft_stdio_names)) {
+            ne->stdio = true;
+            ne->io = IO_ALL;
+        }
     }
     soft_scan_calls(n->lhs, u, ne);
     soft_scan_calls(n->rhs, u, ne);
@@ -1193,15 +1295,39 @@ static void soft_scan_calls(sgcc_node_t *n, const sgcc_unit_t *u, soft_needs_t *
 static void soft_scan_needs(soft_ctx_t *c, soft_needs_t *ne) {
     memset(ne, 0, sizeof *ne);
     for (sgcc_obj_t *g = c->u->globals; g; g = g->next) {
-        if (g->is_func && g->is_defined) soft_scan_calls(g->body, c->u, ne);
+        if (g->is_func && g->is_defined) {
+            if (c->u->sys_stdio && (soft_fmt_fn(g->name) != NULL)) {
+                // 包み関数の中の書式は引数のまま。種類は呼ぶ側で見ている
+                ne->stdio = true;
+                ne->io |= IO_BUF;
+            } else {
+                soft_scan_calls(g->body, c->u, ne);
+            }
+        }
         if (!g->is_func) {
+            for (const sgcc_greloc_t *gr = g->init_relocs; gr; gr = gr->next) {
+                if (c->u->sys_stdio && (soft_fmt_fn(gr->sym_name) != NULL)) ne->io = IO_ALL;
+            }
             for (const sgcc_greloc_t *gr = g->init_relocs; gr; gr = gr->next) {
                 if (soft_name_in(gr->sym_name, k_soft_math_names) &&
                     !soft_user_defines(c->u, gr->sym_name)) ne->math = true;
                 if (soft_name_in(gr->sym_name, k_soft_stdio_names) &&
-                    !soft_user_defines(c->u, gr->sym_name)) ne->stdio = true;
+                    !soft_user_defines(c->u, gr->sym_name)) {
+                    ne->stdio = true;
+                    ne->io = IO_ALL;
+                }
             }
         }
+    }
+}
+// 実行時の名前。オブジェクト出力では使う書式の種類を末尾に付け、リンカーが要る分だけを
+// 組んで末尾を外す（sgcc_elf_runtime_needs）
+static void soft_std_name(char *out, size_t cap, const char *name, const sgcc_unit_t *u,
+                          const soft_needs_t *ne) {
+    if (u->to_object && (ne->io != IO_ALL) && soft_name_in(name, k_soft_stdio_names)) {
+        snprintf(out, cap, "__sgcc_std_%s.m%d", name, ne->io);
+    } else {
+        snprintf(out, cap, "__sgcc_std_%s", name);
     }
 }
 static void soft_rename_calls(sgcc_node_t *n, const sgcc_unit_t *u,
@@ -1211,7 +1337,7 @@ static void soft_rename_calls(sgcc_node_t *n, const sgcc_unit_t *u,
         if (soft_name_in(n->func_name, k_soft_math_names) &&
             !soft_user_defines(u, n->func_name)) {
             char nb[64];
-            snprintf(nb, sizeof nb, "__sgcc_std_%s", n->func_name);
+            soft_std_name(nb, sizeof nb, n->func_name, u, ne);
             free(n->func_name);
             n->func_name = soft_strdup(nb);
             ne->math = true;
@@ -1221,7 +1347,7 @@ static void soft_rename_calls(sgcc_node_t *n, const sgcc_unit_t *u,
             if (!is_x86 || ne->stdio ||
                 !(strcmp(n->func_name, "printf") == 0 && soft_x86_printf_ok(n))) {
                 char nb[64];
-                snprintf(nb, sizeof nb, "__sgcc_std_%s", n->func_name);
+                soft_std_name(nb, sizeof nb, n->func_name, u, ne);
                 free(n->func_name);
                 n->func_name = soft_strdup(nb);
                 ne->stdio = true;
@@ -1253,7 +1379,7 @@ static void soft_rename_std(soft_ctx_t *c, soft_needs_t *ne) {
             else continue;
         }
         char nb[64];
-        snprintf(nb, sizeof nb, "__sgcc_std_%s", g->name);
+        soft_std_name(nb, sizeof nb, g->name, c->u, ne);
         free(g->name);
         g->name = soft_strdup(nb);
     }
@@ -1268,7 +1394,7 @@ static void soft_rename_std(soft_ctx_t *c, soft_needs_t *ne) {
                   (!is_x86 || ne->stdio))) &&
                 !soft_user_defines(c->u, gr->sym_name)) {
                 char nb[64];
-                snprintf(nb, sizeof nb, "__sgcc_std_%s", gr->sym_name);
+                soft_std_name(nb, sizeof nb, gr->sym_name, c->u, ne);
                 free(gr->sym_name);
                 gr->sym_name = soft_strdup(nb);
             }
@@ -1375,10 +1501,177 @@ static void soft_prepare_function(soft_ctx_t *c, sgcc_obj_t *fn) {
     c->sret_var = NULL;
 }
 
+// node の中に関数 name への参照があるか
+static bool soft_refers(const sgcc_node_t *n, const char *name) {
+    if (n == NULL) return false;
+    if ((n->func_name != NULL) && (strcmp(n->func_name, name) == 0)) return true;
+    if ((n->kind == ND_VAR) && (n->var != NULL) && n->var->is_func &&
+        (strcmp(n->var->name, name) == 0)) {
+        return true;
+    }
+    if (soft_refers(n->lhs, name) || soft_refers(n->rhs, name) ||
+        soft_refers(n->cond, name) || soft_refers(n->then_br, name) ||
+        soft_refers(n->else_br, name) || soft_refers(n->init, name) ||
+        soft_refers(n->inc, name)) {
+        return true;
+    }
+    for (const sgcc_node_t *x = n->body; x != NULL; x = x->next) {
+        if (soft_refers(x, name)) return true;
+    }
+    for (const sgcc_node_t *x = n->args; x != NULL; x = x->next) {
+        if (soft_refers(x, name)) return true;
+    }
+    return false;
+}
+
+// x86: 整数・文字列だけの printf の呼び出しを、小さい実行時の版へじかにつなぐ（2026-12-19。
+// x86 も FILE つきの <stdio.h> を読むようになったので、つながないと 50KB の版が入る）
+static sgcc_obj_t *soft_rt_printf_decl(sgcc_unit_t *u, const sgcc_obj_t *of) {
+    for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+        if (g->is_func && (strcmp(g->name, "__sgcc_rt_printf") == 0)) return g;
+    }
+    sgcc_obj_t *d = (sgcc_obj_t *)calloc(1, sizeof(*d));
+    d->name = soft_strdup("__sgcc_rt_printf");
+    d->ty = of->ty;
+    d->is_func = true;
+    d->is_extern = true;
+    d->next = u->globals;
+    u->globals = d;
+    return d;
+}
+static void soft_x86_small_printf(sgcc_unit_t *u, sgcc_node_t *n) {
+    for (; n != NULL; n = n->next) {
+        if ((n->kind == ND_CALL) && (n->func_name != NULL) && (n->var != NULL) &&
+            (strcmp(n->func_name, "printf") == 0) && soft_x86_printf_ok(n)) {
+            // 呼び出しの節は宣言も指すので、そちらも替える（元の宣言は使われなければ消える）
+            n->var = soft_rt_printf_decl(u, n->var);
+            if ((n->lhs != NULL) && (n->lhs->kind == ND_VAR)) n->lhs->var = n->var;
+            free(n->func_name);
+            n->func_name = soft_strdup("__sgcc_rt_printf");
+        }
+        sgcc_node_t *const kids[] = {n->lhs, n->rhs, n->cond, n->then_br, n->else_br,
+                                     n->init, n->inc, n->body, n->args};
+        for (unsigned i = 0; i < (sizeof kids / sizeof kids[0]); i++) {
+            soft_x86_small_printf(u, kids[i]);
+        }
+    }
+}
+
+// ヘッダの printf は stdout を freopen で付け替えられるように FILE を通すので、受け場と
+// malloc まで付いてくる。付け替えないプログラムでは、じかに書く版へつなぐ
+void sgcc_stdio_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts) {
+    if ((u == NULL) || !u->sys_stdio || (opts == NULL)) return;
+    if ((opts->opt_level == SGCC_O0) && (strcmp(u->target->name, "x86") != 0)) return;
+    if (strcmp(u->target->name, "m33-sgx") == 0) return;
+    bool reopen = false;
+    for (const sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+        if (g->is_func && g->is_defined && soft_refers(g->body, "freopen")) reopen = true;
+        for (const sgcc_greloc_t *r = g->init_relocs; r != NULL; r = r->next) {
+            if ((r->sym_name != NULL) && (strcmp(r->sym_name, "freopen") == 0)) reopen = true;
+        }
+    }
+    if (!reopen && (strcmp(u->target->name, "x86") == 0)) {
+        for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+            if (g->is_func && g->is_defined) soft_x86_small_printf(u, g->body);
+        }
+    }
+    for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+        if (!g->is_func || !g->is_defined || (g->name == NULL)) continue;
+        if (((strcmp(g->name, "printf") == 0) && !reopen) ||
+            (strcmp(g->name, "sprintf") == 0) || (strcmp(g->name, "snprintf") == 0)) {
+            g->is_defined = false;
+            g->is_static = false;
+            g->is_extern = true;
+            g->body = NULL;
+        }
+    }
+}
+
+// まだ変換していない関数を変換する。実行時の定義は利用者の宣言（<math.h> の sqrt など）の
+// 項目に入ることがあるので、並びの位置ではなく印で見分ける。定数の追加で並びの先頭が
+// 動くので先に集める
+static bool soft_prepare_new(soft_ctx_t *c) {
+    int n = 0;
+    for (const sgcc_obj_t *g = c->u->globals; g != NULL; g = g->next) {
+        if (g->is_func && g->is_defined && !g->soft_done) n++;
+    }
+    if (n == 0) return false;
+    sgcc_obj_t **fns = (sgcc_obj_t **)malloc((size_t)n * sizeof(*fns));
+    int nf = 0;
+    for (sgcc_obj_t *g = c->u->globals; g != NULL; g = g->next) {
+        if (g->is_func && g->is_defined && !g->soft_done) {
+            g->soft_done = true;
+            fns[nf++] = g;
+        }
+    }
+    for (int i = 0; i < nf; i++) soft_prepare_function(c, fns[i]);
+    free(fns);
+    return (nf != 0);
+}
+
+static void soft_need(sgcc_names_t *l, const char *name) {
+    if ((name == NULL) || (strncmp(name, "__", 2) != 0)) return; // 実行時の名前は __ で始まる
+    for (int i = 0; i < l->n; i++) {
+        if (strcmp(l->names[i], name) == 0) return;
+    }
+    if (l->n >= l->cap) {
+        l->cap = ((l->cap != 0) ? (l->cap * 2) : 64);
+        l->names = (const char **)realloc(l->names, ((size_t)l->cap * sizeof(*l->names)));
+    }
+    l->names[l->n++] = name;
+}
+
+// node の中で呼んでいる名前（all_nodes は辿らない。捨てた節の名前はもう返してある）
+static void soft_need_node(sgcc_names_t *l, const sgcc_node_t *n) {
+    if (n == NULL) return;
+    soft_need(l, n->func_name);
+    if ((n->kind == ND_VAR) && (n->var != NULL) && n->var->is_func) soft_need(l, n->var->name);
+    soft_need_node(l, n->lhs);
+    soft_need_node(l, n->rhs);
+    soft_need_node(l, n->cond);
+    soft_need_node(l, n->then_br);
+    soft_need_node(l, n->else_br);
+    soft_need_node(l, n->init);
+    soft_need_node(l, n->inc);
+    for (const sgcc_node_t *x = n->body; x != NULL; x = x->next) soft_need_node(l, x);
+    for (const sgcc_node_t *x = n->args; x != NULL; x = x->next) soft_need_node(l, x);
+}
+
+// 実行時ソースのうち、いまのユニットが呼んでいる関数だけを足す。足した関数を変換すると
+// 演算の関数の呼び出しが増えるので、増えなくなるまで演算のソースをくり返し読む
+static bool soft_add_runtime(soft_ctx_t *c, bool core, bool math, int io, const sgcc_opts_t *opts) {
+    // io は使う書式の種類。0 も「%s だけの printf」なので、stdio が要らないときは負にする
+    sgcc_unit_t *const u = c->u;
+    bool ok = true;
+    for (bool first = true, more = true; ok && more; first = false) {
+        const size_t len = ((core ? strlen(sgcc_soft_rt_src) : 0) +
+                            ((first && math) ? strlen(sgcc_soft_lib_src) : 0) +
+                            ((first && (io >= 0)) ? strlen(sgcc_soft_stdio_src) : 0));
+        char *rt = (char *)malloc(len + 64); // 読むほうが返す
+        sprintf(rt, "#define SGCC_BE %d\n#define SGCC_IO %d\n",
+                (u->target->is_little_endian ? 0 : 1), io);
+        if (core) strcat(rt, sgcc_soft_rt_src);
+        if (first && math) strcat(rt, sgcc_soft_lib_src);
+        if (first && (io >= 0)) strcat(rt, sgcc_soft_stdio_src);
+        sgcc_gc_nodes(u); // 変換で捨てた節を返してから読む
+        sgcc_names_t need = {0};
+        for (int i = 0; i < u->n_reach_roots; i++) soft_need(&need, u->reach_roots[i]);
+        for (const sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
+            if (g->is_func && g->is_defined) soft_need_node(&need, g->body);
+            for (const sgcc_greloc_t *r = g->init_relocs; r != NULL; r = r->next) {
+                soft_need(&need, r->sym_name);
+            }
+        }
+        ok = sgcc_parse_add_source(u, rt, "<sgcc-soft-rt>", &need, opts, c->diag);
+        free(need.names);
+        more = (ok && soft_prepare_new(c) && core);
+    }
+    return ok;
+}
+
 void sgcc_soft_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
     if (!u || !u->target || !u->target->name) return;
     if (strcmp(u->target->name, "m33-sgx") == 0) return;
-    int old_id = u->str_id;
     soft_ctx_t c = {0};
     c.u = u;
     c.diag = diag;
@@ -1389,50 +1682,23 @@ void sgcc_soft_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     memset(&needs, 0, sizeof needs);
     soft_scan_needs(&c, &needs);
     if (!mem_need && !needs.math && !needs.stdio) return;
+    if ((opts == NULL) || (opts->opt_level == SGCC_O0)) needs.io = IO_ALL;
+    u->to_object = ((opts != NULL) && opts->emit_object);
     soft_rename_std(&c, &needs);
 
-    /* 実行時ソースを同じユニットへ取り込む。オブジェクト出力（-c）では
-     * ここでは取り込まず、リンク時に必要な実行時を一つのオブジェクトにする。 */
+    // 使う側（利用者の関数 -> printf・数学関数 -> 演算）の順に変換して、呼んでいる分だけを読む。
+    // 実行時を全部読んでから捨てていたので、printf の %f だけで 2.8MB 使っていた（2026-12-19）
+    if (!soft_prepare_new(&c)) return;
     if (!(opts && opts->emit_object)) {
-        size_t rlen = strlen(sgcc_soft_rt_src) + 64;
-        if (needs.math) rlen += strlen(sgcc_soft_lib_src);
-        if (needs.stdio) rlen += strlen(sgcc_soft_stdio_src);
-        char *rt = (char *)malloc(rlen);
-        if (!rt) return;
-        sprintf(rt, "#define SGCC_BE %d\n", (u->target->is_little_endian ? 0 : 1));
-        strcat(rt, sgcc_soft_rt_src);
-        if (needs.math) strcat(rt, sgcc_soft_lib_src);
-        if (needs.stdio) strcat(rt, sgcc_soft_stdio_src);
-        if (!sgcc_parse_add_source(u, rt, "<sgcc-soft-rt>", opts, diag)) {
-            free(rt);
-            return;
-        }
-        free(rt);
+        // 整数だけの printf なら、ソフト演算の実行時は要らない
+        const bool core = (mem_need || needs.math || ((needs.io & (IO_FLT | IO_LL)) != 0));
+        (void)soft_add_runtime(&c, core, needs.math, (needs.stdio ? needs.io : -1), opts);
     }
-
-    /* 変換する関数を先に集める（定数の追加で globals の先頭が動くため） */
-    int nf = 0, cap = 64;
-    sgcc_obj_t **fns = (sgcc_obj_t **)malloc((size_t)cap * sizeof(*fns));
-    if (!fns) return;
-    for (sgcc_obj_t *g = u->globals; g; g = g->next) {
-        if (g->is_func && g->is_defined) {
-            if (nf >= cap) {
-                cap *= 2;
-                sgcc_obj_t **nfns = (sgcc_obj_t **)realloc(fns, (size_t)cap * sizeof(*fns));
-                if (!nfns) break;
-                fns = nfns;
-            }
-            fns[nf++] = g;
-        }
-    }
-    for (int i = 0; i < nf; i++) soft_prepare_function(&c, fns[i]);
-    free(fns);
-    (void)old_id;
 }
 
 // リンク時に、実行時（base + 必要なら math / stdio）だけのユニットを作る。
 bool sgcc_soft_build_runtime(sgcc_unit_t *u, const sgcc_opts_t *opts,
-                             bool need_math, bool need_stdio,
+                             bool need_math, int need_stdio,
                              sgcc_diag_t *diag) {
     if (!u || !u->target) return false;
     sgcc_opts_t zero_opts;
@@ -1442,34 +1708,7 @@ bool sgcc_soft_build_runtime(sgcc_unit_t *u, const sgcc_opts_t *opts,
     c.diag = diag;
     c.tgt = u->target;
     c.id = 0;
-    size_t rlen = strlen(sgcc_soft_rt_src) + 64;
-    if (need_math) rlen += strlen(sgcc_soft_lib_src);
-    if (need_stdio) rlen += strlen(sgcc_soft_stdio_src);
-    char *rt = (char *)malloc(rlen);
-    if (!rt) return false;
-    sprintf(rt, "#define SGCC_BE %d\n", (u->target->is_little_endian ? 0 : 1));
-    strcat(rt, sgcc_soft_rt_src);
-    if (need_math) strcat(rt, sgcc_soft_lib_src);
-    if (need_stdio) strcat(rt, sgcc_soft_stdio_src);
-    bool ok = sgcc_parse_add_source(u, rt, "<sgcc-soft-rt>", opts, diag);
-    free(rt);
-    if (!ok) return false;
-    int nf = 0, cap = 64;
-    sgcc_obj_t **fns = (sgcc_obj_t **)malloc((size_t)cap * sizeof(*fns));
-    if (!fns) return false;
-    for (sgcc_obj_t *g = u->globals; g; g = g->next) {
-        if (g->is_func && g->is_defined) {
-            if (nf >= cap) {
-                cap *= 2;
-                sgcc_obj_t **nfns = (sgcc_obj_t **)realloc(fns, (size_t)cap * sizeof(*fns));
-                if (!nfns) break;
-                fns = nfns;
-            }
-            fns[nf++] = g;
-        }
-    }
-    for (int i = 0; i < nf; i++) soft_prepare_function(&c, fns[i]);
-    free(fns);
+    if (!soft_add_runtime(&c, true, need_math, need_stdio, opts)) return false;
     return !diag->has_error;
 }
 

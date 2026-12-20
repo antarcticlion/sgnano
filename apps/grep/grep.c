@@ -68,9 +68,12 @@ static char *g_read_stdin(uint32_t *out_len) {
     return b;
 }
 #else
+#include "../lib/stdin_all.h"
 extern const sgx_api_t *sgx;
-static void *g_alloc(uint32_t n) { return sgx->psram_alloc(n ? n : 1u, 4u); }
-static void g_free(void *p) { if (p) sgx->psram_free(p); }
+// 確保は SDK の malloc（大きな塊を psram_alloc で取って中で配る）。psram_alloc を 1 つずつ呼ぶと、
+// ファームが 1 本のプログラムに持たせる確保の数（48）を超え、途中で NULL になった（2026-12-18）
+static void *g_alloc(uint32_t n) { return malloc(n ? n : 1u); }
+static void g_free(void *p) { free(p); }
 static void g_out(const char *s, uint32_t n) { if (n) sgx->term_write(s, n); }
 static void g_err(const char *s) {
     if (sgx->term_write_err) sgx->term_write_err(s, (uint32_t)strlen(s));
@@ -106,28 +109,7 @@ static char *g_read_file(const char *path, uint32_t *out_len) {
     return b;
 }
 static char *g_read_stdin(uint32_t *out_len) {
-    uint32_t cap = 16384u, n = 0;
-    char *b = (char *)g_alloc(cap + 1u);
-    if (!b) return NULL;
-    for (;;) {
-        if (n >= GREP_MAX_BUF || g_stop()) break;
-        if (cap - n < 4096u && cap < GREP_MAX_BUF) {
-            uint32_t nc = cap * 2u;
-            if (nc > GREP_MAX_BUF) nc = GREP_MAX_BUF;
-            char *nb = (char *)g_alloc(nc + 1u);
-            if (!nb) break;
-            if (n) memcpy(nb, b, n);
-            g_free(b);
-            b = nb;
-            cap = nc;
-        }
-        int r = sgx->stdin_read ? sgx->stdin_read(b + n, cap - n) : -1;
-        if (r <= 0) break;
-        n += (uint32_t)r;
-    }
-    b[n] = '\0';
-    *out_len = n;
-    return b;
+    return stdin_all(sgx, GREP_MAX_BUF, out_len);
 }
 #endif
 
@@ -629,6 +611,7 @@ static void grep_path(grep_ctx_t *ctx, const char *path, uint32_t depth) {
         uint32_t len = 0;
         char *b = g_read_stdin(&len);
         if (b) { grep_buffer(ctx, "(standard input)", b, len); g_free(b); }
+        else ctx->err_rc = 2;
         return;
     }
     bool is_dir = false;
@@ -780,6 +763,7 @@ static int run_grep(int argc, char **argv) {
             uint32_t len = 0;
             char *b = g_read_stdin(&len);
             if (b) { grep_buffer(ctx, NULL, b, len); g_free(b); }
+            else ctx->err_rc = 2;
         }
     } else {
         for (int f = i; f < argc && !g_stop(); f++) {

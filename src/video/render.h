@@ -25,6 +25,9 @@
 void render_init(void);
 // 【2026-10-17】core1（M33BEATOS）で mb_start() の前に呼ぶ: doorbell の割り込みと、描画の手伝いのタスク（優先度 0）
 void render_core1_init(void);
+// S: のフラッシュを消して書く前後に core1 から呼ぶ（BASEPRI で切り替えを止めた中で。
+// true の間は、描画の手伝いを doorbell の割り込みの中で行う。2026-12-19）
+void render_flash_help(bool on);
 // core0 の描画のループ（戻らない）。起動の段取りを終えた core0 がここへ入る
 void __attribute__((noreturn)) render_core0_loop(void);
 // 手伝いを起こす・眠らせる余裕（ライン）。scripts/test_pairs_rtos.py で決めた

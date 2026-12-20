@@ -41,14 +41,88 @@ static inline uint32_t video_app_us_left(void) {
 #define SEC 512u
 #define SPB (SYSDISK_BLOCK / SEC) // 1 ブロックのセクタ（8）
 #define RSVD_SECS 8u
-#define FAT_SECS 4u
-#define NFATS 2u
 #define ROOT_ENTS 128u
 #define ROOT_SECS (ROOT_ENTS * 32u / SEC)
+#define FAT12_MAX_CLUSTERS 4084u // FAT12 の仕様上限
+#ifdef SGNANO_SYSDISK_DYNAMIC
+// 起動時にフラッシュ容量から決める（FAT 1 枚、1 ブロック = 2,728 クラスタまで、
+// 2 ブロック = FAT12 上限 4,084 クラスタ ≒ 15.95 MB まで）
+#define NFATS 1u
+#define NFATS_IS_2 0
+static uint32_t dyn_offset = 0x00100000u;
+static uint32_t dyn_bytes;
+static uint32_t dyn_sectors;
+static uint32_t dyn_fat_blocks = 1u;
+static uint32_t dyn_fat_secs = 8u;
+static uint32_t dyn_root_block = 2u;
+static uint32_t dyn_data_block = 3u;
+static uint32_t dyn_data_sec = 24u;
+static uint32_t dyn_clusters;
+#define FAT_BLOCKS dyn_fat_blocks
+#define FAT_SECS dyn_fat_secs
+#define ROOT_BLOCK dyn_root_block
+#define DATA_BLOCK dyn_data_block
+#define DATA_SEC dyn_data_sec
+#define DF_CLUSTERS dyn_clusters
+#define DF_CLUSTERS_MAX FAT12_MAX_CLUSTERS
+
+void sysdisk_configure(uint32_t offset, uint32_t bytes) {
+    dyn_offset = offset;
+    uint32_t blks = (bytes / SYSDISK_BLOCK);
+    if ((blks < 16u)) { // 64 KB 未満は S: を作らない
+        dyn_bytes = 0;
+        dyn_sectors = 0;
+        dyn_fat_blocks = 1u;
+        dyn_fat_secs = 8u;
+        dyn_root_block = 2u;
+        dyn_data_block = 3u;
+        dyn_data_sec = 24u;
+        dyn_clusters = 0;
+        return;
+    }
+    // 1 ブロック（4096 B）の FAT12 は 2,730 エントリ = 2,728 クラスタまで
+    const uint32_t fblks = (((blks - 3u) <= 2728u) ? 1u : 2u);
+    const uint32_t dblk = (2u + fblks); // 0: boot, 1..fblks: FAT, 1+fblks: root
+    if (((blks - dblk) > FAT12_MAX_CLUSTERS))
+        blks = (dblk + FAT12_MAX_CLUSTERS);
+    dyn_fat_blocks = fblks;
+    dyn_fat_secs = (fblks * SPB);
+    dyn_root_block = (1u + fblks);
+    dyn_data_block = dblk;
+    dyn_data_sec = (dblk * SPB);
+    dyn_bytes = (blks * SYSDISK_BLOCK);
+    dyn_sectors = (blks * SPB);
+    dyn_clusters = (blks - dblk);
+}
+uint32_t sysdisk_offset(void) {
+    return dyn_offset;
+}
+uint32_t sysdisk_bytes(void) {
+    return dyn_bytes;
+}
+uint32_t sysdisk_sectors(void) {
+    return dyn_sectors;
+}
+#else
+#ifdef SGNANO_SYSDISK_8M
+#define FAT_SECS 8u
+#define NFATS 1u
+#define NFATS_IS_2 0
+#else
+#define FAT_SECS 4u
+#define NFATS 2u
+#define NFATS_IS_2 1
+#endif
+#define FAT_BLOCKS 1u
+#define ROOT_BLOCK 2u
+#define DATA_BLOCK 3u
 #define DATA_SEC (RSVD_SECS + NFATS * FAT_SECS + ROOT_SECS) // 24
+#define DF_CLUSTERS ((SYSDISK_SECTORS - DATA_SEC) / SPB)
+#define DF_CLUSTERS_MAX DF_CLUSTERS
 #define OLD_OFFSET 0x00A00000u // 2026-11-02 以前の S:（2MB）
 #define OLD_SECTORS 4096u
 #define OLD_REL (OLD_OFFSET - SYSDISK_OFFSET) // 新しい S: からの相対（2MB）
+#endif
 #define READ_MIN_US 150u // 1 セクタを写すのに残しておくアプリ時間
 #define FLUSH_MIN_US                                                           \
     300u // 書き出しを始めるのに残しておくアプリ時間（始まったら 56ms ほど戻らない）
@@ -137,6 +211,7 @@ void sysdisk_flash_read(uint32_t off, uint8_t *dst, uint32_t n) {
     memcpy(dst, (const void *)(uintptr_t)((XIP_NOCACHE + SYSDISK_OFFSET) + off),
            n);
 }
+#ifndef SGNANO_SGCORE // sgcore は両コアで RTOS が走るので、書く口は sgcore/flash.c
 // 消す・書く間は QMI が PSRAM（M1）を出せない。SDK の flash_range_* は CS1 の読みの設定は戻すが書きの設定（wfmt・wcmd）は戻さないので、
 // 全部を覚えて戻す。core1 は BASEPRI 0x80 で USB・Ruby の tick・タスクの切り替え（PendSV）を止める（0x40 の doorbell・アラームと 0x60 の UART は SRAM だけで動く）
 static __attribute__((noinline)) void __not_in_flash_func(qmi_op)(
@@ -152,6 +227,7 @@ static __attribute__((noinline)) void __not_in_flash_func(qmi_op)(
     __asm volatile("mrs %0, basepri" : "=r"(bp));
     const uint32_t mask = 0x80u;
     __asm volatile("msr basepri_max, %0" ::"r"(mask) : "memory");
+    render_flash_help(true); // この間の描画は doorbell の割り込みの中で手伝う
     if (erase)
         flash_range_erase((SYSDISK_OFFSET + off), SYSDISK_BLOCK);
     else
@@ -163,6 +239,7 @@ static __attribute__((noinline)) void __not_in_flash_func(qmi_op)(
     qmi_hw->m[1].wfmt = m1_wfmt;
     qmi_hw->m[1].wcmd = m1_wcmd;
     xip_ctrl_hw->ctrl = xctrl;
+    render_flash_help(false);
     __asm volatile("msr basepri, %0" ::"r"(bp) : "memory");
     c0task_resume_qmi();
 }
@@ -172,6 +249,7 @@ void sysdisk_flash_erase_block(uint32_t off) {
 void sysdisk_flash_program_block(uint32_t off, const uint8_t *src) {
     qmi_op(false, off, src);
 }
+#endif // SGNANO_SGCORE
 static uint8_t *blk_alloc(void) {
     return vmem_alloc(SYSDISK_BLOCK, 4, VMEM_PLANE, "sysdisk block");
 }
@@ -413,7 +491,8 @@ static unsigned lfn_entries(uint8_t *e, const char *name, const char sfn[11]) {
     }
     return n;
 }
-// ブロック no のフォーマットの中身を b へ（0: ブートセクタ、1: FAT 2 つ、2: ルート、3〜5: システムのフォルダ）
+// ブロック no のフォーマットの中身を b へ
+// （0: ブートセクタ、1..FAT_BLOCKS: FAT、ROOT_BLOCK: ルート、DATA_BLOCK..: システムのフォルダ）
 static void format_block(unsigned no, uint8_t *b, uint32_t dos) {
     memset(b, 0, SYSDISK_BLOCK);
     if ((no == 0)) {
@@ -425,9 +504,9 @@ static void format_block(unsigned no, uint8_t *b, uint32_t dos) {
         put16((b + 14), RSVD_SECS);
         b[16] = NFATS;
         put16((b + 17), ROOT_ENTS);
-        put16((b + 19), SYSDISK_SECTORS);
+        put16((b + 19), (uint16_t)SYSDISK_SECTORS);
         b[21] = 0xF8;
-        put16((b + 22), FAT_SECS);
+        put16((b + 22), (uint16_t)FAT_SECS);
         put16((b + 24), 32);
         put16((b + 26), 2);
         b[36] = 0x80;
@@ -447,7 +526,9 @@ static void format_block(unsigned no, uint8_t *b, uint32_t dos) {
             for (unsigned i = 0; (i < SYSDISK_CMD_DIRS); (i++))
                 fat12_set(fat, ((2u + SYSDISK_DIRS) + i), 0xFFF);
         }
-    } else if ((no == 2)) {
+    } else if ((no < ROOT_BLOCK)) {
+        // FAT の 2 ブロック目以降: 初期状態はすべて 0（空き）
+    } else if ((no == ROOT_BLOCK)) {
         unsigned k = 0;
         sfn_entry(b, "SYSTEM     ", 0x08, 0, dos);
         k++; // ボリュームの名前
@@ -465,12 +546,13 @@ static void format_block(unsigned no, uint8_t *b, uint32_t dos) {
             memcpy(sfn, "BIN        ", 11);
             if ((i == 1))
                 memcpy(sfn, "SBIN       ", 11);
+            k += lfn_entries((b + (k * 32u)), sysdisk_cmd_dirs[i], sfn);
             sfn_entry((b + (k * 32u)), sfn, 0x10,
                       (uint16_t)((2u + SYSDISK_DIRS) + i), dos);
-            k++; // 普通のフォルダ
+            k++; // 普通のフォルダ（小文字で見せる長い名前を付ける）
         }
     } else {
-        const uint16_t c = (uint16_t)(2u + (no - 3u));
+        const uint16_t c = (uint16_t)(2u + (no - DATA_BLOCK));
         sfn_entry(b, ".          ", 0x10, c, dos);
         sfn_entry((b + 32), "..         ", 0x10, 0, dos);
     }
@@ -482,17 +564,19 @@ static bool looks_formatted_at(uint32_t rel, uint32_t sectors) {
     sysdisk_flash_read(rel, b, sizeof b);
     uint8_t sig[2];
     sysdisk_flash_read((rel + 510), sig, 2);
-    return ((((((((((sig[0] == 0x55) && (sig[1] == 0xAA)) && (b[11] == 0x00)) &&
-                  (b[12] == 0x02)) &&
-                 (b[13] == SPB)) &&
-                (b[16] == NFATS)) &&
-               ((uint32_t)(b[19] | (b[20] << 8)) == sectors)) &&
+    return (((((((((((sig[0] == 0x55) && (sig[1] == 0xAA)) && (b[11] == 0x00)) &&
+                   (b[12] == 0x02)) &&
+                  (b[13] == SPB)) &&
+                 (b[16] == NFATS)) &&
+                ((uint32_t)(b[19] | (b[20] << 8)) == sectors)) &&
+               ((uint32_t)(b[22] | (b[23] << 8)) == FAT_SECS)) &&
               ((b[14] | (b[15] << 8)) == RSVD_SECS)) &&
              (!memcmp((b + 54), "FAT12", 5))));
 }
 
 // 2026-11-02: 2MB の S:（0xA00000）を 2MB 下の 0x800000 へ丸ごと写し、ブートセクタの総セクタを 8192 にして
 // 4MB に広げる。写したものを読み返して確かめてから、元の 0xA00000〜0xBFFFFF を消す（新しい 4MB の上半分になる）。
+#if !defined(SGNANO_SYSDISK_8M) && !defined(SGNANO_SYSDISK_DYNAMIC)
 static bool migrate_2m(void) {
     uint8_t *b = blk_alloc(), *v = blk_alloc();
     if (((!b) || (!v))) {
@@ -548,6 +632,77 @@ static bool migrate_2m(void) {
     blk_free(v);
     return ok;
 }
+#endif
+
+// ルートの bin / sbin を小文字で見せる（2026-12-18、ユーザー指示）。
+// 昔のフォーマットは BIN / SBIN の短い名前だけなので、前に長い名前（LFN）の
+// bin / sbin を足したルートへ書き直す（データのクラスタには触れない）。
+static bool root_cmd_dirs_lower(void) {
+    uint8_t *src = blk_alloc();
+    uint8_t *dst = blk_alloc();
+    if (((!src) || (!dst))) {
+        if (src)
+            blk_free(src);
+        if (dst)
+            blk_free(dst);
+        return false;
+    }
+    sysdisk_flash_read((ROOT_BLOCK * SYSDISK_BLOCK), src, SYSDISK_BLOCK);
+    memset(dst, 0, SYSDISK_BLOCK);
+    unsigned out = 0;
+    bool have_lfn = false;
+    bool changed = false;
+    bool ok = true;
+    for (unsigned i = 0; ((i < ROOT_ENTS) && ok); (i++)) {
+        const uint8_t *e = ((src + (i * 32u)));
+        if ((e[0] == 0x00))
+            break;
+        if ((e[0] == 0xE5)) {
+            have_lfn = false;
+            continue;
+        }
+        if ((e[11] == 0x0F)) {
+            if ((out >= ROOT_ENTS)) {
+                ok = false;
+                break;
+            }
+            memcpy((dst + (out * 32u)), e, 32u);
+            out++;
+            have_lfn = true;
+            continue;
+        }
+        const char *lower = NULL;
+        if ((e[11] & 0x10u)) {
+            if ((!memcmp(e, "BIN        ", 11u)))
+                lower = sysdisk_cmd_dirs[0];
+            else if ((!memcmp(e, "SBIN       ", 11u)))
+                lower = sysdisk_cmd_dirs[1];
+        }
+        if ((lower && (!have_lfn))) {
+            char sfn[11];
+            memcpy(sfn, e, 11);
+            const unsigned n = lfn_entries((dst + (out * 32u)), lower, sfn);
+            if (((out + n) >= ROOT_ENTS)) {
+                ok = false;
+                break;
+            }
+            out += n;
+            changed = true;
+        }
+        if ((out >= ROOT_ENTS)) {
+            ok = false;
+            break;
+        }
+        memcpy((dst + (out * 32u)), e, 32u);
+        out++;
+        have_lfn = false;
+    }
+    if ((ok && changed))
+        write_block(ROOT_BLOCK, dst);
+    blk_free(src);
+    blk_free(dst);
+    return ((ok && changed));
+}
 
 // 起動時: 4MB の S: があればそのまま、旧 2MB の S: があれば 4MB へ移し、どちらも無ければフォーマットする
 // 起動時に書き溜めを取っておく（2026-11-13、#78）。上の端から
@@ -560,12 +715,22 @@ void sysdisk_reserve(void) {
 }
 
 void sysdisk_init(void) {
-    if (looks_formatted_at(0, SYSDISK_SECTORS)) {
-        ready = true;
-        printf("[sysdisk] S: flash 0x%08lx, 4 MB, FAT12\n",
-               (unsigned long)SYSDISK_OFFSET);
+    if ((!SYSDISK_BYTES)) {
+        ready = false;
+        printf("[sysdisk] S: no space after firmware\n");
         return;
     }
+    if (looks_formatted_at(0, SYSDISK_SECTORS)) {
+        ready = true;
+        if (root_cmd_dirs_lower())
+            printf("[sysdisk] S: bin/sbin directories set to lowercase\n");
+        printf("[sysdisk] S: flash 0x%08lx, %u.%u MB, FAT12\n",
+               (unsigned long)SYSDISK_OFFSET,
+               (unsigned)(SYSDISK_BYTES >> 20),
+               (unsigned)(((SYSDISK_BYTES & 0xFFFFFu) * 10u) >> 20));
+        return;
+    }
+#if !defined(SGNANO_SYSDISK_8M) && !defined(SGNANO_SYSDISK_DYNAMIC)
     if (looks_formatted_at(
             OLD_REL,
             OLD_SECTORS)) { // 旧 2MB の S: があれば、起動時に一度だけ移す
@@ -573,18 +738,21 @@ void sysdisk_init(void) {
                (unsigned long)OLD_OFFSET, (unsigned long)SYSDISK_OFFSET);
         if (migrate_2m()) {
             ready = true;
+            if (root_cmd_dirs_lower())
+                printf("[sysdisk] S: bin/sbin directories set to lowercase\n");
             printf("[sysdisk] S: migrated, 4 MB, FAT12\n");
         } else
             printf("[sysdisk] S: migration failed; S: is not ready\n");
         return;
     }
+#endif
     uint8_t *b = blk_alloc();
     if ((!b)) {
         printf("[sysdisk] S: no memory to format\n");
         return;
     }
     const uint32_t dos = fs_dos_from_utc(fs_now_utc());
-    for (unsigned no = 0; (no < ((3u + SYSDISK_DIRS) + SYSDISK_CMD_DIRS));
+    for (unsigned no = 0; (no < ((DATA_BLOCK + SYSDISK_DIRS) + SYSDISK_CMD_DIRS));
          (no++)) {
         format_block(no, b, dos);
         write_block(no, b);
@@ -593,8 +761,10 @@ void sysdisk_init(void) {
     sysdisk_stats.formats++;
     ready = looks_formatted_at(0, SYSDISK_SECTORS);
     printf(
-        "[sysdisk] S: formatted (FAT12, 4 KB clusters, %u system folders + bin/sbin)%s\n",
-        SYSDISK_DIRS, (ready ? "" : " -- FAILED"));
+        "[sysdisk] S: formatted (0x%08lx, %u.%u MB, FAT12, %u clusters)%s\n",
+        (unsigned long)SYSDISK_OFFSET, (unsigned)(SYSDISK_BYTES >> 20),
+        (unsigned)(((SYSDISK_BYTES & 0xFFFFFu) * 10u) >> 20),
+        (unsigned)DF_CLUSTERS, (ready ? "" : " -- FAILED"));
 }
 
 // ---- 空き容量とデフラグ（2026-11-02）----
@@ -604,7 +774,6 @@ void sysdisk_init(void) {
 //   3. フォルダの項目の先頭クラスタを行き先へ 4. 元の鎖を FAT で空きにする
 // 途中で電源が切れても、2 の後は行き先が使われないだけ、3 の後は元の鎖が使われないだけで、ファイルは壊れない。
 #define DF_MAX_FILES 512u
-#define DF_CLUSTERS ((SYSDISK_SECTORS - DATA_SEC) / SPB)
 #define DF_EOC 0xFFFu
 #define DF_FIRST_FREE (2u + SYSDISK_DIRS + SYSDISK_CMD_DIRS)
 
@@ -613,14 +782,14 @@ void sysdisk_init(void) {
 // ディレクトリの `.`/`..` を直し、どのファイルにも繋がっていないクラスタを空きにする。FAT2 は FAT1 から作り直す。
 // 走査は 4KB のブロックを 1 つずつ読み、直した所だけ書く。ファイルの中身は動かさない（失われた鎖は戻せない）。
 typedef struct {
-    uint8_t *fat;  // ブロック 1（FAT1 + FAT2）
+    uint8_t *fat;  // FAT 領域（FAT_BLOCKS x 4KB）
     uint8_t *dirb; // 4KB のディレクトリ用
     sysdisk_check_t *o;
     bool repair, fat_changed;
     bool
         incomplete; // たどれなかったフォルダがある: どこにも繋がっていないクラスタを空きにしない
-    uint8_t used[(DF_CLUSTERS + 2u + 7u) / 8u];
-    uint8_t seen[(DF_CLUSTERS + 2u + 7u) / 8u];
+    uint8_t used[(DF_CLUSTERS_MAX + 2u + 7u) / 8u];
+    uint8_t seen[(DF_CLUSTERS_MAX + 2u + 7u) / 8u];
 } ck_t;
 
 static bool ck_used(const ck_t *c, unsigned cl) {
@@ -889,9 +1058,8 @@ static bool ck_dir(ck_t *c, uint16_t first, uint16_t parent, unsigned depth) {
         if (((first != 0u) && (!ck_enter_cluster(c, cur))))
             return false;
         const uint32_t block =
-            (((first == 0u) ? 2u
-                            : ((uint32_t)cur +
-                               1u))); // データの先頭はブロック 3（クラスタ 2）
+            (((first == 0u) ? ROOT_BLOCK
+                            : ((DATA_BLOCK + (uint32_t)cur) - 2u)));
         sysdisk_flash_read((block * SYSDISK_BLOCK), c->dirb, SYSDISK_BLOCK);
         bool changed = false;
         if (((first != 0u) && (cur == first)))
@@ -921,14 +1089,24 @@ bool sysdisk_check(bool repair, sysdisk_check_t *out) {
     if (sysdisk_busy())
         return false;
     memset(out, 0, sizeof *out);
-    // 【2026-11-13】FAT の写しは起動時に取っておいた書き溜め（blk_keep）を借りる（書き出したあとなので空き。SRAM が細くても検査できるよう）
+    // 【2026-11-13】FAT が 1 ブロックなら起動時に取っておいた書き溜め（blk_keep）を借りる
     const bool use_keep =
-        (((blk_keep && (!blk_dirty)) && ((!blk) || (blk == blk_keep))));
+        ((((FAT_BLOCKS == 1u) && blk_keep) && (!blk_dirty)) &&
+         ((!blk) || (blk == blk_keep)));
     if (use_keep) {
         blk = NULL;
         blk_no = UINT32_MAX;
     }
-    uint8_t *fatb = ((use_keep ? blk_keep : blk_alloc())), *dirb = blk_alloc();
+    const uint32_t fat_bytes = (FAT_BLOCKS * SYSDISK_BLOCK);
+#ifdef SGNANO_HOST_TEST
+    uint8_t *fatb = ((use_keep ? blk_keep : (uint8_t *)malloc(fat_bytes)));
+#else
+    uint8_t *fatb =
+        ((use_keep ? blk_keep
+                   : (uint8_t *)vmem_alloc(fat_bytes, 4, VMEM_PLANE,
+                                           "sysdisk fat")));
+#endif
+    uint8_t *dirb = blk_alloc();
     if (((!fatb) || (!dirb))) {
         if ((fatb && (!use_keep)))
             blk_free(fatb);
@@ -936,13 +1114,14 @@ bool sysdisk_check(bool repair, sysdisk_check_t *out) {
             blk_free(dirb);
         return false;
     }
-    sysdisk_flash_read(SYSDISK_BLOCK, fatb, SYSDISK_BLOCK);
+    sysdisk_flash_read(SYSDISK_BLOCK, fatb, fat_bytes);
     ck_t c;
     memset((&c), 0, sizeof c);
     c.fat = fatb;
     c.dirb = dirb;
     c.o = out;
     c.repair = repair;
+#if NFATS_IS_2
     const uint8_t *fat2 = ((fatb + (FAT_SECS * SEC)));
     if (memcmp(fatb, fat2, (FAT_SECS * SEC))) {
         out->fat2_fixed = 1;
@@ -950,6 +1129,7 @@ bool sysdisk_check(bool repair, sysdisk_check_t *out) {
         if (repair)
             memcpy((fatb + (FAT_SECS * SEC)), fatb, (FAT_SECS * SEC));
     }
+#endif
     (void)ck_dir((&c), 0, 0, 0);
     // 走査が欠けたら、たどれなかったフォルダの中身を消さないよう、繋がっていないクラスタは残す。
     // システムの固定フォルダ（2〜6: SystemSettings, SystemFiles, SystemLogs, bin, sbin）は消さない
@@ -969,9 +1149,13 @@ bool sysdisk_check(bool repair, sysdisk_check_t *out) {
                 out->bad++;
             }
         }
+#if NFATS_IS_2
         memcpy((fatb + (FAT_SECS * SEC)), fatb, (FAT_SECS * SEC));
-        if ((c.fat_changed || out->fat2_fixed))
-            write_block(1, fatb);
+#endif
+        if ((c.fat_changed || out->fat2_fixed)) {
+            for (unsigned fb = 0; (fb < FAT_BLOCKS); (fb++))
+                write_block((1u + fb), (fatb + (fb * SYSDISK_BLOCK)));
+        }
         free_invalidate();
     }
     if ((!use_keep))
@@ -999,8 +1183,8 @@ static uint32_t df_src, df_dst, df_left, df_new_start, df_ent, df_old_start,
 static uint16_t *df_free,
     *df_pick; // 空きクラスタの一覧・このファイルの行き先（エンフラグ）
 static uint32_t df_nfree, df_pick_n, df_copy_i, df_rng;
+static unsigned df_fat_blk; // 複数ブロック FAT を 1 ブロックずつ書くカウンタ
 static uint32_t zf_next, zf_total, zf_done;
-static uint8_t ro_fat[FAT_SECS * SEC];
 // 空きクラスタの数。FAT を書いたときだけ捨てる（2026-11-04: ファイラーが 1 秒ごとに
 // 4.5KB をフラッシュから読み直していて、RGB555 の表示中に fifo_stall が出ていた）
 static uint32_t free_cache;
@@ -1010,8 +1194,8 @@ static void free_invalidate(void) {
 }
 
 #ifdef SGNANO_HOST_TEST
-static void *df_sram_alloc(void) {
-    return malloc(SYSDISK_BLOCK);
+static void *df_sram_alloc_n(size_t n) {
+    return malloc(n);
 }
 static void df_sram_free(void *p) {
     free(p);
@@ -1023,8 +1207,8 @@ static void df_list_free(void *p) {
     free(p);
 }
 #else
-static void *df_sram_alloc(void) {
-    return vmem_alloc(SYSDISK_BLOCK, 4, VMEM_PLANE, "S: defrag buffer");
+static void *df_sram_alloc_n(size_t n) {
+    return vmem_alloc(n, 4, VMEM_PLANE, "S: defrag buffer");
 }
 static void df_sram_free(void *p) {
     vmem_free(p);
@@ -1047,12 +1231,30 @@ static uint32_t df_free_count(const uint8_t *fat) {
 uint32_t sysdisk_clusters(void) {
     return DF_CLUSTERS;
 }
+// 256 クラスタ（= 384 B、3 バイト境界に揃う）ずつ FAT12 を読む（静的バッファ不要）
+#define FAT_CHUNK_CLUS 256u
+#define FAT_CHUNK_BYTES ((FAT_CHUNK_CLUS * 3u) / 2u)
 uint32_t sysdisk_free_clusters(void) {
     if ((!ready))
         return 0;
     if ((!free_valid)) {
-        sysdisk_flash_read(((uint32_t)RSVD_SECS * SEC), ro_fat, sizeof ro_fat);
-        free_cache = df_free_count(ro_fat);
+        uint8_t buf[FAT_CHUNK_BYTES];
+        uint32_t n = 0;
+        const uint32_t end = (DF_CLUSTERS + 2u);
+        for (uint32_t base = 0; (base < end); (base += FAT_CHUNK_CLUS)) {
+            const uint32_t lim = (((base + FAT_CHUNK_CLUS) < end)
+                                      ? FAT_CHUNK_CLUS
+                                      : (end - base));
+            const uint32_t bytes = ((((lim * 3u) + 1u) / 2u));
+            sysdisk_flash_read((((uint32_t)RSVD_SECS * SEC) +
+                                ((base * 3u) / 2u)),
+                               buf, bytes);
+            for (uint32_t i = 0; (i < lim); (i++)) {
+                if ((((base + i) >= DF_FIRST_FREE) && (!fat12_get(buf, i))))
+                    n++;
+            }
+        }
+        free_cache = n;
         free_valid = true;
     }
     return free_cache;
@@ -1063,9 +1265,19 @@ uint64_t sysdisk_free_bytes(void) {
 bool sysdisk_cluster_map(uint8_t *out, unsigned max) {
     if ((((!ready) || (!out)) || (max < DF_CLUSTERS)))
         return false;
-    sysdisk_flash_read(((uint32_t)RSVD_SECS * SEC), ro_fat, sizeof ro_fat);
-    for (uint32_t c = 2; (c < (DF_CLUSTERS + 2u)); (c++))
-        out[(c - 2u)] = ((fat12_get(ro_fat, c) ? 1u : 0u));
+    uint8_t buf[FAT_CHUNK_BYTES];
+    const uint32_t end = (DF_CLUSTERS + 2u);
+    for (uint32_t base = 0; (base < end); (base += FAT_CHUNK_CLUS)) {
+        const uint32_t lim = (((base + FAT_CHUNK_CLUS) < end) ? FAT_CHUNK_CLUS
+                                                              : (end - base));
+        const uint32_t bytes = ((((lim * 3u) + 1u) / 2u));
+        sysdisk_flash_read((((uint32_t)RSVD_SECS * SEC) + ((base * 3u) / 2u)),
+                           buf, bytes);
+        for (uint32_t i = 0; (i < lim); (i++)) {
+            if (((base + i) >= 2u))
+                out[((base + i) - 2u)] = ((fat12_get(buf, i) ? 1u : 0u));
+        }
+    }
     return true;
 }
 
@@ -1084,10 +1296,11 @@ static bool df_work_open(void) {
     if (rq.on)
         return false;
     df_drop_cache();
+    const uint32_t fat_bytes = (FAT_BLOCKS * SYSDISK_BLOCK);
     if ((!df_fat))
-        df_fat = (uint8_t *)df_sram_alloc();
+        df_fat = (uint8_t *)df_sram_alloc_n(fat_bytes);
     if ((!df_io))
-        df_io = (uint8_t *)df_sram_alloc();
+        df_io = (uint8_t *)df_sram_alloc_n(SYSDISK_BLOCK);
     if (((!df_fat) || (!df_io))) {
         if (df_fat) {
             df_sram_free(df_fat);
@@ -1099,7 +1312,7 @@ static bool df_work_open(void) {
         }
         return false;
     }
-    sysdisk_flash_read(((uint32_t)RSVD_SECS * SEC), df_fat, SYSDISK_BLOCK);
+    sysdisk_flash_read(((uint32_t)RSVD_SECS * SEC), df_fat, fat_bytes);
     return true;
 }
 static void df_work_close(void) {
@@ -1191,7 +1404,8 @@ static bool df_scan_block(uint32_t block, unsigned depth) {
                     const uint32_t next = ((off + 32u));
                     uint32_t cc = c;
                     while (((cc >= 2u) && (cc < (DF_CLUSTERS + 2u)))) {
-                        if ((!df_scan_block((cc + 1u), (depth + 1u))))
+                        if ((!df_scan_block(((DATA_BLOCK + cc) - 2u),
+                                            (depth + 1u))))
                             return false;
                         const unsigned v = fat12_get(df_fat, cc);
                         if (((!v) || (v >= 0xFF8u)))
@@ -1281,10 +1495,10 @@ static bool df_start(bool enfrag, bool back, uint32_t *files,
     }
     df_nfiles = 0;
     df_budget = ((DF_CLUSTERS + 2u));
-    if ((!df_scan_block(2u, 0u))) {
+    if ((!df_scan_block(ROOT_BLOCK, 0u))) {
         df_work_close();
         return false;
-    } // ルートはブロック 2（セクタ 16〜23）
+    }
     df_sort();
     if ((back && (!enfrag))) { // 高いクラスタのファイルから順に、上へ寄せる
         for (unsigned i = 0, j = df_nfiles; ((i + 1u) < j); (i++), (j--)) {
@@ -1429,67 +1643,86 @@ bool sysdisk_defrag_step(uint32_t *done, uint32_t *total, uint32_t *done_files,
     } else if ((df_phase == 1u)) { // 中身を 1 クラスタ写す
         if (df_enfrag)
             df_dst = df_pick[df_copy_i];
-        sysdisk_flash_read(((df_src + 1u) * SYSDISK_BLOCK), df_io,
-                           SYSDISK_BLOCK);
-        work_write((df_dst + 1u), df_io);
+        sysdisk_flash_read((((DATA_BLOCK + df_src) - 2u) * SYSDISK_BLOCK),
+                           df_io, SYSDISK_BLOCK);
+        work_write(((DATA_BLOCK + df_dst) - 2u), df_io);
         df_src = fat12_get(df_fat, df_src);
         df_done_clus++;
         if (df_enfrag) {
             df_copy_i++;
-            if ((df_copy_i == df_pick_n))
+            if ((df_copy_i == df_pick_n)) {
+                df_fat_blk = 0;
                 df_phase = 2u;
+            }
         } else {
             df_dst++;
             df_left--;
-            if ((!df_left))
+            if ((!df_left)) {
+                df_fat_blk = 0;
                 df_phase = 2u;
+            }
         }
     } else if ((df_phase == 2u)) { // 行き先の鎖を FAT に（元の鎖は残す）
-        for (unsigned fno = 0; (fno < NFATS); (fno++)) {
-            uint8_t *fat = ((df_fat + ((fno * FAT_SECS) * SEC)));
-            if (df_enfrag) {
-                for (uint32_t i = 0; (i < df_pick_n); (i++)) {
-                    const unsigned v =
-                        ((((i + 1u) < df_pick_n) ? (unsigned)df_pick[(i + 1u)]
-                                                 : DF_EOC));
-                    fat12_set(fat, df_pick[i], v);
-                }
-            } else {
-                for (uint32_t i = 0; (i < f->ncl); (i++)) {
-                    const unsigned v =
-                        ((((i + 1u) < f->ncl)
-                              ? (unsigned)((df_new_start + i) + 1u)
-                              : DF_EOC));
-                    fat12_set(fat, (df_new_start + i), v);
+        if ((df_fat_blk == 0u)) {
+            for (unsigned fno = 0; (fno < NFATS); (fno++)) {
+                uint8_t *fat = ((df_fat + ((fno * FAT_SECS) * SEC)));
+                if (df_enfrag) {
+                    for (uint32_t i = 0; (i < df_pick_n); (i++)) {
+                        const unsigned v =
+                            ((((i + 1u) < df_pick_n)
+                                  ? (unsigned)df_pick[(i + 1u)]
+                                  : DF_EOC));
+                        fat12_set(fat, df_pick[i], v);
+                    }
+                } else {
+                    for (uint32_t i = 0; (i < f->ncl); (i++)) {
+                        const unsigned v =
+                            ((((i + 1u) < f->ncl)
+                                  ? (unsigned)((df_new_start + i) + 1u)
+                                  : DF_EOC));
+                        fat12_set(fat, (df_new_start + i), v);
+                    }
                 }
             }
         }
-        work_write(1u, df_fat);
-        df_phase = 3u;
+        work_write((1u + df_fat_blk), (df_fat + (df_fat_blk * SYSDISK_BLOCK)));
+        if (((++df_fat_blk) >= FAT_BLOCKS)) {
+            df_fat_blk = 0;
+            df_phase = 3u;
+        }
     } else if ((df_phase == 3u)) { // フォルダの項目の先頭クラスタを行き先へ
         const uint32_t no = ((df_ent / SYSDISK_BLOCK)),
                        off = ((df_ent % SYSDISK_BLOCK));
         sysdisk_flash_read((no * SYSDISK_BLOCK), df_io, SYSDISK_BLOCK);
         put16(((df_io + off) + 26u), (uint16_t)df_new_start);
         work_write(no, df_io);
+        df_fat_blk = 0;
         df_phase = 4u;
     } else { // 元の鎖を空きに（ファイルはもう行き先を指している）
-        uint32_t c = df_old_start;
-        for (uint32_t i = 0; (i < df_chain); (i++)) {
-            const unsigned v = fat12_get(df_fat, c);
-            fat12_set(df_fat, c, 0);
-            fat12_set((df_fat + (FAT_SECS * SEC)), c, 0);
-            if ((df_enfrag && (df_nfree < DF_CLUSTERS)))
-                df_free[(df_nfree++)] = (uint16_t)c; // 次に使える空きへ
-            if ((((v >= 0xFF8u) || (v < 2u)) || (v >= (DF_CLUSTERS + 2u))))
-                break;
-            c = v;
+        if ((df_fat_blk == 0u)) {
+            uint32_t c = df_old_start;
+            for (uint32_t i = 0; (i < df_chain); (i++)) {
+                const unsigned v = fat12_get(df_fat, c);
+                fat12_set(df_fat, c, 0);
+#if NFATS_IS_2
+                fat12_set((df_fat + (FAT_SECS * SEC)), c, 0);
+#endif
+                if ((df_enfrag && (df_nfree < DF_CLUSTERS)))
+                    df_free[(df_nfree++)] = (uint16_t)c; // 次に使える空きへ
+                if ((((v >= 0xFF8u) || (v < 2u)) ||
+                     (v >= (DF_CLUSTERS + 2u))))
+                    break;
+                c = v;
+            }
         }
-        work_write(1u, df_fat);
-        df_done_clus += f->ncl;
-        df_done_files++;
-        df_cur++;
-        df_phase = 0u;
+        work_write((1u + df_fat_blk), (df_fat + (df_fat_blk * SYSDISK_BLOCK)));
+        if (((++df_fat_blk) >= FAT_BLOCKS)) {
+            df_fat_blk = 0;
+            df_done_clus += f->ncl;
+            df_done_files++;
+            df_cur++;
+            df_phase = 0u;
+        }
     }
     *done = df_done_clus;
     *total = df_total_clus;
@@ -1555,7 +1788,7 @@ bool sysdisk_zero_step(uint32_t *done, uint32_t *total, bool *finished) {
     if ((c < DF_FIRST_FREE))
         return true;
     memset(df_io, 0, SYSDISK_BLOCK);
-    work_write((c + 1u), df_io);
+    work_write(((DATA_BLOCK + c) - 2u), df_io);
     *done = (++zf_done);
     *total = zf_total;
     return true;
@@ -1662,7 +1895,7 @@ static bool sf_dir_find(unsigned first, const char *nm, unsigned n,
         if ((!first))
             return false;
         c = sf_fat_next(c);
-        if ((((c < 2u) || (c >= 0xFF8u)) || ((++guard) > 1024u)))
+        if ((((c < 2u) || (c >= 0xFF8u)) || ((++guard) > DF_CLUSTERS)))
             return false;
     }
 }

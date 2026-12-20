@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME aktibatu/desaktiba
 ui	IME の言語（日本語 / English / 한국어）	IME hizkuntza (japoniera / ingelesa / koreera)
 ui	ひらがな / カタカナで確定	Konprometitu hiragana / katakana gisa
 ui	エディタのヘルプ	Editorearen laguntza
-ui	シェル	Maskorra
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (csh azpimultzo bat. Irten / Ctrl-D itzultzeko, laguntza komandoak zerrendatzen ditu)
 ui	一覧と移動	Zerrenda eta mugitzea
 ui	ファイルの操作	Fitxategien eragiketak
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Honela
 msg.phrase	12 Quit	12 Irten
 msg.phrase	3 Save	3 Gorde
 msg.phrase	Version %s	%s bertsioa
+ui	起動後の画面	Abioko pantaila
+ui	ファイラー	Fitxategi-kudeatzailea

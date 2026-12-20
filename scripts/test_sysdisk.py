@@ -9,9 +9,20 @@
 #   6. 4KB クラスタ（128 項目）を超えるフォルダ: 65 個目で 2 クラスタ目に伸び、一覧と読み書きが最後まで届く（2026-11-02）
 #   7. デフラグと空きの 0 クリア（2026-11-02）
 #   8. エンフラグ（2 クラスタ以上のファイルをランダムに切り裂く）と、そのあとのデフラグ（2026-11-02）
-import importlib.util, os, subprocess, sys, tempfile, zlib
+import importlib.util, os, shutil, subprocess, sys, tempfile, zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOST_CFLAGS = os.environ.get('SGNANO_HOST_CFLAGS', '').split()
+# 動的サイズ（sgcore）は SGNANO_HOST_CFLAGS=-DSGNANO_SYSDISK_DYNAMIC と SYSDISK_TEST_BYTES で
+_cflags_str = os.environ.get("SGNANO_HOST_CFLAGS", "")
+if "SGNANO_SYSDISK_DYNAMIC" in _cflags_str:
+    _sbytes = int(os.environ.get("SYSDISK_TEST_BYTES", str(15 * 1024 * 1024)), 0)
+    _blks = _sbytes // 4096
+    _fblks = 1 if (_blks - 3) <= 2728 else 2
+    CLUSTERS = min(_blks - (2 + _fblks), 4084)
+elif "SGNANO_SYSDISK_8M" in _cflags_str:
+    CLUSTERS = 2045
+else:
+    CLUSTERS = 1021
+HOST_CFLAGS = _cflags_str.split()
 spec = importlib.util.spec_from_file_location("tfw", os.path.join(HERE, "test_fat_write.py"))
 tfw = importlib.util.module_from_spec(spec); spec.loader.exec_module(tfw)
 pattern = tfw.pattern
@@ -53,9 +64,14 @@ def main():
         for n in ("SystemSettings", "SystemFiles", "SystemLogs"):
             e = ents.get(n)
             if not e or e[1] != "D" or int(e[3], 16) & 0x14 != 0x14: ng(f"format: {n} is missing or not a system folder: {e}")
+        for n in ("bin", "sbin"):
+            e = ents.get(n)
+            if not e or e[1] != "D" or not (int(e[3], 16) & 0x10): ng(f"format: {n} is missing or not a folder: {e}")
+        for n in ("BIN", "SBIN"):
+            if n in ents: ng(f"format: {n} is still uppercase")
         fsck(fl, "format")
         f = tfw.Fat(fl, 0)
-        if not f.is12 or f.spc != 8 or f.clusters != 1021: ng(f"format: FAT12 with 4 KB clusters x 1021 expected (is12={f.is12} spc={f.spc} clusters={f.clusters})")
+        if not f.is12 or f.spc != 8 or f.clusters != CLUSTERS: ng(f"format: FAT12 with 4 KB clusters x CLUSTERS expected (is12={f.is12} spc={f.spc} clusters={f.clusters})")
         # 2. 書く・読む（大きさはクラスタの境目・ブロックの境目をまたぐもの）
         files = {"a.txt": (0, 1), "b.bin": (100, 2), "c.bin": (4096, 3), "d.bin": (5000, 4), "e.bin": (70000, 5),
                  "SystemSettings/conf.ini": (321, 6), "SystemLogs/boot.log": (9000, 7), "長い名前のファイル.txt": (1234, 8)}
@@ -68,6 +84,29 @@ def main():
             ng(f"write: rc={r.returncode} {r.stdout[-300:]} {r.stderr[-200:]}")
         files["work/x.bin"] = (20000, 9)
         fsck(fl, "writing")
+        # 2026-12-18: 古いルート（BIN/SBIN の短い名前だけ・長い名前なし）を起動時に小文字へ直す。
+        # 作り直したルートで SYSFSCK が通り、ファイルの中身も残ること。
+        flm = os.path.join(d, "migrate.bin")
+        shutil.copyfile(fl, flm)
+        imgm = bytearray(open(flm, "rb").read())
+        roff = f.root_lba * 512
+        arr = [bytes(imgm[roff + k * 32:roff + k * 32 + 32]) for k in range(128)]
+        out = []; k = 0
+        while k < 128 and arr[k][0] != 0:
+            e = arr[k]
+            if e[11] == 0x0F and k + 1 < 128 and arr[k + 1][0:11] in (b"BIN        ", b"SBIN       "):
+                k += 1
+                continue
+            out.append(e); k += 1
+        imgm[roff:roff + 4096] = b"".join(out) + b"\0" * (4096 - len(out) * 32)
+        open(flm, "wb").write(imgm)
+        r = run(exe, flm, ["LT", "/"])
+        namesm = [l.split()[-1] for l in r.stdout.splitlines() if l.startswith("ENTT ")]
+        if "bin" not in namesm or "sbin" not in namesm or "BIN" in namesm or "SBIN" in namesm:
+            ng(f"migrate: root names are not lowercase: {namesm}")
+        r = run(exe, flm, ["r", "b.bin"])
+        if "READ 100 " not in r.stdout: ng(f"migrate: b.bin read failed: {r.stdout[-200:]}")
+        fsck(flm, "migrating root bin/sbin")
         f = tfw.Fat(fl, 0); bad = []
         got = f.files(0, "", bad)
         for b in bad: ng("layout: " + b)
@@ -93,7 +132,7 @@ def main():
         if r.stdout.count("refused --") != 12: ng(f"the 12 refusals were not all seen: {r.stdout.count('refused --')}")
         fsck(fl, "delete and rename")
         got = tfw.Fat(fl, 0).files()
-        for n in ("SystemSettings/", "SystemFiles/", "SystemLogs/", "BIN/", "SBIN/", "b2.bin"):
+        for n in ("SystemSettings/", "SystemFiles/", "SystemLogs/", "bin/", "sbin/", "b2.bin"):
             if n not in got: ng(f"{n} should be there")
         for n in ("b.bin", "c.bin", "SystemSettings/conf.ini"):
             if n in got: ng(f"{n} should be gone")
@@ -102,13 +141,13 @@ def main():
         st = stats(r.stdout)
         if r.returncode or st.get("formats") != 0: ng(f"restart: formatted again {st}")
         free = int(r.stdout.split("FREE ")[1].split()[0]) if "FREE " in r.stdout else 0
-        if free <= 0 or free > 1021 * 4096: ng(f"free space {free}")
+        if free <= 0 or free > CLUSTERS * 4096: ng(f"free space {free}")
         r = run(exe, fl, ["DS"])
         ds = [l.split() for l in r.stdout.splitlines() if l.startswith("DRIVE ")]
         if not ds or len(ds[0]) != 4: ng(f"sysdisk free: {r.stdout[-200:]}")
         else:
             db, dc, dcl = int(ds[0][1]), int(ds[0][2]), int(ds[0][3])
-            if dcl != 1021 or dc * 4096 != db or dc != tfw.Fat(fl, 0).free_count(): ng(f"sysdisk free: {db} bytes / {dc} of {dcl} clusters")
+            if dcl != CLUSTERS or dc * 4096 != db or dc != tfw.Fat(fl, 0).free_count(): ng(f"sysdisk free: {db} bytes / {dc} of {dcl} clusters")
         args = []
         for k in range(8): args += ["w", f"big{k}.bin", 300000, 20 + k]
         r = run(exe, fl, args)
@@ -230,7 +269,7 @@ def main():
             gaps = sum(1 for i in range(len(ch) - 1) if ch[i + 1] != ch[i] + 1)
             if gaps: ng(f"defrag back: {n} is not contiguous ({gaps} gaps)")
             if f5.read(c, size) != pattern(size, sd): ng(f"defrag back: {n} does not match")
-        if starts and min(starts) < 900: ng(f"defrag back: files did not move high (starts={starts})")
+        if starts and min(starts) < f5.clusters - 150: ng(f"defrag back: files did not move high (starts={starts}, clusters={f5.clusters})")
         r = run(exe, fl5, ["DF"])
         if r.returncode or "DEFRAG " not in r.stdout: ng(f"defrag after back: could not defragment: {r.stdout[-300:]}")
         fsck(fl5, "defragmenting back to the front")
@@ -247,14 +286,15 @@ def main():
         img = bytearray(open(fl6, "rb").read())
         FAT = f6.fat_lba * 512
         def set12(c, v):
-            for base in (FAT, FAT + f6.fatsz * 512):
+            bases = [FAT] if f6.nfats == 1 else [FAT, FAT + f6.fatsz * 512]
+            for base in bases:
                 o = base + c * 3 // 2
                 if c & 1: img[o] = (img[o] & 0x0F) | ((v << 4) & 0xF0); img[o + 1] = (v >> 4) & 0xFF
                 else: img[o] = v & 0xFF; img[o + 1] = (img[o + 1] & 0xF0) | ((v >> 8) & 0x0F)
         used = set()
         for n, (c, size, _) in got6.items():
             if c: used.update(f6.chain(fat6, c))
-        free = [c for c in range(2, 1023) if c not in used]
+        free = [c for c in range(2, f6.clusters + 2) if c not in used]
         lc = f6.chain(fat6, got6["long.bin"][0])
         set12(lc[-1], free[0]); set12(free[0], free[1]); set12(free[1], 0xFFF)   # long.bin の鎖を 2 つ伸ばす（大きさは 2 クラスタのまま）
         zc = got6["zero.bin"][0]
@@ -284,9 +324,11 @@ def main():
         r = run(exe, fl7, ["LT", "/"])
         r = run(exe, fl7, ["w", "SystemSettings/test.cfg", 256, 71])
         if r.returncode or " ok" not in r.stdout: ng(f"c2 test write: {r.stdout[-200:]}")
-        # クラスタ 2（ブロック 3、オフセット 0x3000〜0x3FFF）をわざと全域 0xFF（消去状態）にする
+        # クラスタ 2（データ先頭ブロック）をわざと全域 0xFF（消去状態）にする
+        f7 = tfw.Fat(fl7, 0)
+        c2_off = f7.data_lba * 512
         img7 = bytearray(open(fl7, "rb").read())
-        img7[0x3000:0x4000] = b"\xFF" * 4096
+        img7[c2_off:c2_off + 4096] = b"\xFF" * 4096
         open(fl7, "wb").write(img7)
         # 修復前の fsck.fat はエラーになることを確認
         r_fsck_pre = subprocess.run(["fsck.fat", "-n", fl7], capture_output=True, text=True)

@@ -64,10 +64,11 @@ static bool uu_write_file(const char *path, const uint8_t *data, uint32_t len) {
     return ok;
 }
 #else
+#include "../lib/stdin_all.h"
 extern const sgx_api_t *sgx;
 #define UU_MAX_BUF (4u * 1024u * 1024u)
-static void *uu_alloc(uint32_t n) { return sgx->psram_alloc(n ? n : 1u, 4u); }
-static void uu_free(void *p) { if (p) sgx->psram_free(p); }
+static void *uu_alloc(uint32_t n) { return malloc(n ? n : 1u); }
+static void uu_free(void *p) { free(p); }
 static void uu_out(const uint8_t *s, uint32_t n) {
     if (n) sgx->term_write((const char *)s, n);
 }
@@ -92,28 +93,7 @@ static char *uu_read_file(const char *path, uint32_t *out_len) {
     return b;
 }
 static char *uu_read_stdin(uint32_t *out_len) {
-    uint32_t cap = 16384u, n = 0;
-    char *b = (char *)uu_alloc(cap + 1u);
-    if (!b) return NULL;
-    for (;;) {
-        if (n >= UU_MAX_BUF || uu_stop()) break;
-        if (cap - n < 4096u && cap < UU_MAX_BUF) {
-            uint32_t nc = cap * 2u;
-            if (nc > UU_MAX_BUF) nc = UU_MAX_BUF;
-            char *nb = (char *)uu_alloc(nc + 1u);
-            if (!nb) break;
-            if (n) memcpy(nb, b, n);
-            uu_free(b);
-            b = nb;
-            cap = nc;
-        }
-        int r = sgx->stdin_read ? sgx->stdin_read(b + n, cap - n) : -1;
-        if (r <= 0) break;
-        n += (uint32_t)r;
-    }
-    b[n] = '\0';
-    *out_len = n;
-    return b;
+    return stdin_all(sgx, UU_MAX_BUF, out_len);
 }
 static bool uu_write_file(const char *path, const uint8_t *data, uint32_t len) {
     return sgx->write_file(path, data, len) == 0;

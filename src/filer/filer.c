@@ -22,6 +22,7 @@
 #include "filer/fmenu.h"
 #include "filer/fdrvfix.h"
 #include "filer/settings.h"
+#include "filer/fstartup.h"
 #include "filer/fwallpaper.h"
 #include "python/pyrun.h"
 #include "filer/filer.h"
@@ -1821,6 +1822,8 @@ static unsigned set_n;
 static bool settings_lang_busy; // 表示の言語を切り替えている間（2026-11-17）
 static char settings_lang_target[32]; // 切り替え先の名前（ダイアログに出す）
 #define SET_ROWS 17u // 一覧に出す行の上限（窓を 27 行目より上に収める）
+#define SET_TOP_ITEMS 6u // 初めの面の項目の数
+#define SET_TOP_BOOT 5u  // 初めの面の「起動後の画面」
 
 // 一覧の選択を、いまの設定に合わせる（窓を開いたとき・上の面から一覧へ入るとき）
 static void settings_sync(void) {
@@ -1847,22 +1850,27 @@ static void settings_sync(void) {
 }
 
 static void draw_settings_top(void) {
-    const unsigned w = 58, h = 10, x = (((TEXT_COLS - w) / 2u)), y = 7;
+    // 幅は訳のいちばん長い行（項目名 34 桁・値 31 桁・案内 64 桁）に合わせた（2026-12-19。
+    // 58 桁では英語でも "Wallpaper brightne" "ESC ca" と切れていた）
+    const unsigned w = 76, h = 10, x = (((TEXT_COLS - w) / 2u)), y = 7;
     dlg_box(x, y, w, h, L("設定"));
-    static const char *const NAME[5] = {
-        "表示の言語", "IME", "キーボードロケール", "壁紙", "壁紙の輝度"};
+    // 6 つ目は起動バナーのあとの画面（2026-12-18 ユーザー指示。Enter / Left / Right で切り替え）
+    static const char *const NAME[SET_TOP_ITEMS] = {
+        "表示の言語", "IME", "キーボードロケール", "壁紙", "壁紙の輝度",
+        "起動後の画面"};
     const char *wp = settings_wallpaper();
-    const char *wp_disp = "(なし)";
+    const char *wp_disp = L("(なし)");
     if ((wp && wp[0])) {
         const char *sl = strrchr(wp, '/');
         wp_disp = (((sl && sl[1]) ? (sl + 1) : wp));
     }
-    char bri_s[28];
-    snprintf(bri_s, sizeof bri_s, "%u%% (100=原画 0=黒)",
+    char bri_s[80];
+    snprintf(bri_s, sizeof bri_s, L("%u%% (100=原画 0=黒)"),
              settings_wallpaper_brightness());
-    const char *value[5] = {fstr_lang_name(), ime_language_name(),
-                            kbd_locale_name(), wp_disp, bri_s};
-    for (unsigned i = 0; (i < 5); (i++)) {
+    const char *value[SET_TOP_ITEMS] = {
+        fstr_lang_name(), ime_language_name(), kbd_locale_name(), wp_disp,
+        bri_s, (settings_boot_shell() ? L("シェル") : L("ファイラー"))};
+    for (unsigned i = 0; (i < SET_TOP_ITEMS); (i++)) {
         const uint32_t a =
             (((i == settings_top_sel) ? (uint32_t)(C_BOX | TATTR_REVERSE)
                                       : C_BOX));
@@ -1870,8 +1878,8 @@ static void draw_settings_top(void) {
             text_put((x + k), ((y + 2u) + i), ' ', a);
         text_put((x + 4u), ((y + 2u) + i),
                  ((i == settings_top_sel) ? '*' : ' '), a);
-        text_puts_clip((x + 6u), ((y + 2u) + i), L(NAME[i]), 18u, a);
-        text_puts_clip((x + 26u), ((y + 2u) + i), value[i], (w - 28u), a);
+        text_puts_clip((x + 6u), ((y + 2u) + i), L(NAME[i]), 35u, a);
+        text_puts_clip((x + 42u), ((y + 2u) + i), value[i], (w - 44u), a);
     }
     text_puts_clip((x + 2u), (y + 8u),
                    L("Up / Down  Enter 決める  Left/Right 輝度  ESC やめる"),
@@ -1879,7 +1887,7 @@ static void draw_settings_top(void) {
 }
 
 static void draw_settings_wp(void) {
-    const unsigned w = 60, h = 9, x = (((TEXT_COLS - w) / 2u)), y = 8;
+    const unsigned w = 68, h = 9, x = (((TEXT_COLS - w) / 2u)), y = 8;
     dlg_box(x, y, w, h, L("壁紙"));
     const char *wp = settings_wallpaper();
     char cur_s[64];
@@ -1904,7 +1912,7 @@ static void draw_settings_wp(void) {
 }
 
 static void draw_settings_dim(void) {
-    const unsigned w = 48, h = 17, x = (((TEXT_COLS - w) / 2u)), y = 5;
+    const unsigned w = 74, h = 17, x = (((TEXT_COLS - w) / 2u)), y = 5;
     dlg_box(x, y, w, h, L("壁紙の輝度 (%)"));
     const unsigned cur_bri = settings_wallpaper_brightness();
     for (unsigned i = 0; (i <= 10u); (i++)) {
@@ -1916,12 +1924,13 @@ static void draw_settings_dim(void) {
         for (unsigned k = 4u; (k < (w - 2u)); (k++))
             text_put((x + k), ((y + 3u) + i), ' ', a);
         text_put((x + 4u), ((y + 3u) + i), (now ? '*' : ' '), a);
-        char lbl[40];
-        snprintf(lbl, sizeof lbl, "%3u%%%s", v,
-                 ((v == 0u)
-                      ? " (黒)"
-                      : ((v == 50u) ? " (既定)"
-                                    : ((v == 100u) ? " (原画そのまま)" : ""))));
+        char lbl[80];
+        snprintf(
+            lbl, sizeof lbl, "%3u%%%s", v,
+            ((v == 0u) ? L(" (黒)")
+                       : ((v == 50u)
+                              ? L(" (既定)")
+                              : ((v == 100u) ? L(" (原画そのまま)") : ""))));
         text_puts_clip((x + 6u), ((y + 3u) + i), lbl, (w - 8u), a);
     }
     text_puts_clip((x + 2u), ((y + h) - 2u),
@@ -1951,7 +1960,7 @@ static void draw_settings_list(void) {
     unsigned first = 0;
     if ((sel >= rows))
         first = (((sel - rows) + 1u));
-    const unsigned w = 56, h = ((7u + rows)), x = (((TEXT_COLS - w) / 2u));
+    const unsigned w = 74, h = ((7u + rows)), x = (((TEXT_COLS - w) / 2u));
     const unsigned y = ((((h + 8u) <= 27u) ? 8u : (27u - h)));
     dlg_box(x, y, w, h,
             ((level == 1) ? L("表示の言語 (Language)")
@@ -2024,7 +2033,7 @@ static void settings_key(int key) {
             settings_dirty = true;
             return;
         }
-        if (((key == KEY_DOWN) && ((settings_top_sel + 1u) < 5u))) {
+        if (((key == KEY_DOWN) && ((settings_top_sel + 1u) < SET_TOP_ITEMS))) {
             settings_top_sel++;
             settings_dirty = true;
             return;
@@ -2037,6 +2046,14 @@ static void settings_key(int key) {
             else
                 b = ((((b + 5u) <= 100u) ? (b + 5u) : 100u));
             settings_set_wallpaper_brightness(b);
+            settings_dirty = true;
+            return;
+        }
+        if (((settings_top_sel == SET_TOP_BOOT) &&
+             (((key == KEY_ENTER) || (key == KEY_LEFT)) ||
+              (key == KEY_RIGHT)))) {
+            // ファイラー / シェルの 2 つだけなので、一覧を開かずにその場で切り替える
+            settings_set_boot_shell((!settings_boot_shell()));
             settings_dirty = true;
             return;
         }
@@ -3556,6 +3573,21 @@ static void open_shell(void) {
     set_msg(m);
 }
 
+// 起動バナーのあと、設定が boot=shell ならシェルを開く（2026-12-18 ユーザー指示。既定はファイラー）。
+// ファイラータスクのアプリ時間から毎フレーム呼ぶ。設定と Startup.cfg を読み終え、ほかの画面を開いて
+// いない・一覧の読み込みが終わったときに 1 回だけ開く。シェルを抜けるとファイラーに戻る。開いたら true
+bool filer_boot_shell_try(void) {
+    if ((!settings_boot_shell_pending()))
+        return false;
+    if (((settings_want() || fstartup_want()) || (view != VIEW_NONE)) ||
+        (fl.busy || settings_menu))
+        return false; // 設定・自動起動を読んでいる・ほかの画面がある間は待つ
+    settings_boot_shell_done();
+    printf("[boot] boot=shell: open sgsh\n");
+    open_shell();
+    return ((view == VIEW_RUBY));
+}
+
 // .CSH: シェルスクリプト（2026-12-17 ユーザー指示）。ファイラーから Enter で sgsh に source させ、
 // 終わったら端末と実行時間を残して何かキーを待つ（rbrun.c の sgx_finish）
 static void open_shell_script(const char *abs, const char *name) {
@@ -4423,6 +4455,11 @@ static void create_file(void) {
     }
     char full[sizeof path + sizeof name_buf + 2];
     snprintf(full, sizeof full, "%s%s%s", path, (path[0] ? "/" : ""), name_buf);
+    if ((name_dir && usbfat_dir_too_deep(full))) {
+        snprintf(m, sizeof m, "%s: the path is too long", what);
+        set_msg(m);
+        return;
+    }
     select_drive_for_io();
     fb_was_visible = vga_fb_visible();
     vga_set_fb_visible(

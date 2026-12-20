@@ -336,6 +336,13 @@ void tuh_msc_mount_cb(uint8_t daddr) {
 }
 
 void tuh_msc_umount_cb(uint8_t daddr) {
+    {
+        uint8_t mda = 0;
+        uint32_t mlba = 0, mleft = 0;
+        msc512_debug(&mda, &mlba, &mleft);
+        if (msc512_busy() && (mda == daddr))
+            msc512_abort();
+    }
     usbfat_device_gone(daddr); // ファイルの読み出し中なら取りやめる（usbfat.c）
     const int i = find_drive(daddr);
     if ((i < 0))

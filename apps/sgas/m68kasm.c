@@ -2,6 +2,8 @@
 //   sgas --target=68000 input.s -o out.bin
 // フラットバイナリ（既定の起点 0、最初の .org で起点を変える）を出力する。
 #include "m68kasm.h"
+#include "sgas_obj.h"
+#include "sgas_pp.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -57,6 +59,7 @@ typedef struct {
     char name[MK_NAME_MAX];
     int64_t value;
     int line;
+    bool label; // 番地（false = .equ の数）
 } mksym_t;
 
 typedef struct {
@@ -84,7 +87,11 @@ typedef struct {
     int line;
     const char *filename;
     m68kasm_error_fn errfn;
+    sgas_obj_t *obj; // -c のとき
+    uint32_t align;
 } mkasm_t;
+
+#define MK_TEXT "$text" // -c: .text の頭を指す記号（名前に使えない字で始める）
 
 static void mk_err(mkasm_t *c, int line, const char *fmt, ...) {
     if (c->has_error) return;
@@ -109,7 +116,7 @@ static int msym_find(const mkasm_t *c, const char *name) {
         if (strcmp(c->syms[i].name, name) == 0) return i;
     return -1;
 }
-static void msym_define(mkasm_t *c, const char *name, int64_t value, int line) {
+static void msym_define(mkasm_t *c, const char *name, int64_t value, bool label, int line) {
     int i = msym_find(c, name);
     if (i >= 0) {
         mk_err(c, line, "symbol '%s' is already defined (line %d)", name, c->syms[i].line);
@@ -123,7 +130,7 @@ static void msym_define(mkasm_t *c, const char *name, int64_t value, int line) {
     }
     mksym_t *s = &c->syms[c->nsyms++];
     snprintf(s->name, sizeof s->name, "%s", name);
-    s->value = value; s->line = line;
+    s->value = value; s->line = line; s->label = label;
 }
 
 typedef struct {
@@ -160,6 +167,13 @@ static void mfix_add(mkasm_t *c, int width, uint32_t off, int64_t min, int64_t m
 }
 
 typedef struct { mkasm_t *c; const char *p; int line; uint32_t cur; } mxp_t;
+// -c のときの番地: 置き場がまだ決まらないので「.text の頭 + 位置」のまま持つ
+static mval_t mx_addr(const mxp_t *x, int64_t v) {
+    mval_t z = x->c->obj ? mv_sym(MK_TEXT) : mv_const(v);
+    if (x->c->obj) z.add = v;
+    z.had_sym = true;
+    return z;
+}
 static mval_t mx_expr(mxp_t *x);
 static void mx_skip(mxp_t *x) { while (*x->p && isspace((unsigned char)*x->p)) x->p++; }
 static mval_t mx_primary(mxp_t *x) {
@@ -185,7 +199,7 @@ static mval_t mx_primary(mxp_t *x) {
         }
         x->p++;
         {
-            mval_t z = mv_const((int64_t)x->cur);
+            mval_t z = mx_addr(x, (int64_t)x->cur);
             z.had_sym = true; // 現在地は PC 相対の目標値として扱う
             return z;
         }
@@ -193,7 +207,7 @@ static mval_t mx_primary(mxp_t *x) {
     if (ch == '*') {
         x->p++;
         {
-            mval_t z = mv_const((int64_t)x->cur);
+            mval_t z = mx_addr(x, (int64_t)x->cur);
             z.had_sym = true;
             return z;
         }
@@ -277,13 +291,14 @@ static mval_t mx_primary(mxp_t *x) {
         if (l >= sizeof nm) { mk_err(x->c, x->line, "symbol is too long"); return mv_const(0); }
         memcpy(nm, st, l); nm[l] = 0;
         if (strcmp(nm, ".") == 0) {
-            mval_t z = mv_const((int64_t)x->cur);
+            mval_t z = mx_addr(x, (int64_t)x->cur);
             z.had_sym = true;
             return z;
         }
         int si = msym_find(x->c, nm);
         if (si >= 0) {
-            mval_t z = mv_const(x->c->syms[si].value);
+            mval_t z = x->c->syms[si].label ? mx_addr(x, x->c->syms[si].value)
+                                            : mv_const(x->c->syms[si].value);
             z.had_sym = true;
             return z;
         }
@@ -324,6 +339,7 @@ static mval_t mx_bin(mxp_t *x, mval_t a, mval_t b, char op) {
     if (op == '+' && !a.has_sym && b.has_sym) { b.add += a.val; b.had_sym = true; return b; }
     if (op == '-' && a.has_sym && !b.has_sym) { a.add -= b.val; a.had_sym = true; return a; }
     if (op == '-' && a.has_sym && !a.has_sym2 && b.has_sym && !b.has_sym2) {
+        if (strcmp(a.sym, b.sym) == 0) return mv_const(a.add - b.add);
         a.has_sym2 = true;
         snprintf(a.sym2, sizeof a.sym2, "%s", b.sym);
         a.add -= b.add;
@@ -2338,12 +2354,17 @@ static void mk_handle_directive(mkasm_t *c, const char *dname, const char *rest,
     char *s = mk_trim((char *)(rest ? rest : ""));
 
     if (mk_ci_eq(d, "text") || mk_ci_eq(d, "data") || mk_ci_eq(d, "rodata") ||
-        mk_ci_eq(d, "bss") || mk_ci_eq(d, "code") || mk_ci_eq(d, "global") || mk_ci_eq(d, "globl") ||
+        mk_ci_eq(d, "bss") || mk_ci_eq(d, "code") ||
         mk_ci_eq(d, "section") || mk_ci_eq(d, "list") || mk_ci_eq(d, "nolist") ||
-        mk_ci_eq(d, "extern") || mk_ci_eq(d, "xref") || mk_ci_eq(d, "xdef"))
+        mk_ci_eq(d, "extern") || mk_ci_eq(d, "xref"))
         return;
+    if (mk_ci_eq(d, "global") || mk_ci_eq(d, "globl") || mk_ci_eq(d, "xdef")) {
+        if (c->obj) sgas_obj_global(c->obj, s);
+        return;
+    }
     if (mk_ci_eq(d, "end")) { c->ended = true; return; }
     if (mk_ci_eq(d, "org")) {
+        if (c->obj) { mk_err(c, line, ".org cannot be used with -c"); return; }
         int64_t v = 0;
         if (!eval_const(c, s, line, ins_addr, &v)) return;
         if (v < 0 || v > 0xFFFFFF) {
@@ -2377,7 +2398,7 @@ static void mk_handle_directive(mkasm_t *c, const char *dname, const char *rest,
         if (!*p) { mk_err(c, line, ".equ needs a value"); return; }
         int64_t v = 0;
         if (!eval_const(c, p, line, ins_addr, &v)) return;
-        msym_define(c, nm, v, line);
+        msym_define(c, nm, v, false, line);
         return;
     }
     if (mk_ci_eq(d, "byte") || mk_ci_eq(d, "db") || mk_ci_eq(d, "dc.b") ||
@@ -2444,6 +2465,7 @@ static void mk_handle_directive(mkasm_t *c, const char *dname, const char *rest,
             mk_err(c, line, "alignment must be a power of two");
             return;
         }
+        if ((uint32_t)av > c->align) c->align = (uint32_t)av;
         while ((c->pos & (uint32_t)(av - 1)) != 0) me8(c, 0);
         return;
     }
@@ -2472,7 +2494,7 @@ static void mk_parse_line(mkasm_t *c, char *line, int line_no) {
         while (*q == ' ' || *q == '\t') q++;
         if (*q != ':') break;
         char save = *p; *p = 0;
-        msym_define(c, s, (int64_t)c->pos, line_no);
+        msym_define(c, s, (int64_t)c->pos, true, line_no);
         *p = save;
         if (c->has_error) return;
         s = mk_trim(q + 1);
@@ -2488,7 +2510,7 @@ static void mk_parse_line(mkasm_t *c, char *line, int line_no) {
             char save = *p; *p = 0;
             int64_t v = 0;
             if (eval_const(c, mk_trim(q + 1), line_no, c->cur_addr, &v))
-                msym_define(c, s, v, line_no);
+                msym_define(c, s, v, false, line_no);
             *p = save;
             return;
         }
@@ -2497,7 +2519,7 @@ static void mk_parse_line(mkasm_t *c, char *line, int line_no) {
             char save = *p; *p = 0;
             int64_t v = 0;
             if (eval_const(c, mk_trim(ex), line_no, c->cur_addr, &v))
-                msym_define(c, s, v, line_no);
+                msym_define(c, s, v, false, line_no);
             *p = save;
             return;
         }
@@ -2518,7 +2540,36 @@ static bool mk_resolve_fixes(mkasm_t *c) {
     for (int i = 0; i < c->nfix && !c->has_error; i++) {
         mkfix_t *f = &c->fixes[i];
         int64_t target = f->add;
-        if (f->has_sym) {
+        if (c->obj && f->has_sym) {
+            // 記号を .text の中の位置に直す。よそで定義される名前は ext に残す
+            const char *nm[2] = {f->sym, f->has_sym2 ? f->sym2 : NULL};
+            const char *ext = NULL;
+            int nlab = 0;
+            for (int k = 0; k < 2; k++) {
+                if (!nm[k]) continue;
+                const int si = msym_find(c, nm[k]);
+                if (si >= 0) target += k ? -c->syms[si].value : c->syms[si].value;
+                if (strcmp(nm[k], MK_TEXT) == 0 || (si >= 0 && c->syms[si].label))
+                    nlab += k ? -1 : 1;
+                else if (si < 0) {
+                    if (nm[1]) { mk_err(c, f->line, "undefined symbol '%s'", nm[k]); break; }
+                    ext = nm[k];
+                }
+            }
+            if (c->has_error) break;
+            if (nlab == -1) { mk_err(c, f->line, "cannot subtract an address from a constant"); break; }
+            if (ext || (nlab == 1 && !f->relative)) {
+                if (f->relative && f->width == 2) {
+                    sgas_obj_reloc(c->obj, f->off, SGAS_R_68K_PC16, ext,
+                                   (int32_t)(target + (int64_t)f->off - (int64_t)f->rel_base));
+                } else if (!f->relative && f->width == 4) {
+                    sgas_obj_reloc(c->obj, f->off, SGAS_R_68K_32, ext ? ext : MK_TEXT, (int32_t)target);
+                } else {
+                    mk_err(c, f->line, "with -c an address needs a 32-bit field (or a .w branch)");
+                }
+                continue;
+            }
+        } else if (f->has_sym) {
             int si = msym_find(c, f->sym);
             if (si < 0) {
                 mk_err(c, f->line, "undefined symbol '%s'", f->sym);
@@ -2560,32 +2611,13 @@ static bool mk_resolve_fixes(mkasm_t *c) {
     return !c->has_error;
 }
 
-static char *mk_read_file_all(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) { fclose(fp); return NULL; }
-    for (;;) {
-        if (len + 4096 > cap) {
-            cap *= 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) { free(buf); fclose(fp); return NULL; }
-            buf = nb;
-        }
-        size_t got = fread(buf + len, 1, cap - len - 1, fp);
-        len += got;
-        if (got == 0) break;
-    }
-    fclose(fp);
-    buf[len] = 0;
-    return buf;
-}
 
-bool m68kasm_assemble_file(const char *in_path, const char *out_path, bool raw,
+bool m68kasm_assemble_file(const char *in_path, const char *out_path, bool raw, int obj,
                            m68kasm_error_fn errfn) {
     (void)raw;
-    char *src = mk_read_file_all(in_path);
+    bool pp_reported = false;
+    char *src = sgas_pp_load(in_path, errfn, &pp_reported);
+    if (!src && pp_reported) return false;
     if (!src) {
         char msg[512];
         snprintf(msg, sizeof msg, "sgas: cannot open '%s'\n", in_path);
@@ -2597,6 +2629,11 @@ bool m68kasm_assemble_file(const char *in_path, const char *out_path, bool raw,
     c.filename = in_path;
     c.errfn = errfn;
     c.base_origin = c.pos = 0;
+    c.align = 2u;
+    if (obj != 0) {
+        c.obj = sgas_obj_new(SGAS_EM_68K, (uint32_t)(obj - 1), true);
+        if (!c.obj) mk_err(&c, 0, "out of memory");
+    }
     const char *p = src;
     int line_no = 0;
     while (*p && !c.has_error && !c.ended) {
@@ -2612,7 +2649,13 @@ bool m68kasm_assemble_file(const char *in_path, const char *out_path, bool raw,
     if (!c.has_error && c.pos - c.base_origin > 0x1000000u)
         mk_err(&c, 0, "output exceeds 16MB (end at 0x%X)", (unsigned)c.pos);
     bool ok = !c.has_error && mk_resolve_fixes(&c);
-    if (ok) {
+    if (ok && c.obj) {
+        sgas_obj_define(c.obj, MK_TEXT, SGAS_SEC_TEXT, 0u, false);
+        for (int i = 0; i < c.nsyms; i++)
+            sgas_obj_define(c.obj, c.syms[i].name, c.syms[i].label ? SGAS_SEC_TEXT : SGAS_SEC_ABS,
+                            (uint32_t)c.syms[i].value, false);
+        ok = sgas_obj_write(c.obj, c.img.data, c.img.len, c.align, 0u, out_path, errfn);
+    } else if (ok) {
         FILE *fp = fopen(out_path, "wb");
         if (!fp) {
             char msg[512];
@@ -2625,6 +2668,7 @@ bool m68kasm_assemble_file(const char *in_path, const char *out_path, bool raw,
             fclose(fp);
         }
     }
+    sgas_obj_free(c.obj);
     free(c.syms);
     free(c.fixes);
     free(c.img.data);

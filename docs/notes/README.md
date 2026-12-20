@@ -16,6 +16,7 @@
 | [`system.md`](system.md) | 開発段階の旧記述、コンソール、ハードウェア・ピン・クロック、ウォッチドッグ、アプリ層、ログ、用語、直近の作業（GPIO / PIO2 / ABI 5.0 の実機結果を含む） |
 | [`doom.md`](doom.md) | Doom の移植（doomgeneric + Freedoom）: 形・メモリ・キー・始め方・実機の速さ |
 | [`micropython.md`](micropython.md) | MicroPython の組み込み: 構成・走らせ方・モジュール・SRAM の優先順位・ゲームの移植 |
+| [`sgcore.md`](sgcore.md) | ヘッドレス構成 sgcore: 組み方・UF2 の種類・表示の切り替え・クロックの設定・実機の結果 |
 | [`sram_compaction.md`](sram_compaction.md) | SRAM アリーナのコンパクション（安全点・タスク・PSRAM スタック） |
 | [`fonts.md`](fonts.md) | TrueType / OpenType（stb_truetype、gfx の `draw`、AA、CFF、ホスト試験、未実装のページ読み） |
 | [`fumit.md`](fumit.md) | 日本語ワープロ Fumit（Scrivener の日本版。エディット/レイアウト、IME、PDF（A4・ベクタ文字・複数頁・行の地図）。【追記 2026-12-04】PDF の予定は済み） |
@@ -31,6 +32,7 @@
 | [`comrun.md`](comrun.md) | .COM の CPU エミュレーションハーネス（cpu_guess で x86/6502/65C02/Z80 を判別、標準入出力をタスクへ接続、ファーム組み込み） |
 | [`cpu_z80.md`](cpu_z80.md) | Z80 の共通 CPU 部品（NMOS/CMOS/U880/Z180・HD64180/R800/μPD9002、全命令・非公式フラグ・WZ/Q・割り込み、SingleStepTests/z80 とモデル別ユニットテストの確認） |
 | [`cpu_68000.md`](cpu_68000.md) | 68000 の共通 CPU 部品（全命令・例外・アドレスエラーの枠・STOP/割り込み・トレース、SingleStepTests/m68000 全 317,500 件一致とユニットテストの確認、サイクル数は粗い） |
+| [`iconv.md`](iconv.md) | 文字コード変換 iconv（FreeBSD libc iconv / Citrus Project 由来）: SGX SDK ライブラリ、sgcc 内蔵 `<iconv.h>`、`S:/bin/iconv.sgx`、変換表の生成と試験 |
 
 ## 書き足すとき
 

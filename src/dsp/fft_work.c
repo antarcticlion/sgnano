@@ -11,10 +11,12 @@ static bool in_psram(const void *p) {
     return ((((uintptr_t)p >= PSRAM_CACHED_BASE) &&
              ((uintptr_t)p < (PSRAM_CACHED_BASE + 0x01000000u))));
 }
+#ifndef SGNANO_SGCORE
 static uint32_t lines(uint32_t n) {
     return ((((n + XIP_CACHE_LINE_SIZE) - 1u) &
              (~(uint32_t)(XIP_CACHE_LINE_SIZE - 1u))));
 }
+#endif
 
 float *fft_work_get(uint32_t n) {
     const uint32_t bytes = FFT_WORK_BYTES(n);
@@ -23,9 +25,13 @@ float *fft_work_get(uint32_t n) {
     if ((!p)) {
         void *u = pmem_alloc(bytes, 32, VMEM_PLANE, "fft work");
         if (u) {
+#ifdef SGNANO_SGCORE
+            p = u; // sgcore の pmem_alloc はすでにキャッシュ窓（または SRAM）を返す
+#else
             p = (void *)(((uintptr_t)u - PSRAM_NOCACHE_BASE) +
                          PSRAM_CACHED_BASE); // キャッシュを通る窓で使う
             xip_cache_invalidate_range(((uintptr_t)p - XIP_BASE), lines(bytes));
+#endif
         }
     }
     usb_unlock();
@@ -37,12 +43,17 @@ void fft_work_put(float *w, uint32_t n) {
         return;
     usb_lock();
     if (in_psram(w)) {
+#ifdef SGNANO_SGCORE
+        (void)n;
+        pmem_free(w);
+#else
         xip_cache_invalidate_range(
             ((uintptr_t)w - XIP_BASE),
             lines(FFT_WORK_BYTES(
                 n))); // 書いた行を捨てる（あとで別の持ち主の上へ書き戻さない）
         pmem_free(
             (void *)(((uintptr_t)w - PSRAM_CACHED_BASE) + PSRAM_NOCACHE_BASE));
+#endif
     } else
         vmem_free(w);
     usb_unlock();

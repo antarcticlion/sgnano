@@ -9,6 +9,7 @@ source で走らせ、出力を期待の文字列と比べる。ファイル操�
 """
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import tempfile
 
@@ -174,23 +175,35 @@ def build(work):
     srcs += sorted(os.path.join(ROOT, 'src/shell', f)
                    for f in os.listdir(os.path.join(ROOT, 'src/shell'))
                    if f.startswith('sh_') and f.endswith('.c'))
-    cmd = ['gcc', '-O1', '-g', '-fsanitize=address,undefined',
-           '-fno-sanitize-recover=undefined', '-w', '-DSGNANO_HOST_TEST',
-           '-DIPC_HOST', '-I' + os.path.join(ROOT, 'src'),
-           '-I' + os.path.join(ROOT, 'src/shell'),
-           '-I' + os.path.join(ROOT, 'sdk/sgx/include'), '-o', exe] + srcs
-    cmd += ['-lpthread']
+    flags = ['-O1', '-g', '-fsanitize=address,undefined',
+             '-fno-sanitize-recover=undefined', '-w', '-DSGNANO_HOST_TEST',
+             '-DIPC_HOST', '-I' + os.path.join(ROOT, 'src'),
+             '-I' + os.path.join(ROOT, 'src/shell'),
+             '-I' + os.path.join(ROOT, 'sdk/sgx/include')]
+
+    def obj(src):  # 1 本にまとめると 26 秒かかるので、3 本ずつ並べて組む
+        o = os.path.join(work, os.path.basename(src) + '.o')
+        subprocess.run(['gcc'] + flags + ['-c', src, '-o', o], check=True)
+        return o
+
+    with ThreadPoolExecutor(3) as ex:
+        objs = list(ex.map(obj, srcs))
+    cmd = ['gcc'] + flags + objs + ['-o', exe, '-lpthread']
     subprocess.run(cmd, check=True)
     return exe
 
 
-def run_keys(exe, work, spec):
+def run_keys(exe, work, spec, files=None, starve=200):
     root = os.path.join(work, 'kroot')
     subprocess.run(['rm', '-rf', root], check=True)
     os.makedirs(os.path.join(root, 'S', 'SystemSettings'))
     os.makedirs(os.path.join(root, 'S', 'bin'))
     with open(os.path.join(root, 'S', 'a.txt'), 'w') as f:
         f.write('hello\n')
+    for name, data in (files or {}).items():
+        os.makedirs(os.path.join(root, 'A'), exist_ok=True)
+        with open(os.path.join(root, 'A', name), 'wb') as f:
+            f.write(data)
     keys = []
     for tok in spec.split('|'):
         if tok.startswith('#'):
@@ -200,12 +213,72 @@ def run_keys(exe, work, spec):
     kf = os.path.join(work, 'k.keys')
     with open(kf, 'w') as f:
         f.write(' '.join(keys) + '\n')
-    env = dict(os.environ, SHROOT=root, ASAN_OPTIONS='detect_leaks=0')
+    env = dict(os.environ, SHROOT=root, SHSTARVE=str(starve),
+               ASAN_OPTIONS='detect_leaks=0')
     r = subprocess.run([exe, '-i', kf], cwd=root, env=env, timeout=30,
                        capture_output=True, text=True)
     rows = [ln[7:] for ln in r.stdout.splitlines()
             if ln.startswith('ROW ') and ln[7:].strip()]
     return rows, r.stderr
+
+
+def run_big(exe, top):
+    """`>`・`>>` の大きい出力（2026-12-19）。以前は約 1MB で out of memory"""
+    blob = b''.join(b'%07d line\n' % i for i in range(30000))  # 390,000 B
+    n8 = ' '.join(['A:/b'] * 8)
+    cases = [
+            ('> 3MB', ['cat %s > A:/o' % n8], {'o': blob * 8}),
+            ('>> onto a big file', ['cat A:/b A:/b > A:/o', 'cat A:/c >> A:/o',
+                                    'cat A:/b A:/b >> A:/o'],
+             {'o': blob * 2 + b'xyz\n' + blob * 2}),
+            ('small after big', ['cat %s > A:/o' % n8, 'cat A:/c > A:/o'],
+             {'o': b'xyz\n'}),
+            ('S: stays in memory', ['cat A:/b A:/b > S:/o'], {}),
+            ('pipe of 1.5MB', ['cat A:/b A:/b A:/b A:/b | cat > A:/o'],
+             {'o': blob * 4}),
+            # 置き場（2MB）を越えるパイプ（2026-12-19）。一時のファイルは残さない
+            ('pipe of 3MB, 3 stages', ['cat %s | cat | cat > A:/o' % n8],
+             {'o': blob * 8}),
+            ('pipe of 3MB into a source', ['cat %s | source A:/s > A:/o' % n8],
+             {'o': blob * 8}),
+            ('TMPDIR', ['setenv TMPDIR A:/', 'cd A:/', 'cat %s | cat > o' % n8],
+             {'o': blob * 8}),
+            ('pipe, no place for the parts',
+             ['setenv TMPDIR A:/none', 'cat A:/b A:/b | cat > A:/o'],
+             {'o': blob * 2}),
+            ('error in a pipe', ['cat %s | cat $nope | cat > A:/o' % n8,
+                                 'cat A:/c | cat > A:/o'], {'o': b'xyz\n'}),
+            ('error in the middle', ['cat %s $nope > A:/o' % n8,
+                                     'foreach i (1 2)|#13|cat %s $nope|#13|end' % n8,
+                                     'cat A:/c > A:/o'], {'o': b'xyz\n'})]
+
+    def one(k):
+        name, cmds, files = cases[k]
+        work = os.path.join(top, 'big%d' % k)  # 並べて走らせるので場所を分ける
+        os.makedirs(work)
+        # | は run_keys の区切り。パイプは字の番号で送る（2026-12-19 まで、ここの
+        # パイプの試しは | が消えて cat の引数になっていた）
+        spec = '|#13|'.join(c.replace(' | ', ' |#124| ') for c in cmds) + '|#13'
+        rows, err = run_keys(exe, work, spec, {'b': blob, 'c': b'xyz\n',
+                                                's': b'cat\n'}, 20000)
+        d = os.path.join(work, 'kroot', 'A')
+        left = sorted(set(os.listdir(d)) - {'b', 'c', 'o', 's'})
+        why = ('sanitizer ' + err[:1500]) if ('ERROR:' in err or
+                                              'runtime error' in err) else ''
+        for f, want in files.items():
+            p = os.path.join(d, f)
+            got = open(p, 'rb').read() if os.path.exists(p) else b''
+            if got != want:
+                why += ' %s: %d bytes, want %d' % (f, len(got), len(want))
+        if left:
+            why += ' left over: %s' % left
+        if name.startswith('S:') and os.path.getsize(
+                os.path.join(work, 'kroot', 'S', 'o')) != 2 * len(blob):
+            why += ' S:/o size'
+        return ('%s:%s\n%s' % (name, why, '\n'.join(rows[-6:]))) if why else ''
+
+    with ThreadPoolExecutor(3) as ex:
+        return [b for b in ex.map(one, range(len(cases))) if b]
 
 
 def run(exe, work, script):
@@ -265,7 +338,11 @@ def main():
                 print('NG %s:\n--- want\n%s\n--- got\n%s' %
                       (name, '\n'.join(want), '\n'.join(got)))
                 bad += 1
-    print('%d scenes, %d NG' % ((len(SCENES) + len(KEY_SCENES)), bad))
+        big = run_big(exe, work)
+        for b in big:
+            print('NG big output, ' + b)
+        bad += len(big)
+    print('%d scenes, %d NG' % ((len(SCENES) + len(KEY_SCENES) + 6), bad))
     print('OK' if bad == 0 else 'FAIL')
     return 1 if bad else 0
 

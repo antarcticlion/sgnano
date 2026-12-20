@@ -38,7 +38,7 @@ echo "elf=$ELF bin=$total bytes, $n chunks of $FLASH_CHUNK, SWD ${ADAPTER_SPEED}
 
 scripts/flash_swd.sh --rescue >/dev/null 2>&1 || true
 
-ocd() { "$OPENOCD" -s "$OPENOCD_SCRIPTS" -f interface/cmsis-dap.cfg -f target/rp2350-rescue.cfg "$@"; }
+ocd() { "$OPENOCD" -s "$OPENOCD_SCRIPTS" -f scripts/probe.cfg -f target/rp2350-rescue.cfg "$@"; }
 
 for i in $(seq 0 $((n - 1))); do
     off=$((BASE + i * FLASH_CHUNK))

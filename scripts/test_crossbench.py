@@ -10,6 +10,7 @@ scripts/sgcc_c99_harness のローダーで QEMU（mps2-an505）に載せて同�
 確かめる。--out DIR を付けると実機へ送るバイナリを残す。
 """
 import argparse
+import hostcc
 import os
 import re
 import subprocess
@@ -166,7 +167,7 @@ def main():
         sgcc = os.path.join(td, "sgcc_host")
         # M33（m33-sgx）はホストの sgcc を 32 ビットで組む必要がある（sgx_api_t の
         # 欄の位置を offsetof で埋め込むため。docs/sgcc_manual.md 4.6 の注）
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-m32", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-DSGCC_HOST_TEST", f"-I{os.path.join(REPO, 'sdk', 'sgx', 'include')}",
             f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}", *SGCC_SRCS,
@@ -176,7 +177,7 @@ def main():
             sys.stderr.write("SGCC COMPILE FAILED:\n" + r.stderr)
             return 1
         comrun = os.path.join(td, "comrun_host")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined",
             "-I", os.path.join(REPO, "sdk", "sgx", "include"),

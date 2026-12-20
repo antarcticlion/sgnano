@@ -63,6 +63,27 @@ void userio_pio2_sm_drain_tx(unsigned sm);
 uint32_t userio_pio2_irq_flags(void);
 void userio_pio2_irq_clear(uint32_t mask);
 
+// ---- 複数 PIO 選択（2026-12-20、ABI 5.50。sgcore では PIO0〜2 のすべてが使える）----
+uint32_t userio_pio_available_mask(void); // bit0=PIO0, bit1=PIO1, bit2=PIO2
+int userio_pio_select(int pio_idx); // 0..2 を選択（負なら現在の番号を返す）
+int userio_pio_set_gpio_base(unsigned pio_idx, unsigned base); // 0 または 16
+
+// ---- MCULINK（2026-12-20、ABI 5.51）----
+struct sgx_mculink_cfg;
+struct sgx_mculink_stats;
+bool userio_pin_ok(unsigned pin);
+void userio_mculink_init(void);
+int userio_mculink_open(const struct sgx_mculink_cfg *cfg);
+int userio_mculink_close(int handle);
+int userio_mculink_poll(int handle);
+int userio_mculink_send(int handle, const void *data, uint32_t len);
+int userio_mculink_recv(int handle, void *buf, uint32_t max_len);
+int userio_mculink_state(int handle);
+int userio_mculink_mtu(int handle);
+int userio_mculink_tx_space(int handle);
+int userio_mculink_stats(int handle, struct sgx_mculink_stats *out);
+void userio_mculink_release(int owner);
+
 // いまの持ち主の番号（SGX のプログラム番号。Ruby / Python のように SGX の外で走るものは -2）
 int userio_current_owner(void);
 // プログラムが終わるとき（sgx.c の prog_cleanup、Ruby/Python の実行の終わり）に、その持ち主の PIO2 を片づける

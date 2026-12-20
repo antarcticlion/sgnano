@@ -18,8 +18,11 @@ uint32_t video_app_us_left(void);
 void usbata_bot_reset(uint8_t daddr);
 #endif
 
+#ifndef FS_CACHE_BLOCKS_MAX
+#define FS_CACHE_BLOCKS_MAX 512u
+#endif
 #define CACHE_BLOCKS_MAX                                                       \
-    512u // 2MB（PSRAM）。取れなければ半分ずつ 64（256KB）まで（2026-11-16: シェルの 2MB のヒープがあると入らなかった）
+    FS_CACHE_BLOCKS_MAX // 既定 2MB（PSRAM）。sgcore では 128（512KB）に縮小。取れなければ半分ずつ 64（256KB）まで
 static unsigned cache_n = CACHE_BLOCKS_MAX;
 #ifdef SGNANO_HOST_TEST
 static size_t fs_psram_largest(void) {
@@ -488,17 +491,17 @@ fsvol_t *fs_open(unsigned slot, unsigned msc, uint32_t part_lba, int type) {
 
 // exFAT・NTFS の 2MB のキャッシュを、使っていないときだけ返す（2026-11-09: SGX のゲームが 3200x800 の
 // 画面（2.56MB）を作るときに、PSRAM の連続した空きが足りずに黒画面になった）。開いているボリュームは閉じる
-void fs_cache_release(void) {
+bool fs_cache_release(void) {
     for (unsigned i = 0; (i < FSVOL_MAX); (i++)) {
         if ((!vols[i]))
             continue;
         if (fs_busy(vols[i]))
-            return; // 読み書きの途中: キャッシュを返さない
+            return false; // 読み書きの途中: キャッシュを返さない
         fs_close(vols[i]);
     }
     for (unsigned i = 0; (i < FSVOL_MAX); (i++))
         if (zombies[i])
-            return; // 届くのを待っている読み出しがある
+            return false; // 届くのを待っている読み出しがある
     if (cache) {
         app_free_psram(cache);
         cache = NULL;
@@ -511,6 +514,7 @@ void fs_cache_release(void) {
         app_free_psram(cache_slot);
         cache_slot = NULL;
     }
+    return true;
 }
 
 void fs_close(fsvol_t *v) {
@@ -673,6 +677,8 @@ bool fs_set_attr(fsvol_t *v, const char *path, uint8_t attr,
 }
 
 bool fs_mkdir(fsvol_t *v, const char *path, usbfat_write_done_fn done) {
+    if (usbfat_dir_too_deep(path))
+        return false;
     if ((!begin_write(v, path, false, done)))
         return false;
     v->w_size = 0;

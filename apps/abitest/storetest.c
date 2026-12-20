@@ -309,8 +309,9 @@ static void t6(void) {
           "switching to a lent page is ignored");
     check(((sgx->fb_page(1) == NULL) && (sgx->fb_page(0) != NULL)),
           "fb_page of a lent page is NULL");
-    check((sgx->set_mode(SGX_MODE_TEXT) != NULL),
-          "set_mode is refused while lent");
+    // ABI 4.3 から、断るのは FB が CLUT に変わるモード 3・4 だけ（2026-12-19 に試しを合わせた）
+    check((sgx->set_mode(SGX_MODE_TEXT_LR_C8) != NULL),
+          "set_mode 3 is refused while lent");
     check((sgx->fb_lend_spare(0, pg, 4, (&pb)) == 0), "lending twice gives 0");
     sgx->fb_return();
     check((sgx->fb_page(1) != NULL), "fb_page works again after fb_return");

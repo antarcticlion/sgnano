@@ -89,6 +89,9 @@ def main():
         with open(sed_in, "w") as f:
             f.write("hello world\n")
         check("sed_file_f", sed_bin, ["-f", sed_scr, sed_in], "", "HELLO world\n")
+        # s コマンド 60 個（実機では 1 本 48 個の確保の上限を越えて壊れていた。2026-12-18）
+        check("sed_many_commands", sed_bin,
+              [";".join(["s/a/b/", "s/b/a/"] * 30)], "a\n", "a\n")
         check("sed_missing_file", sed_bin, ["s/a/b/", os.path.join(tmp, "nope.txt")], "", None, expect_rc=1)
 
         # ---- awk tests ----
@@ -166,6 +169,12 @@ def main():
             f.write("BEGIN { total = 0 }\n{ total += $2 }\nEND { print total }\n")
         check("awk_file_f", awk_bin, ["-f", awk_scr], "a 10\nb 25\n", "35\n")
         check("awk_missing_file", awk_bin, ["{print}", os.path.join(tmp, "nope.txt")], "", None, expect_rc=1)
+        # print(...) / printf(...) の括弧つきの形（2026-12-18）と、括弧で始まる式との見分け
+        check("awk_printf_paren", awk_bin, ['BEGIN { printf("%d-%s\\n", 3, "a"); print "ok" }'], "", "3-a\nok\n")
+        check("awk_print_paren_list", awk_bin, ['BEGIN { print("x", "y") }'], "", "x y\n")
+        check("awk_print_paren_concat", awk_bin, ['BEGIN { a = "p"; b = "q"; print (a)(b) }'], "", "pq\n")
+        check("awk_print_paren_expr", awk_bin, ['BEGIN { print (1 + 2) * 3 }'], "", "9\n")
+        check("awk_printf_paren_fields", awk_bin, ['{ printf("%s|%s\\n", $2, $1) }'], "a b\nc d\n", "b|a\nd|c\n")
 
     print(f"test_sed_awk: {passed} OK, {failed} NG")
     sys.exit(0 if failed == 0 else 1)

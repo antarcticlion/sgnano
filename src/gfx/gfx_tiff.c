@@ -15,14 +15,16 @@ typedef struct {
     uint32_t n;
     bool be;
 } tif_t;
+// o はファイルに書かれた値なので、o + 2 の足し算があふれない形で確かめる
+// （2026-12-18: o が 0xFFFFFFFE 以上だと回り込んで通り、範囲の外を読んだ）
 static uint32_t rd16(const tif_t *t, uint32_t o) {
-    if (((o + 2u) > t->n))
+    if (((o > t->n) || ((t->n - o) < 2u)))
         return 0;
     return ((t->be ? (uint32_t)((t->d[o] << 8) | t->d[(o + 1)])
                    : (uint32_t)(t->d[o] | (t->d[(o + 1)] << 8))));
 }
 static uint32_t rd32(const tif_t *t, uint32_t o) {
-    if (((o + 4u) > t->n))
+    if (((o > t->n) || ((t->n - o) < 4u)))
         return 0;
     return (
         (t->be
@@ -49,8 +51,9 @@ static uint32_t tag_val(const tif_t *t, uint32_t ent, uint32_t i) {
     const uint32_t count = rd32(t, (ent + 4u)), sz = type_size(type);
     if ((i >= count))
         return 0;
+    // count * sz はあふれうるので割り算で比べる（あふれると 0 になり、項目の中から読んでいた）
     const uint32_t off =
-        ((((count * sz) <= 4u) ? (ent + 8u) : rd32(t, (ent + 8u))));
+        (((count <= (4u / sz)) ? (ent + 8u) : rd32(t, (ent + 8u))));
     const uint32_t o = ((off + (i * sz)));
     if ((type == 3))
         return rd16(t, o);
@@ -329,7 +332,7 @@ uint8_t *gfx_tiff_decode(const uint8_t *data, uint32_t size, int32_t *ow,
     tif_t t = {data, size, ((data[0] == 'M'))};
     const uint32_t ifd = rd32((&t), 4);
     const uint32_t nent = rd16((&t), ifd);
-    if (((!ifd) || (((ifd + 2u) + (nent * 12u)) > size))) {
+    if ((((!ifd) || (ifd > size)) || (((nent * 12u) + 2u) > (size - ifd)))) {
         *why = "TIFF: bad directory";
         return NULL;
     }
@@ -378,7 +381,7 @@ uint8_t *gfx_tiff_decode(const uint8_t *data, uint32_t size, int32_t *ow,
         uint32_t cnt = tag_val((&t), (tiled ? f.e_tcnt : f.e_cnt), b);
         if ((off >= size))
             continue;
-        if (((!cnt) || ((off + cnt) > size)))
+        if (((!cnt) || (cnt > (size - off)))) // off < size は上で確かめた
             cnt = ((size - off));
         tif_unpack((&f), (data + off), cnt, blk, blk_bytes, bw, bh, row_bytes);
         const uint32_t bx0 = ((tiled ? ((b % across) * tw) : 0u)),

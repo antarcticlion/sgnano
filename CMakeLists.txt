@@ -13,8 +13,8 @@ project(sgnano C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 
 # 製品版の名前とビルド ID（2026-11-17、α1 の A1/A2）。開発中は -dirty が付く。
-set(SGNANO_RELEASE_NAME "Alpha-3 Release Technology Preview 2026.12.2" CACHE STRING "product display name")
-set(SGNANO_RELEASE_ID "alpha3-2026.12.2" CACHE STRING "release ID")
+set(SGNANO_RELEASE_NAME "Alpha-4 Release Candidate 1 (2026.12)" CACHE STRING "product display name")
+set(SGNANO_RELEASE_ID "alpha4-2026.12-rc1" CACHE STRING "release ID")
 execute_process(COMMAND git rev-parse --short HEAD
                 WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
                 OUTPUT_VARIABLE SGNANO_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -84,6 +84,20 @@ if(SGNANO_USB_DEBUG)
     message(STATUS "sgnano: TinyUSB debug level = ${SGNANO_USB_DEBUG}")
 endif()
 
+# TinyUSB は pico-sdk に付いてくる 0.18.0 ではなく、差分を当てたマスターを使う（docs/BUILDING.md）。指定が無いと
+# 0.18.0 が選ばれ、midi_usb_host.c などが組めない（2026-12-18 に build/ を構成し直して起きた）。
+# 【2026-12-19 ユーザー決定】指定が無ければ、scripts/tinyusb_patch.sh と同じ ~/tinyusb-master を既定にする
+if(NOT PICO_TINYUSB_PATH AND NOT DEFINED ENV{PICO_TINYUSB_PATH})
+    if(EXISTS "$ENV{HOME}/tinyusb-master/src/tusb.h")
+        set(PICO_TINYUSB_PATH "$ENV{HOME}/tinyusb-master" CACHE PATH "TinyUSB checkout with the sgnano patch")
+    else()
+        message(FATAL_ERROR "PICO_TINYUSB_PATH is not set and ~/tinyusb-master does not exist (docs/BUILDING.md, sections 2 and 3)")
+    endif()
+endif()
+if(PICO_TINYUSB_PATH)
+    message(STATUS "sgnano: TinyUSB = ${PICO_TINYUSB_PATH}")
+endif()
+
 pico_sdk_init()
 
 add_executable(sgnano
@@ -93,6 +107,13 @@ add_executable(sgnano
     src/midi/midi.c
     src/midi/midi_usb_host.c
     src/gpio/userio.c
+    src/gpio/mculink_fw.c
+    ${CMAKE_CURRENT_LIST_DIR}/../mculink/src/core/ml_crc32.c
+    ${CMAKE_CURRENT_LIST_DIR}/../mculink/src/core/ml_ring.c
+    ${CMAKE_CURRENT_LIST_DIR}/../mculink/src/core/ml_frame.c
+    ${CMAKE_CURRENT_LIST_DIR}/../mculink/src/core/ml_link.c
+    ${CMAKE_CURRENT_LIST_DIR}/../mculink/src/ports/rp2/ml_port_rp2_pio.c
+    ${CMAKE_CURRENT_LIST_DIR}/../mculink/src/ports/rp2/ml_port_rp2_native.c
     src/mem/vmem.c
     src/mem/appmem.c
     src/filer/filer.c
@@ -125,6 +146,9 @@ add_executable(sgnano
     src/filer/fstr.c
     src/sgx/sgx.c
     src/sgx/cpu_guess.c
+    src/sgx/sgx_fmt.c
+    src/sgx/sgx_heap_fw.c
+    src/sgx/sgx_strtod.c
     src/sgx/sgx_file_select.c
     src/sgx/sgx_char_select.c
     src/ipc/ipc.c
@@ -256,6 +280,7 @@ pico_generate_pio_header(sgnano ${CMAKE_CURRENT_LIST_DIR}/src/video/vga.pio)
 pico_generate_pio_header(sgnano ${CMAKE_CURRENT_LIST_DIR}/src/audio/pt8211.pio)
 
 target_include_directories(sgnano PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
+target_include_directories(sgnano PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../mculink/include)
 target_include_directories(sgnano PRIVATE ${CMAKE_CURRENT_LIST_DIR}/third_party)   # stb/stb_image.h（gfx）
 # libwebp（2026-12-05、BSD 3 条項、third_party/libwebp/UPSTREAM.md）: C の版だけ。確保は gfx の口（PSRAM）へ。
 # コードと表は third_party の決まりでフラッシュ（ld/placement.cmake）
@@ -661,7 +686,7 @@ target_link_libraries(sgnano sgbasic_fw)
 
 # sgsh（2026-11-01）: ファイラーの x で呼ぶシェル（csh のサブセット、端末は VT220 の上位互換）。SG BASIC と同じく SGX のプログラムの段取りで走る
 # （src/sgx/sgx.c の sgx_session_start_builtin）。コードはフラッシュ（ld/placement.cmake）、メモリは PSRAM
-add_library(sgsh STATIC src/shell/sh_main.c src/shell/sh_cmds.c src/shell/sh_posix.c src/shell/sh_arc.c src/shell/sh_ipc.c src/shell/sh_edit.c src/shell/sh_term.c src/shell/sh_mem.c src/shell/sh_child.c src/shell/sh_lang.c)
+add_library(sgsh STATIC src/shell/sh_main.c src/shell/sh_cmds.c src/shell/sh_posix.c src/shell/sh_arc.c src/shell/sh_ipc.c src/shell/sh_edit.c src/shell/sh_term.c src/shell/sh_mem.c src/shell/sh_spill.c src/shell/sh_child.c src/shell/sh_lang.c)
 target_include_directories(sgsh PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/shell ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR}/sdk/sgx/include)
 target_compile_options(sgsh PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -ffunction-sections -fdata-sections)
 target_link_libraries(sgnano sgsh)
@@ -731,6 +756,7 @@ target_link_libraries(sgnano
     pico_rand
     pico_multicore
     hardware_pio
+    hardware_spi
     hardware_i2c
     hardware_adc
     hardware_dma

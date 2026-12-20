@@ -7,6 +7,7 @@
 scripts/host_cpu/run_cpm80.c と apps/lib/cpu/cpu_z80.c で実行する。
 """
 import importlib.util
+import hostcc
 import os
 import subprocess
 import sys
@@ -66,10 +67,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sgcc_z80_test_") as td:
         sgcc = os.path.join(td, "sgcc_host")
-        r = subprocess.run([
-            "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined",
-            "-DSGCC_HOST_TEST", f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
+        r = hostcc.run([
+            "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-DSGCC_HOST_TEST", f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
             *SGCC_SRCS, "-o", sgcc,
         ], capture_output=True, text=True)
         if r.returncode != 0:
@@ -77,7 +77,7 @@ def main():
             return 1
 
         runner = os.path.join(td, "run_cpm80")
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O2", "-Wall", "-Wextra", "-Werror",
             "-I", CPU_DIR, RUNNER_SRC,
             os.path.join(CPU_DIR, "cpu_z80.c"), "-o", runner,
@@ -256,7 +256,9 @@ int mix(int x) { return add(x, gdata) + gbss + sdata + msg[0]; }
                 check(len(rel) >= 3 and all(r["type"] == 2 for r in rel) and
                       all(0 <= r["offset"] < text_sz for r in rel),
                       f"z80 object: .text relocations are R_Z80_16 in range ({len(rel)})")
-                check(any(r["sym_name"] == "add" for r in rel) and
+                # -O1 / -Os は、同じファイルの関数を引数をレジスタで渡す入り口（.zf*）へ呼ぶ
+                check(any((r["sym_name"] == "add") or r["sym_name"].startswith(".zf")
+                          for r in rel) and
                       any(r["sym_name"] == "gbss" for r in rel) and
                       any(r["sym_name"] == "sdata" for r in rel),
                       "z80 object: relocations reference add/gbss/sdata")

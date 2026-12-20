@@ -16,9 +16,9 @@
 extern const sgx_api_t *sgx;
 #endif
 
-#define BTOP_HIST_LEN 44
+#define BTOP_HIST_LEN 96
 #define BTOP_MAX_TASKS 32
-#define BTOP_MAX_DRIVES 8
+#define BTOP_MAX_DRIVES 12
 
 enum {
     SORT_CPU = 0,
@@ -52,6 +52,7 @@ typedef struct {
     unsigned n_tasks;
     btop_task_row_t tasks[BTOP_MAX_TASKS];
 
+    uint32_t core0_busy_x10;
     uint32_t core1_busy_x10;
 
     // CPU 履歴リング (0..1000)
@@ -60,8 +61,9 @@ typedef struct {
     unsigned hist_pos;
     unsigned hist_cnt;
 
-    // 前回のタスク run_us（デルタ計算用）
+    // 前回のタスク run_us（デルタ計算用。SMP で同名 idle が 2 コアに居るため core も保持）
     char prev_name[BTOP_MAX_TASKS][16];
+    int8_t prev_core[BTOP_MAX_TASKS];
     uint32_t prev_run_us[BTOP_MAX_TASKS];
     unsigned prev_n;
     uint32_t prev_ms;
@@ -148,9 +150,12 @@ static void draw_spark_graph(WINDOW *w, int y0, int x0, int rows, int cols,
 }
 
 #ifndef BTOP_HOST_TEST
-static uint32_t find_prev_run(const btop_state_t *st, const char *name) {
+static uint32_t find_prev_run(const btop_state_t *st, const char *name, int8_t core, bool match_core) {
     for (unsigned i = 0; i < st->prev_n; i++) {
-        if (strncmp(st->prev_name[i], name, 16) == 0) return st->prev_run_us[i];
+        if (strncmp(st->prev_name[i], name, 16) == 0 &&
+            (!match_core || st->prev_core[i] == core)) {
+            return st->prev_run_us[i];
+        }
     }
     return 0;
 }
@@ -228,8 +233,9 @@ static void sample_system(btop_state_t *st) {
     st->tasks[2].info.switches = 300 + tick * 2;
     st->tasks[2].cpu_pct_x10 = 120;
 
+    st->core0_busy_x10 = st->core.busy_pct_x10;
     st->core1_busy_x10 = 300;
-    st->hist_c0[st->hist_pos] = (uint16_t)st->core.busy_pct_x10;
+    st->hist_c0[st->hist_pos] = (uint16_t)st->core0_busy_x10;
     st->hist_c1[st->hist_pos] = (uint16_t)st->core1_busy_x10;
     st->hist_pos = (st->hist_pos + 1u) % BTOP_HIST_LEN;
     if (st->hist_cnt < BTOP_HIST_LEN) st->hist_cnt++;
@@ -270,14 +276,26 @@ static void sample_system(btop_state_t *st) {
 
     uint64_t total_delta = 0;
     uint64_t busy_delta = 0;
+    uint64_t idle_delta_c0 = 0;
+    uint64_t idle_delta_c1 = 0;
+    bool has_idle_c0 = false;
+    bool has_idle_c1 = false;
     uint32_t deltas[BTOP_MAX_TASKS];
     for (unsigned i = 0; i < nt; i++) {
-        uint32_t prev = find_prev_run(st, raw[i].name);
+        bool is_idle = (strcmp(raw[i].name, "idle") == 0 || strcmp(raw[i].name, "IDLE") == 0);
+        uint32_t prev = find_prev_run(st, raw[i].name, raw[i].core, is_idle);
         uint32_t d = (st->prev_n > 0u && raw[i].run_us >= prev) ? (raw[i].run_us - prev) : 0u;
         deltas[i] = d;
         total_delta += d;
-        bool is_idle = (strcmp(raw[i].name, "idle") == 0 || strcmp(raw[i].name, "IDLE") == 0);
-        if (!is_idle) busy_delta += d;
+        if (!is_idle) {
+            busy_delta += d;
+        } else if (raw[i].core == 0) {
+            has_idle_c0 = true;
+            idle_delta_c0 += d;
+        } else {
+            has_idle_c1 = true;
+            idle_delta_c1 += d;
+        }
     }
 
     uint64_t denom = total_delta > 0u ? total_delta : (uint64_t)dt_us;
@@ -291,19 +309,31 @@ static void sample_system(btop_state_t *st) {
             st->tasks[i].cpu_pct_x10 = 0u;
         }
         memcpy(st->prev_name[i], raw[i].name, 16);
+        st->prev_core[i] = raw[i].core;
         st->prev_run_us[i] = raw[i].run_us;
     }
     st->prev_n = nt;
     st->prev_ms = now_ms;
 
-    if (denom > 0u) {
-        uint64_t c1 = busy_delta * 1000ull / denom;
-        st->core1_busy_x10 = (c1 > 1000ull) ? 1000u : (uint32_t)c1;
+    if (has_idle_c0 && has_idle_c1 && dt_us > 0u) {
+        // SMP (sgcore): Core 0 / Core 1 それぞれの idle タスク稼働時間から各コア負荷を算出
+        uint64_t per_core_us = (total_delta > 0u) ? (total_delta / 2ull) : (uint64_t)dt_us;
+        if (per_core_us == 0u) per_core_us = (uint64_t)dt_us;
+        uint64_t i0 = (idle_delta_c0 > per_core_us) ? per_core_us : idle_delta_c0;
+        uint64_t i1 = (idle_delta_c1 > per_core_us) ? per_core_us : idle_delta_c1;
+        st->core0_busy_x10 = (uint32_t)(((per_core_us - i0) * 1000ull) / per_core_us);
+        st->core1_busy_x10 = (uint32_t)(((per_core_us - i1) * 1000ull) / per_core_us);
     } else {
-        st->core1_busy_x10 = 0u;
+        st->core0_busy_x10 = (st->core.busy_pct_x10 > 1000u) ? 1000u : st->core.busy_pct_x10;
+        if (denom > 0u) {
+            uint64_t c1 = busy_delta * 1000ull / denom;
+            st->core1_busy_x10 = (c1 > 1000ull) ? 1000u : (uint32_t)c1;
+        } else {
+            st->core1_busy_x10 = 0u;
+        }
     }
 
-    st->hist_c0[st->hist_pos] = (uint16_t)(st->core.busy_pct_x10 > 1000u ? 1000u : st->core.busy_pct_x10);
+    st->hist_c0[st->hist_pos] = (uint16_t)st->core0_busy_x10;
     st->hist_c1[st->hist_pos] = (uint16_t)st->core1_busy_x10;
     st->hist_pos = (st->hist_pos + 1u) % BTOP_HIST_LEN;
     if (st->hist_cnt < BTOP_HIST_LEN) st->hist_cnt++;
@@ -377,37 +407,59 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
     mvprintw(0, maxx - 16, "sort:%-5s %s", k_sort_names[g_sort_mode], g_sort_rev ? "ASC " : "DESC");
     attrset(A_NORMAL);
 
-    // 2. CPU パネル
+    // 2. CPU パネル（画面幅 maxx に合わせてグラフとゲージを動的拡張）
+    int cpu_w = getmaxx(w_cpu);
+    int stats_w = (cpu_w >= 100) ? 38 : 32;
+    int stats_x = cpu_w - stats_w - 1;
+    if (stats_x < 46) {
+        stats_x = 46;
+        stats_w = cpu_w - stats_x - 1;
+    }
+    int graph_avail = stats_x - 3; // 左マージン 1 + 中央隙間 2
+    int g_cols = graph_avail / 2;
+    if (g_cols > BTOP_HIST_LEN) g_cols = BTOP_HIST_LEN;
+    if (g_cols < 8) g_cols = 8;
+    int g1_x = 1 + g_cols + 2;
+    int bar_w = stats_w - 11;
+    if (bar_w < 6) bar_w = 6;
+
     werase(w_cpu);
     wattrset(w_cpu, COLOR_PAIR(5));
     sg_box_lines(w_cpu);
     wattrset(w_cpu, COLOR_PAIR(5) | A_BOLD);
-    mvwaddstr(w_cpu, 0, 1, " CPU (Core0:VGA/Render  Core1:RTOS) ");
+    mvwaddstr(w_cpu, 0, 1, " CPU (Core0 & Core1) ");
 
-    // 左半分: Core 0 & Core 1 履歴グラフ
-    draw_spark_graph(w_cpu, 1, 1, 5, BTOP_HIST_LEN, st->hist_c0, st->hist_pos, st->hist_cnt, 5);
-    wattrset(w_cpu, COLOR_PAIR(8));
-    mvwaddstr(w_cpu, 6, 1, "Core0 history (cyan)");
+    // 左半分: Core 0 (シアン) & Core 1 (緑) 並列履歴グラフ
+    draw_spark_graph(w_cpu, 1, 1, 5, g_cols, st->hist_c0, st->hist_pos, st->hist_cnt, 5);
+    draw_spark_graph(w_cpu, 1, g1_x, 5, g_cols, st->hist_c1, st->hist_pos, st->hist_cnt, 4);
+    wattrset(w_cpu, COLOR_PAIR(5));
+    mvwprintw(w_cpu, 6, 1, "%-*.*s", g_cols, g_cols, "Core0 history (cyan)");
+    wattrset(w_cpu, COLOR_PAIR(4));
+    mvwprintw(w_cpu, 6, g1_x, "%-*.*s", g_cols, g_cols, "Core1 history (green)");
 
     // 右半分: 数値 & ゲージ
     wattrset(w_cpu, A_NORMAL);
-    mvwprintw(w_cpu, 1, 47, "C0:%3u.%u%%", st->core.busy_pct_x10 / 10u, st->core.busy_pct_x10 % 10u);
-    draw_bar(w_cpu, 1, 57, 21, st->core.busy_pct_x10);
+    mvwprintw(w_cpu, 1, stats_x, "C0:%3u.%u%%", st->core0_busy_x10 / 10u, st->core0_busy_x10 % 10u);
+    draw_bar(w_cpu, 1, stats_x + 10, bar_w, st->core0_busy_x10);
 
-    mvwprintw(w_cpu, 2, 47, "C1:%3u.%u%%", st->core1_busy_x10 / 10u, st->core1_busy_x10 % 10u);
-    draw_bar(w_cpu, 2, 57, 21, st->core1_busy_x10);
+    mvwprintw(w_cpu, 2, stats_x, "C1:%3u.%u%%", st->core1_busy_x10 / 10u, st->core1_busy_x10 % 10u);
+    draw_bar(w_cpu, 2, stats_x + 10, bar_w, st->core1_busy_x10);
 
-    mvwprintw(w_cpu, 3, 47, "FB:%3u.%u%%", st->wait_pct_x10 / 10u, st->wait_pct_x10 % 10u);
-    draw_bar(w_cpu, 3, 57, 21, st->wait_pct_x10);
+    mvwprintw(w_cpu, 3, stats_x, "FB:%3u.%u%%", st->wait_pct_x10 / 10u, st->wait_pct_x10 % 10u);
+    draw_bar(w_cpu, 3, stats_x + 10, bar_w, st->wait_pct_x10);
 
     wattrset(w_cpu, COLOR_PAIR(2));
-    mvwprintw(w_cpu, 4, 47, "Pairs : C0=%-4u C1=%-4u", st->core.pairs[0], st->core.pairs[1]);
-    mvwprintw(w_cpu, 5, 47, "MaxUs : C0=%-4u C1=%-4u", st->core.pair_max_us[0], st->core.pair_max_us[1]);
-    mvwprintw(w_cpu, 6, 47, "MinRdy: %-3u  USB:%u Pad:%u",
+    mvwprintw(w_cpu, 4, stats_x, "Pairs : C0=%-4u C1=%-4u", st->core.pairs[0], st->core.pairs[1]);
+    mvwprintw(w_cpu, 5, stats_x, "MaxUs : C0=%-4u C1=%-4u", st->core.pair_max_us[0], st->core.pair_max_us[1]);
+    mvwprintw(w_cpu, 6, stats_x, "MinRdy: %-3u  USB:%u Pad:%u",
               st->core.min_ready, st->sys.usb_devices, st->sys.pads);
     wattrset(w_cpu, A_NORMAL);
 
     // 3. MEM パネル
+    int mem_w = getmaxx(w_mem);
+    int mem_bar_w = mem_w - 3;
+    if (mem_bar_w < 10) mem_bar_w = 10;
+
     werase(w_mem);
     wattrset(w_mem, COLOR_PAIR(4));
     sg_box_lines(w_mem);
@@ -426,7 +478,7 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
     fmt_bytes(sram_used, b1, sizeof(b1));
     fmt_bytes(st->mem.sram_total, b2, sizeof(b2));
     mvwprintw(w_mem, 1, 1, "SRAM  %5s/%-5s %2u.%u%%", b1, b2, sram_pct / 10u, sram_pct % 10u);
-    draw_bar(w_mem, 2, 1, 37, sram_pct);
+    draw_bar(w_mem, 2, 1, mem_bar_w, sram_pct);
     fmt_bytes(st->mem.sram_largest, b1, sizeof(b1));
     fmt_bytes(st->mem.app_sram_bytes, b2, sizeof(b2));
     wattrset(w_mem, COLOR_PAIR(8));
@@ -436,13 +488,13 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
     fmt_bytes(psram_used, b1, sizeof(b1));
     fmt_bytes(st->mem.psram_total, b2, sizeof(b2));
     mvwprintw(w_mem, 4, 1, "PSRAM %5s/%-5s %2u.%u%%", b1, b2, psram_pct / 10u, psram_pct % 10u);
-    draw_bar(w_mem, 5, 1, 37, psram_pct);
+    draw_bar(w_mem, 5, 1, mem_bar_w, psram_pct);
     fmt_bytes(st->mem.psram_largest, b1, sizeof(b1));
     fmt_bytes(st->mem.app_psram_bytes, b2, sizeof(b2));
     wattrset(w_mem, COLOR_PAIR(8));
     mvwprintw(w_mem, 6, 1, " max:%-6s app:%-6s", b1, b2);
 
-    if (st->mem.shell_heap_total > 0u) {
+    if (st->mem.shell_heap_total > 0u && getmaxy(w_mem) >= 9) {
         uint32_t sh_used = st->mem.shell_heap_total - st->mem.shell_heap_free;
         fmt_bytes(sh_used, b1, sizeof(b1));
         fmt_bytes(st->mem.shell_heap_total, b2, sizeof(b2));
@@ -452,6 +504,10 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
     wattrset(w_mem, A_NORMAL);
 
     // 4. DISK パネル
+    int disk_w = getmaxx(w_disk);
+    int disk_bar_w = disk_w - 27;
+    if (disk_bar_w < 8) disk_bar_w = 8;
+
     werase(w_disk);
     wattrset(w_disk, COLOR_PAIR(6));
     sg_box_lines(w_disk);
@@ -473,13 +529,14 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
             mvwprintw(w_disk, 1 + (int)i, 1, "%c:", d->letter);
             wattrset(w_disk, A_NORMAL);
             mvwprintw(w_disk, 1 + (int)i, 4, "%-5.5s", d->fs_name[0] ? d->fs_name : "FS");
-            draw_bar(w_disk, 1 + (int)i, 10, 13, pct);
-            mvwprintw(w_disk, 1 + (int)i, 24, "%2u%% %6s free", pct / 10u, b1);
+            draw_bar(w_disk, 1 + (int)i, 10, disk_bar_w, pct);
+            mvwprintw(w_disk, 1 + (int)i, 11 + disk_bar_w, "%2u%% %6s free", pct / 10u, b1);
         }
     }
     wattrset(w_disk, A_NORMAL);
 
     // 5. PROC パネル
+    int proc_w = getmaxx(w_proc);
     werase(w_proc);
     wattrset(w_proc, COLOR_PAIR(3));
     sg_box_lines(w_proc);
@@ -487,7 +544,8 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
     mvwprintw(w_proc, 0, 1, " TASKS (%u) ", st->n_tasks);
 
     wattrset(w_proc, COLOR_PAIR(1) | A_UNDERLINE);
-    mvwprintw(w_proc, 1, 1, "CORE NAME             ST PRIO   STACK FREE/SIZE     CPU%%      SWITCHES      ");
+    mvwhline(w_proc, 1, 1, ' ', proc_w - 2);
+    mvwprintw(w_proc, 1, 1, "CORE NAME             ST PRIO   STACK FREE/SIZE     CPU%%      SWITCHES");
     wattrset(w_proc, A_NORMAL);
 
     int list_h = getmaxy(w_proc) - 3;
@@ -500,6 +558,7 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
         bool is_sel = (idx == sel_idx);
         if (is_sel) {
             wattrset(w_proc, COLOR_PAIR(1) | A_REVERSE);
+            mvwhline(w_proc, 2 + row, 1, ' ', proc_w - 2);
         } else if (t->current) {
             wattrset(w_proc, COLOR_PAIR(4) | A_BOLD);
         } else if (t->stack_size > 0u && t->stack_unused < 512u) {
@@ -507,7 +566,7 @@ static void render_btop(WINDOW *w_cpu, WINDOW *w_mem, WINDOW *w_disk, WINDOW *w_
         } else {
             wattrset(w_proc, A_NORMAL);
         }
-        mvwprintw(w_proc, 2 + row, 1, " C%u  %-16.16s  %c %2u/%-2u  %6u / %-6u  %3u.%u%%  %10u   ",
+        mvwprintw(w_proc, 2 + row, 1, " C%u  %-16.16s  %c %2u/%-2u  %6u / %-6u  %3u.%u%%  %10u",
                   t->core, t->name, state_char(t), t->prio, t->base_prio,
                   t->stack_unused, t->stack_size,
                   tr->cpu_pct_x10 / 10u, tr->cpu_pct_x10 % 10u,
@@ -556,14 +615,15 @@ static int run_btop(bool selftest) {
     int maxx = COLS;
     if (maxx < 80) maxx = 80;
     int cpu_h = 8;
-    int mid_h = (maxy >= 28) ? 8 : 7;
+    int mid_h = (maxy >= 32) ? 9 : ((maxy >= 28) ? 8 : 7);
     int proc_y = 1 + cpu_h + mid_h;
     int proc_h = maxy - 1 - proc_y;
     if (proc_h < 5) proc_h = 5;
 
+    int mem_w = maxx / 2;
     WINDOW *w_cpu  = newwin(cpu_h, maxx, 1, 0);
-    WINDOW *w_mem  = newwin(mid_h, 40, 1 + cpu_h, 0);
-    WINDOW *w_disk = newwin(mid_h, maxx - 40, 1 + cpu_h, 40);
+    WINDOW *w_mem  = newwin(mid_h, mem_w, 1 + cpu_h, 0);
+    WINDOW *w_disk = newwin(mid_h, maxx - mem_w, 1 + cpu_h, mem_w);
     WINDOW *w_proc = newwin(proc_h, maxx, proc_y, 0);
     if (!w_cpu || !w_mem || !w_disk || !w_proc) {
         if (w_cpu) delwin(w_cpu);

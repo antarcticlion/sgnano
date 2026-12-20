@@ -19,4 +19,8 @@ enum {
 // Human68k .X）を返す。当てはまらなければ UNKNOWN。
 int cpu_guess_binary(const uint8_t *data, uint32_t len);
 
+// 同じ判定を、人が読む「CPU と形式」の名前で返す（例 "x86 DOS"、
+// "68000 Human68k"）。当てはまらなければ NULL（2026-12-19）
+const char *cpu_guess_format(const uint8_t *data, uint32_t len);
+
 #endif

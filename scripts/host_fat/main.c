@@ -51,8 +51,16 @@ bool tuh_msc_write10(uint8_t d, uint8_t l, void const *b, uint32_t lba, uint16_t
 
 #ifdef HOST_SYSDISK
 #include "storage/sysdisk.h"
+#ifdef SGNANO_SYSDISK_DYNAMIC
+static uint8_t *flashmem;
+static uint32_t *flash_erases;
+static uint32_t flashmem_bytes;
+#else
 static uint8_t flashmem[SYSDISK_BYTES];
-static uint32_t flash_erases[SYSDISK_BYTES / SYSDISK_BLOCK], flash_bad;
+static uint32_t flash_erases[SYSDISK_BYTES / SYSDISK_BLOCK];
+#define flashmem_bytes SYSDISK_BYTES
+#endif
+static uint32_t flash_bad;
 const uint8_t *sysdisk_flash_map(uint32_t off) { return flashmem + off; }
 void sysdisk_flash_read(uint32_t off, uint8_t *dst, uint32_t n) { memcpy(dst, flashmem + off, n); }
 void sysdisk_flash_erase_block(uint32_t off) { memset(flashmem + off, 0xFF, SYSDISK_BLOCK); flash_erases[off / SYSDISK_BLOCK]++; }
@@ -155,9 +163,18 @@ int main(int argc, char **argv) {
     const char *flash_path = NULL;
     if (!strcmp(argv[1], "-S") && argc >= 3) {
         sys_mode = true; flash_path = argv[2];
-        memset(flashmem, 0xFF, sizeof flashmem);
+#ifdef SGNANO_SYSDISK_DYNAMIC
+        const char *env_sz = getenv("SYSDISK_TEST_BYTES");
+        uint32_t req = env_sz ? (uint32_t)strtoul(env_sz, NULL, 0) : (15u * 1024u * 1024u);
+        sysdisk_configure(0x00100000u, req);
+        flashmem_bytes = SYSDISK_BYTES;
+        flashmem = malloc(flashmem_bytes);
+        flash_erases = calloc(flashmem_bytes / SYSDISK_BLOCK, sizeof(uint32_t));
+        if (!flashmem || !flash_erases) { fprintf(stderr, "oom\n"); return 2; }
+#endif
+        memset(flashmem, 0xFF, flashmem_bytes);
         FILE *f = fopen(flash_path, "rb");
-        if (f) { if (fread(flashmem, 1, sizeof flashmem, f) != sizeof flashmem) { fprintf(stderr, "short flash image\n"); return 2; } fclose(f); }
+        if (f) { if (fread(flashmem, 1, flashmem_bytes, f) != flashmem_bytes) { fprintf(stderr, "short flash image\n"); return 2; } fclose(f); }
         sysdisk_init();
         if (!sysdisk_ready()) { fprintf(stderr, "sysdisk did not get ready\n"); return 1; }
         usbfat_use_msc(USBFAT_SYS);
@@ -416,12 +433,12 @@ int main(int argc, char **argv) {
 #ifdef HOST_SYSDISK
     if (sys_mode) {
         uint32_t maxe = 0, tot = 0;
-        for (unsigned b = 0; b < SYSDISK_BYTES / SYSDISK_BLOCK; b++) { tot += flash_erases[b]; if (flash_erases[b] > maxe) maxe = flash_erases[b]; }
+        for (unsigned b = 0; b < flashmem_bytes / SYSDISK_BLOCK; b++) { tot += flash_erases[b]; if (flash_erases[b] > maxe) maxe = flash_erases[b]; }
         printf("SYSSTATS erases %u programs %u skipped %u formats %u fails %u bad %u max_block_erases %u\n", (unsigned)tot,
                (unsigned)sysdisk_stats.programs, (unsigned)sysdisk_stats.skipped, (unsigned)sysdisk_stats.formats, (unsigned)sysdisk_stats.fails,
                (unsigned)flash_bad, (unsigned)maxe);
         FILE *f = fopen(flash_path, "wb");
-        if (!f || fwrite(flashmem, 1, sizeof flashmem, f) != sizeof flashmem) return 2;
+        if (!f || fwrite(flashmem, 1, flashmem_bytes, f) != flashmem_bytes) return 2;
         fclose(f);
         if (flash_bad) rc = 1;
         return rc;

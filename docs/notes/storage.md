@@ -1782,3 +1782,54 @@ INQUIRY・TOC のデータ段が返らない。BOT のリセット（立て直�
   - **更新後の S: の空き**: `df S:` で `1K-blocks 4084 / Used 3012 / Avail 1072 / Use% 74%`（268 クラスタ、1,097,728 B、約 1.0 MiB）。インストーラ表示の 460 クラスタから 192 クラスタ減と一致。
   - 更新後 `echo hello | grep hello`・`echo hi | awk '{print $1}'`・`echo $PATH`・`which sgcc` が動作。
 - **試験の注意**: インストーラの実行中・直前に ZMODEM（`zm.py` の get/put）で画面撮影やログ取得をすると、ZMODEM の終端の余分な入力がキーとして解釈され、`install.rb`/`restore.rb` が途中で止まる（削除だけ進み書き込みが終わらないことがある）。インストーラの連続試験では ZMODEM を挟まず、画面は `screen()`、ログの取得は全インストーラ実行の後にまとめて行う。止まった場合は `restore.rb` で戻せること（`SYSFSCK bad=0`）を確認した。
+
+## 2026-12-18 S: の bin / sbin を小文字表示に（ユーザー指示）
+
+- **ユーザー指示**: 実機の `S:` の `BIN` / `SBIN` を小文字にし、環境変数 `PATH` も小文字にする。
+- **原因**: `src/storage/sysdisk.c` の `format_block(2)` はルートに `BIN        ` / `SBIN       ` の
+  8.3 短い名前だけを書いていた。FAT の 8.3 表示は大文字になるため、`usbfat` の一覧では大文字に
+  見えていた。`sysdisk_cmd_dirs[]` と `sysdisk_protected()` は以前から小文字 `"bin"` / `"sbin"` を
+  使い、照合は大文字小文字を無視していた。`PATH` の既定値も `src/shell/sh_main.c` で
+  すでに `S:/bin;S:/sbin;A:/bin`（小文字）だった。
+- **直し**:
+  - `format_block(2)` で `bin` / `sbin` の前に長い名前（LFN）の `bin` / `sbin` を付ける
+    （`lfn_entries(sysdisk_cmd_dirs[i], sfn)`。短い名前と属性・クラスタ番号は従来どおり）。
+  - 起動時（`sysdisk_init`）に `root_cmd_dirs_lower()` を呼び、既存 S: のルートディレクトリ
+    （ブロック 2）を読み直し、LFN の付いていない旧 `BIN` / `SBIN` の前に LFN を足して
+    書き戻す。データクラスタには触れず、ルートが 128 項目を超える場合は書き換えない。
+    `migrate_2m()` のあとも同じ処理を通す。
+  - 変更後に建て直したファームの生像は、スタイル修正（コメント折り返しと括弧だけ）の前後で
+    SHA-256 が一致することを確認（`8438a61f56037804ece919b3347494eec35da55696075d16aed929507700caa0`）。
+- **ホスト試験**: `scripts/test_sysdisk.py` を更新（新規フォーマットの `LT /` が `bin` / `sbin` を
+  小文字で返し `BIN` / `SBIN` が無いこと、旧形式のルートへ LFN を外したイメージを起動時に
+  移行して小文字へ戻り既存ファイルが読めること、`fsck.fat` が通ること）→ **OK**。
+  `scripts/test_sh.py` 68 scenes 0 NG。`scripts/check_style.py src/storage/sysdisk.c` の新規行は 0 件。
+- **実機**: 書き込み前に S: の 4MB を `/tmp/opencode/s_backup_2026-12-18.bin` へ退避しておいた
+  （リポジトリ外）。`scripts/flash_swd.sh` は一括消去がタイムアウトしたため `scripts/flash_chunks.sh`
+  で 39 チャンク書き込み（全チャンク検証 OK、`flash_swd.sh --reset` による一括書き込みは不可）。
+  `scripts/check_cores.sh` = `ok`。起動後 `LIST S:/` は `bin` / `sbin` を小文字で返し、
+  `STAT S:/bin`・`STAT S:/sbin` も `bin`・`sbin`。`SYSFSCK CHECK files=87 dirs=8 size_fixed=0
+  freed=0 cross=0 bad=0 fat2=0`。`echo $PATH` = `S:/bin;S:/sbin;A:/bin`（小文字）を確認。
+  実機で `S:/bin/iconv.sgx` も読みられることを確認した。
+- **操作ミスと片づけ**: 起動直後の「お知らせ」窓が残っていた状態でシェルを開こうとして
+  キーを送ってしまい、`S:/ame -a`（0 バイト）が作られエディタが開いた。保存せずに F10 → N で
+  閉じ、`DEL S:/ame -a` で削除、改めてシェルを開いて iconv の実機試験（`docs/notes/iconv.md`）
+  を行い、`SYSFSCK bad=0` を再確認した。
+- **【追記 2026-12-18 ユーザー指示】iconv.sgx を A:/bin へ移設**: `S:/bin/iconv.sgx` を
+  `A:/bin/iconv.sgx`（62,104 B）へ移し、S: 側は削除した。`LIST A:/bin` に `iconv.sgx` があり、
+  `SYSFSCK CHECK files=84 dirs=5 size_fixed=0 freed=0 cross=0 bad=0 fat2=0`。
+  全言語対応（他の文字コードの追加）は別エージェントに引き継ぐ。
+
+- **【追記 2026-12-18 ユーザー指示】S:/man 以下を削除、マニュアルページは外部ドライブへ**:
+  将来全言語分を S: に置くと容量が厳しくなるため、マニュアルページ（`man.7z`）は S: に置かず
+  外部ドライブ（例 `A:/man/`）に置く方針にした。実機の `S:/man/en/man.7z`・`S:/man/ja/man.7z` と
+  フォルダを削除（`SYSFSCK CHECK files=85 dirs=5 bad=0`）。`resources/man/{en,ja}/iconv.1` は
+  追加済みだが、実機の外部ドライブの `man.7z` は次の更新時に作り直す。
+
+## 2026-12-19: フォルダの深さの上限を 31 段に揃えた
+
+exFAT に 35 段のフォルダを作れるのに、シェルの `>` などは 32 段目以降にファイルを書けなかった。原因は exFAT ではなく、シェルが
+パスを 32 段まで（ファイルの名前も 1 段）しか解かないこと。`mkdir` は別のプログラムなのでこの制限を通らなかった。ユーザー決定で、
+作る側を「中にファイルを置ける深さ」に揃えた: `USBFAT_DIR_DEPTH_MAX`（31、`src/input/usbfat.h`）を FAT・exFAT・NTFS の
+フォルダの作成がどれも見る。3 言語・SGX・シェル・遠隔の MKDIR は `Invalid path`、ファイラーの作成とコピーは「パスが長すぎます」。
+もうある深いフォルダは今までどおり開ける。

@@ -10,7 +10,7 @@ OPENOCD=${OPENOCD:-$HOME/Project/openocd/src/openocd}
 OPENOCD_SCRIPTS=${OPENOCD_SCRIPTS:-$HOME/Project/openocd/tcl}
 TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT
-"$OPENOCD" -s "$OPENOCD_SCRIPTS" -f interface/cmsis-dap.cfg -f target/rp2350.cfg -c "adapter speed 5000" -c init \
+"$OPENOCD" -s "$OPENOCD_SCRIPTS" -f scripts/probe.cfg -f target/rp2350.cfg -c "adapter speed 5000" -c init \
   -c "for {set i 0} {\$i < $N} {incr i} { echo [rp2350.cm$CORE mdw 0xE000101C] }" \
   -c "rp2350.cm0 mww 0xE000EDF0 0xA05F0000" -c "rp2350.cm1 mww 0xE000EDF0 0xA05F0000" -c exit 2>&1 \
   | awk '/^0xe000101c/{print $2}' > "$TMP"

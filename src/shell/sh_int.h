@@ -11,11 +11,19 @@ typedef struct {
     const char *in;
     uint32_t in_n, in_pos;
     bool in_eof;
+    // パイプの大きな入力（sh_spill.c）。in は in_win の窓で、尽きたら sh_in_more
+    sbuf_t *in_more;
+    char *in_win;
+    uint32_t in_part;
     sbuf_t *out, *err;
     // NULL でないときは端末の代わりにここへ流す（Kernel#system の一時的な文脈。2026-11-03）
     void (*out_cb)(void *user, const char *s, uint32_t n, bool err);
     void *out_user;
 } io_t;
+
+void sh_in_pipe(io_t *io, sbuf_t *b); // b（パイプの受け渡し）を入力にする
+bool sh_in_more(io_t *io);            // in を読み切った。続きがあれば入れ替える
+void sh_in_close(io_t *io);
 
 void io_write(io_t *io, const char *s, uint32_t n);
 void io_ewrite(io_t *io, const char *s,

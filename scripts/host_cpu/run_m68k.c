@@ -34,15 +34,17 @@ static uint32_t get_be32(const uint8_t *p) {
 int main(int argc, char **argv) {
     uint64_t max_cycles = 500000000ull;
     const char *path = NULL;
+    int guest_start = argc;
     for (int i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "--max-cycles=", 13) == 0) {
+        if (!path && strncmp(argv[i], "--max-cycles=", 13) == 0) {
             max_cycles = strtoull(argv[i] + 13, NULL, 0);
-        } else {
+        } else if (!path) {
             path = argv[i];
+            guest_start = i + 1;
         }
     }
     if (!path) {
-        fprintf(stderr, "usage: run_m68k [--max-cycles=N] file.bin\n");
+        fprintf(stderr, "usage: run_m68k [--max-cycles=N] file.bin [args...]\n");
         return 2;
     }
     FILE *f = fopen(path, "rb");
@@ -59,6 +61,14 @@ int main(int argc, char **argv) {
     }
     memset(mem, 0, sizeof mem);
     memcpy(mem, img, n);
+    // フラット画像のコマンド行（スタックより上の空き、NUL 終端）を A5 で渡す
+    unsigned clen = 0u;
+    for (int i = guest_start; i < argc && clen < 250u; i++) {
+        if (clen > 0u && clen < 250u) mem[0x000FFE00u + clen++] = ' ';
+        for (const char *p = argv[i]; *p && clen < 250u; p++)
+            mem[0x000FFE00u + clen++] = (uint8_t)*p;
+    }
+    mem[0x000FFE00u + clen] = 0u;
 
     uint32_t trap_pc = get_be32(mem + 0x00BCu);
     uint32_t init_ssp = get_be32(mem);
@@ -72,6 +82,7 @@ int main(int argc, char **argv) {
     cpu68000_t cpu;
     cpu68000_init(&cpu, rd, wr, NULL);
     cpu68000_reset(&cpu);
+    cpu.a[5] = 0x000FFE00u;
 
     int exit_code = 0;
     uint64_t total = 0;

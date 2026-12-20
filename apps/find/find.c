@@ -25,8 +25,10 @@ static void f_err(const char *s) { fputs(s, stderr); }
 static bool f_stop(void) { return false; }
 #else
 extern const sgx_api_t *sgx;
-static void *f_alloc(uint32_t n) { return sgx->psram_alloc(n ? n : 1u, 4u); }
-static void f_free(void *p) { if (p) sgx->psram_free(p); }
+// 確保は SDK の malloc（大きな塊を psram_alloc で取って中で配る）。psram_alloc を 1 つずつ呼ぶと、
+// ファームが 1 本のプログラムに持たせる確保の数（48）を超え、途中で NULL になった（2026-12-18）
+static void *f_alloc(uint32_t n) { return malloc(n ? n : 1u); }
+static void f_free(void *p) { free(p); }
 static void f_out(const char *s) { sgx->term_write(s, (uint32_t)strlen(s)); }
 static void f_err(const char *s) {
     if (sgx->term_write_err) sgx->term_write_err(s, (uint32_t)strlen(s));
@@ -334,14 +336,16 @@ static int run_find(int argc, char **argv) {
     ctx.maxdepth = -1;
     ctx.mindepth = 0;
 
-    const char *roots[32];
+    // 探し始めるフォルダは引数の頭に並んでいる（以前は 32 個で黙って打ち切っていた）
+    static const char *const here[1] = {"."};
+    const char *const *roots = (const char *const *)(argv + 1);
     unsigned nroots = 0;
     int i = 1;
     while (i < argc && argv[i][0] != '-' && strcmp(argv[i], "!") != 0) {
-        if (nroots < 32) roots[nroots++] = argv[i];
+        nroots++;
         i++;
     }
-    if (nroots == 0) roots[nroots++] = ".";
+    if (nroots == 0) { roots = here; nroots = 1; }
 
     bool neg_next = false;
     while (i < argc) {

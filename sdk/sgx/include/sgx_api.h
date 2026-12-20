@@ -20,7 +20,10 @@
 
 #define SGX_ABI_MAJOR 5
 #define SGX_ABI_MINOR                                                          \
-    47 // 5.47（2026-12-15、α4）: cpu_guess に 68000 を追加
+    51 // 5.51（2026-12-20、α4）: MCULINK リンク層・RP2 PIO/SPI ポート・ループバック（mculink_*）
+        // 5.50（2026-12-20、α4）: 複数 PIO（PIO0〜2）選択と GPIOBASE 設定（pio_available_mask / pio_select / pio_set_gpio_base）
+        // 5.49（2026-12-19、α4）: double_funcs の表の続きに C の関数（sgx_cfuncs.inc）。5.48 = strtod / strtof
+        // 5.47（2026-12-15、α4）: cpu_guess に 68000 を追加
         // 5.46（2026-12-15、α4）: cpu_guess に Z80（CP/M-80 の .COM）を追加
         // 5.45（2026-12-15、α4）: プログラムバイナリの CPU 判別（cpu_guess）
         // 5.44（2026-12-14、α4）: ドライブの総容量・空き容量・FS 種別（drive_stat）
@@ -572,6 +575,65 @@ typedef struct {
     char vendor[9], product[17];
     uint32_t mb;
 } sgx_storage_t;
+
+// ---- MCULINK（ABI 5.51、2026-12-20）----
+enum {
+    SGX_ML_TRANSPORT_LOOPBACK = 0, // メモリ内ループバック（peer_handle < 0 で自己、>= 0 で対向）
+    SGX_ML_TRANSPORT_RP2_PIO = 1,  // RP2350 PIO + DMA（SPI X1..X16 / DVP8）
+    SGX_ML_TRANSPORT_RP2_SPI = 2,  // RP2350 ネイティブ SPI + DMA（SPI X1、8/16bit）
+};
+enum {
+    SGX_ML_IF_SPI_X1 = 1,
+    SGX_ML_IF_SPI_X2 = 2,
+    SGX_ML_IF_SPI_X4 = 4,
+    SGX_ML_IF_SPI_X8 = 8,
+    SGX_ML_IF_SPI_X16 = 16,
+    SGX_ML_IF_DVP8 = 0x108,
+};
+#define SGX_ML_F_TX_REVERSE (1u << 0) // 送信データ線の並びを逆順にする
+#define SGX_ML_F_RX_REVERSE (1u << 1) // 受信データ線の並びを逆順にする
+#define SGX_ML_F_TX_ONLY    (1u << 2) // 送信側のみ初期化（受信ドライバなし）
+#define SGX_ML_F_RX_ONLY    (1u << 3) // 受信側のみ初期化（送信ドライバなし）
+enum {
+    SGX_ML_STATE_STOPPED = 0,
+    SGX_ML_STATE_HANDSHAKE = 1,
+    SGX_ML_STATE_UP = 2,
+};
+typedef struct sgx_mculink_cfg {
+    uint8_t transport;     // SGX_ML_TRANSPORT_*
+    uint8_t tx_unit;       // PIO 0..2 または SPI 0..1
+    uint8_t rx_unit;       // PIO 0..2 または SPI 0..1
+    uint8_t spi_mode;      // SPI モード 0..3
+    uint16_t iface;        // SGX_ML_IF_*（0 なら SPI_X1）
+    uint16_t word_bits;    // 8 または 16（0 なら 8）
+    uint32_t clock_hz;     // 目標クロック（0 なら 1000000）
+    int8_t tx_data_pin;    // PIO data_base または SPI MOSI
+    int8_t tx_sck_pin;     // TX SCK / PCLK
+    int8_t tx_cs_pin;      // 任意（-1 なら未使用）
+    int8_t rx_data_pin;    // PIO data_base または SPI RX
+    int8_t rx_sck_pin;     // RX SCK / PCLK
+    int8_t rx_cs_pin;      // SPI RX CSn（-1 なら未使用）
+    int8_t rx_ready_pin;   // フロー制御出力（-1 なら未使用）
+    int8_t tx_ready_pin;   // フロー制御入力（-1 なら未使用）
+    uint16_t max_payload;  // 最大ペイロード長（0 なら既定 512）
+    uint16_t flags;        // SGX_ML_F_*
+    int8_t peer_handle;    // LOOPBACK 用: -1=自己ループバック、>=0=相手ハンドル
+    uint8_t reserved[3];
+} sgx_mculink_cfg_t;
+typedef struct sgx_mculink_stats {
+    uint32_t tx_bytes;
+    uint32_t rx_bytes;
+    uint32_t tx_frames;
+    uint32_t rx_frames;
+    uint32_t tx_data_frames;
+    uint32_t rx_data_frames;
+    uint32_t rx_crc_errors;
+    uint32_t rx_format_errors;
+    uint32_t rx_overflow_errors;
+    uint32_t rx_data_dropped;
+    uint32_t flow_stalls;
+    uint32_t peer_timeouts;
+} sgx_mculink_stats_t;
 
 // ---- メモリとタスク（ABI 3.1、2026-11-02）----
 // メモリのアリーナ（SRAM / PSRAM）と、アプリが借りている量、sgsh のヒープの状態。バイト単位
@@ -1705,6 +1767,36 @@ struct sgx_api {
     // data は len バイト以上読めること。
     // CPU とメモリを読むだけ（データは書き換えない）。len が 2 未満なら UNKNOWN。
     int (*cpu_guess)(const void *data, uint32_t len);
+
+    // ---- 5.48（2026-12-18、α4）: 文字列から浮動小数点へ ----
+    // C の strtod / strtof と同じ（ファームの newlib の版）。SDK は --wrap でこちらへ向け、各 SGX が
+    // strtod・mprec・gdtoa（約 10KB）を持たないようにする。errno は呼び手の errno には反映しない
+    double (*strtod)(const char *s, char **end);
+    float (*strtof)(const char *s, char **end);
+
+    // ---- 5.50（2026-12-20、α4）: 複数 PIO（PIO0〜2）選択・GPIOBASE 設定 ----
+    // pio_available_mask: 使える PIO のビットマスク（bit0=PIO0, bit1=PIO1, bit2=PIO2）。
+    //   本体 sgnano は 0x4（PIO2 のみ）、sgcore は 0x7（PIO0〜2 すべて）。
+    // pio_select: 以後の pio2_* 呼び出しの対象 PIO（0..2）を選ぶ（負なら現在の番号を返す）。
+    // pio_set_gpio_base: 指定 PIO の GPIOBASE を 0（GP0..31）または 16（GP16..47）にする。
+    uint32_t (*pio_available_mask)(void);
+    int (*pio_select)(int pio_idx);
+    int (*pio_set_gpio_base)(unsigned pio_idx, unsigned base);
+
+    // ---- 5.51（2026-12-20、α4）: MCULINK リンク層（RP2 PIO/SPI + ループバック）----
+    // mculink_open: 設定 cfg でリンクを開き、ハンドル（0..3）を返す（誤りは -SGX_E*）。
+    // mculink_poll: リンクと送受信ドライバを 1 歩進め、現在の状態（SGX_ML_STATE_*）を返す。
+    // mculink_send: DATA フレームを送信リングへ積む（送れたバイト数、または -SGX_E*）。
+    // mculink_recv: 受信済み DATA フレームを 1 つ取り出す（長さ >= 0、無ければ 0、誤りは -SGX_E*）。
+    int (*mculink_open)(const sgx_mculink_cfg_t *cfg);
+    int (*mculink_close)(int handle);
+    int (*mculink_poll)(int handle);
+    int (*mculink_send)(int handle, const void *data, uint32_t len);
+    int (*mculink_recv)(int handle, void *buf, uint32_t max_len);
+    int (*mculink_state)(int handle);
+    int (*mculink_mtu)(int handle);
+    int (*mculink_tx_space)(int handle);
+    int (*mculink_stats)(int handle, sgx_mculink_stats_t *out);
 };
 #define SGX_CS_VARIANTS 1u // 5.41: char_select で cp の異体字だけを並べる
 // 5.36: gfx_image_load の fmt に足す印

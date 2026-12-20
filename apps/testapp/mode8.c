@@ -450,7 +450,9 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv) {
     for (;;) {
         if (sgx->stop_requested())
             break;
-        const int k = sgx->key(false);
+        int k = sgx->key(false);
+        if ((k >= 0)) // UART からのキーも同じに扱う（遠隔の測定で d・o を送る）
+            k &= (~SGX_KEY_UART);
         if ((((k == 'q') || (k == 'Q')) || (k == SGX_KEY_ESC)))
             break;
         if (((k == 'p') || (k == 'P'))) {

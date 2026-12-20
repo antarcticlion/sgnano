@@ -223,7 +223,7 @@ static int run_env(int argc, char **argv) {
         snprintf(path, sizeof path, "%s", argv[i]);
     else
         snprintf(path, sizeof path, "S:/bin/%s.sgx", argv[i]);
-    int id = sgx->spawn(path, argc - i, (const char *const *)(argv + i));
+    int id = su_spawn(path, argc - i, (const char *const *)(argv + i));
     if (id < 0) { su_err("env: cannot spawn command\n"); return 127; }
     int rc = 0;
     sgx->program_wait(id, SGX_WAIT_FOREVER, &rc);
@@ -247,7 +247,7 @@ static int run_timeout(int argc, char **argv) {
         snprintf(path, sizeof path, "%s", argv[2]);
     else
         snprintf(path, sizeof path, "S:/bin/%s.sgx", argv[2]);
-    int id = sgx->spawn(path, argc - 2, (const char *const *)(argv + 2));
+    int id = su_spawn(path, argc - 2, (const char *const *)(argv + 2));
     if (id < 0) { su_err("timeout: cannot spawn command\n"); return 127; }
     int rc = 0;
     if (sgx->program_wait(id, us, &rc) != 0) {
@@ -279,11 +279,21 @@ static int run_xargs(int argc, char **argv) {
     char *in = su_read_stdin(&len);
     if (!in) return 1;
 
-    char **toks = (char **)su_alloc(1024u * (uint32_t)sizeof(char *));
+    // 項目は 2 バイトに 1 つまで。以前は 1,024 個で黙って打ち切っていた（2026-12-19）
+    const uint32_t max_toks = len / 2u + 1u;
+    char **toks = (char **)su_alloc(max_toks * (uint32_t)sizeof(char *));
+    const char **av = (const char **)su_alloc(((uint32_t)base_n + 66u) * (uint32_t)sizeof(char *));
+    if (!toks || !av) {
+        su_err("xargs: out of memory\n");
+        su_free(toks);
+        su_free(av);
+        su_free(in);
+        return 1;
+    }
     uint32_t nt = 0;
-    if (toks) {
+    {
         uint32_t p = 0;
-        while (p < len && nt < 1024u) {
+        while (p < len && nt < max_toks) {
             if (nul_sep) {
                 uint32_t s = p;
                 while (p < len && in[p] != '\0') p++;
@@ -306,14 +316,13 @@ static int run_xargs(int argc, char **argv) {
     while (idx < nt && !su_stop()) {
         uint32_t take = (max_args > 0 && (uint32_t)max_args < nt - idx) ? (uint32_t)max_args : (nt - idx);
         if (take > 64u) take = 64u;
-        const char *av[80];
         int ac = 0;
         if (i < argc) {
-            for (int k = 0; k < base_n && ac < 78; k++) av[ac++] = argv[i + k];
+            for (int k = 0; k < base_n; k++) av[ac++] = argv[i + k];
         } else {
             av[ac++] = "echo";
         }
-        for (uint32_t k = 0; k < take && ac < 79; k++) av[ac++] = toks[idx + k];
+        for (uint32_t k = 0; k < take; k++) av[ac++] = toks[idx + k];
         av[ac] = NULL;
         if (trace) {
             for (int k = 0; k < ac; k++) { su_err(av[k]); su_err(k + 1 < ac ? " " : "\n"); }
@@ -325,7 +334,7 @@ static int run_xargs(int argc, char **argv) {
             char path[260];
             if (strchr(cmd, '/') || strchr(cmd, ':')) snprintf(path, sizeof path, "%s", cmd);
             else snprintf(path, sizeof path, "S:/bin/%s.sgx", cmd);
-            int id = sgx->spawn(path, ac, av);
+            int id = su_spawn(path, ac, av);
             if (id < 0) { su_err("xargs: cannot spawn "); su_err(cmd); su_err("\n"); rc = 127; break; }
             int c = 0;
             sgx->program_wait(id, SGX_WAIT_FOREVER, &c);
@@ -334,6 +343,7 @@ static int run_xargs(int argc, char **argv) {
         }
         idx += take;
     }
+    su_free(av);
     su_free(toks);
     su_free(in);
     return rc;
@@ -368,7 +378,7 @@ static int run_sh(int argc, char **argv) {
                 char path[260];
                 if (strchr(av[0], '/') || strchr(av[0], ':')) snprintf(path, sizeof path, "%s", av[0]);
                 else snprintf(path, sizeof path, "S:/bin/%s.sgx", av[0]);
-                int id = sgx->spawn(path, ac, av);
+                int id = su_spawn(path, ac, av);
                 if (id < 0) { su_err("sh: command not found: "); su_err(av[0]); su_err("\n"); rc = 127; }
                 else sgx->program_wait(id, SGX_WAIT_FOREVER, &rc);
 #endif

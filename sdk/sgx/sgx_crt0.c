@@ -22,11 +22,29 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv); // プログラムが
 void sgx_libc_init(const sgx_api_t *api);                  // sgx_libc.c
 
 const sgx_api_t *sgx; // どこからでも使える表（sgx_libc.c も使う）
+extern const void *const *__sgx_dtab; // 倍精度の表（sgx_libc.c）
+
+// libgcc の 64 ビットの割り算などの .ARM.exidx が名前で指す、例外の後始末の手続き（2026-12-18）。
+// SGX は例外を投げない（C は -fno-exceptions 相当）ので空でよい。定義が無いと unwind-arm・pr-support・
+// libunwind（約 4KB）がすべての SGX に入った。弱い定義なので、C++ で例外を使うプログラムは libgcc の
+// 本物が勝つ
+__attribute__((weak)) void __aeabi_unwind_cpp_pr0(void);
+__attribute__((weak)) void __aeabi_unwind_cpp_pr1(void);
+__attribute__((weak)) void __aeabi_unwind_cpp_pr2(void);
+__attribute__((weak)) void __aeabi_unwind_cpp_pr0(void) {}
+__attribute__((weak)) void __aeabi_unwind_cpp_pr1(void) {}
+__attribute__((weak)) void __aeabi_unwind_cpp_pr2(void) {}
 
 int sgx_start(const sgx_api_t *api, int argc, char **argv);
 int sgx_start(const sgx_api_t *api, int argc, char **argv) {
     sgx = api;
     sgx_libc_init(api);
+    // 倍精度の表が無いファームでは計算できない（sgx_dmath.S に素の版への逃げ道は無い。2026-12-18）
+    if ((!__sgx_dtab)) {
+        static const char msg[] = "sgx: this firmware has no double table\n";
+        api->term_write(msg, (unsigned)(sizeof msg - 1u));
+        return 1;
+    }
     for (void (**f)(void) = __sgx_init_array_start; (f < __sgx_init_array_end);
          (f++))
         (*f)();

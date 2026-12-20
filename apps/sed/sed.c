@@ -59,13 +59,16 @@ static char *sed_read_stdin(uint32_t *out_len) {
     return b;
 }
 #else
+#include "../lib/stdin_all.h"
 extern const sgx_api_t *sgx;
 #define SED_MAX_BUF (4u * 1024u * 1024u)
+// SDK の malloc（1 本のプログラムが持てる psram_alloc は 48 個まで。s コマンドごとに 1 つ取るので、長い
+// スクリプトで途中から NULL になっていた。2026-12-18）
 static void *sed_alloc(uint32_t n) {
-    return sgx->psram_alloc((n ? n : 1u), 4u);
+    return malloc((n ? n : 1u));
 }
 static void sed_free(void *p) {
-    if (p) sgx->psram_free(p);
+    free(p);
 }
 static void sed_out(const char *s, uint32_t n) {
     if (n) sgx->term_write(s, n);
@@ -96,30 +99,7 @@ static char *sed_read_file(const char *path, uint32_t *out_len) {
     return b;
 }
 static char *sed_read_stdin(uint32_t *out_len) {
-    uint32_t cap = 16384u, n = 0;
-    char *p = (char *)sed_alloc(cap + 1u);
-    if (!p) return NULL;
-    for (;;) {
-        if (n >= SED_MAX_BUF || sed_stop()) break;
-        if (cap < SED_MAX_BUF && (cap - n) < 4096u) {
-            uint32_t ncap = cap * 2u;
-            if (ncap > SED_MAX_BUF) ncap = SED_MAX_BUF;
-            char *np = (char *)sed_alloc(ncap + 1u);
-            if (!np) break;
-            memcpy(np, p, n);
-            sed_free(p);
-            p = np;
-            cap = ncap;
-        }
-        uint32_t ask = cap - n;
-        if (ask > 4096u) ask = 4096u;
-        const int got = sgx->stdin_read(p + n, ask);
-        if (got <= 0) break;
-        n += (uint32_t)got;
-    }
-    p[n] = '\0';
-    *out_len = n;
-    return p;
+    return stdin_all(sgx, SED_MAX_BUF, out_len);
 }
 #endif
 
@@ -466,6 +446,18 @@ typedef struct {
 
 static sed_cmd_t *g_cmds;
 static uint16_t g_ncmds;
+static uint16_t g_cmds_cap;
+// 命令の表は要るだけ伸ばす（2026-12-19）。1 つ 14KB あり、以前は 128 個ぶんの 1.8MB を始めに
+// ひとかたまりで取っていたので、パイプの中など PSRAM の空きが少ないと s/a/b/ でも失敗した
+static bool cmds_room(void) {
+    if (g_ncmds < g_cmds_cap) return true;
+    const uint16_t nc = (uint16_t)(g_cmds_cap ? (g_cmds_cap * 2u) : 2u);
+    sed_cmd_t *nv = (sed_cmd_t *)realloc(g_cmds, nc * sizeof(sed_cmd_t));
+    if (!nv) return false;
+    g_cmds = nv;
+    g_cmds_cap = nc;
+    return true;
+}
 static bool g_extended;
 static bool g_quiet;
 
@@ -564,6 +556,10 @@ static bool parse_script(const char *sc) {
         }
         if (g_ncmds >= SED_MAX_CMDS) {
             sed_err("sed: too many commands\n");
+            return false;
+        }
+        if (!cmds_room()) {
+            sed_err("sed: out of memory\n");
             return false;
         }
         sed_cmd_t *c = &g_cmds[g_ncmds];
@@ -788,8 +784,9 @@ static bool next_line(line_iter_t *it, sbuf_t *dst, bool *is_last) {
 }
 
 static int run_sed(int argc, char **argv) {
-    g_cmds = (sed_cmd_t *)sed_alloc(SED_MAX_CMDS * sizeof(sed_cmd_t));
-    if (!g_cmds) {
+    g_cmds = NULL;
+    g_cmds_cap = 0;
+    if (!cmds_room()) {
         sed_err("sed: out of memory\n");
         return 1;
     }
@@ -870,7 +867,8 @@ static int run_sed(int argc, char **argv) {
         if (sb) {
             bufs[nb] = sb;
             lens[nb++] = slen;
-        }
+        } else
+            exit_rc = 2;
     } else {
         for (unsigned i = 0; i < nfiles; i++) {
             uint32_t flen = 0;

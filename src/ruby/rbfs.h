@@ -125,6 +125,8 @@ void rbfs_ra_release(
     rbfs_ra_t *
         h); // 受け場を一時返す（次に読むとき取り直す。書く前に SRAM を空けるため）
 // exFAT・NTFS はファイラーのアプリ時間の fs_poll() が進める（Ruby の実行中も回っている）
+// exFAT・NTFS のキャッシュ（2MB）を、読み書きが終わるのを待ってから返す（プログラムを始めるとき。2026-12-18）
+void rbfs_cache_release_wait(void);
 void rbfs_lock_init(
     void); // 起動のとき 1 回（usb_lock_init のあと）。操作を 1 度に 1 つにする鍵（2026-11-07）
 void rbfs_finish(

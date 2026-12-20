@@ -30,6 +30,7 @@ def tool(name):
 
 def wait_for(ser, pattern, seconds, initial=b""):
     buf = initial
+    if pattern in buf: return True                      # もう届いていた（次の出し直しまで 3 秒待っていた。2026-12-20）
     end = time.time() + seconds
     while time.time() < end:
         b = ser.read(256)
@@ -170,7 +171,7 @@ def remote_stat_size(ser, path):
     return int(f[3]) if len(f) > 3 and f[2] == "F" else None
 
 
-def transfer(ser, mode, files, remote_dir, remote_file, outdir):
+def transfer(ser, mode, files, remote_dir, remote_file, outdir, opts=()):
     """1 回の ZMODEM の転送（今までの main の中身）。終了コードを返す"""
     prog = tool("sz" if mode == "put" else "rz")
     leftover = b""
@@ -197,7 +198,7 @@ def transfer(ser, mode, files, remote_dir, remote_file, outdir):
     termios.tcsetattr(fd, termios.TCSANOW, t)
     t0 = time.time()
     if mode == "put":
-        r = subprocess.run([prog, "-b"] + files, stdin=fd, stdout=fd)
+        r = subprocess.run([prog, "-b"] + list(opts) + files, stdin=fd, stdout=fd)
     else:
         r = subprocess.run([prog, "-b", "-y"], stdin=fd, stdout=fd, cwd=outdir)
     dt = time.time() - t0
@@ -228,7 +229,17 @@ def split_local(path, tmp):
     return parts
 
 
+def is_sgcore(ser):
+    """相手が sgcore（ヘッドレス構成、2026-12-20）か。BOARD はキーを止めないので、本体の今までの使い方に響かない"""
+    ser.reset_input_buffer()
+    ser.write(b"\x1eBOARD\n")
+    return wait_for(ser, b"@SG\tBOARD\tsgcore", 0.5)
+
+
 def put_files(ser, files, remote_dir):
+    if is_sgcore(ser):                                  # 流しながら書くので、大きさの上限（4MB）が無い
+        # S: へ書くのは回線より遅い。sz は受け手の知らせる受け場の大きさを見ないので、-w で待たせる
+        return transfer(ser, "put", files, remote_dir or "S:/", None, None, ["-w", "4096"])
     big = [f for f in files if os.path.getsize(f) > 4 * 1024 * 1024]   # 実機の ZMODEM の上限（4MB）を越えるものだけ分ける
     if not big:
         return transfer(ser, "put", files, remote_dir, None, None)
@@ -323,6 +334,8 @@ def main():
             return put_files(ser, files, remote_dir)
         if remote_file is not None:
             return get_file(ser, remote_file, outdir)
+        if is_sgcore(ser):
+            print("get: sgcore has no cursor; name the file with --remote-file"); return 2
         return transfer(ser, "get", [], None, None, outdir)
     finally:
         ser.close()

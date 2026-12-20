@@ -132,12 +132,46 @@ typedef struct {
     const sgcc_node_t *node;
 } sw_label_t;
 
+// 分岐と飛び越しの表の 1 項（sgcc_68000_opt.inc）
+typedef struct {
+    uint32_t at;   // 位置（縮める前）
+    uint32_t to;   // 飛び先（縮める前）
+    int label;
+    int base;      // 表の頭の札
+    uint8_t kind;  // 0 = BRA、1 = Bcc、2 = 表の項
+    uint8_t old;   // 縮める前の長さ
+    uint8_t now;   // いまの長さ
+} mo_j_t;
+typedef struct {
+    const char *name; // goto の札（case なら NULL）
+    const void *node;
+    int label;
+} mo_key_t;
+
 typedef struct {
     const sgcc_unit_t *unit;
     sgcc_diag_t *diag;
     const sgcc_opts_t *opts;
     m68k_fmt_t fmt;
     bool pic;
+
+    // -O1 / -Os の生成器の状態
+    int opt;
+    int near;       // 2 = 記号を PC 相対で読む・呼ぶ、1 = 呼ぶだけ、0 = 絶対番地
+    bool too_far;   // near で届かなかった
+    bool no_tab;
+    bool bare_rts;  // 出口が RTS だけ
+    uint32_t *ol;   // 札の位置
+    int n_ol, cap_ol;
+    mo_j_t *oj;
+    int n_oj, cap_oj;
+    mo_key_t *ok;
+    int n_ok, cap_ok;
+    int obrk[64], ocont[64];
+    uint32_t zf_at, nf_at; // この位置なら、zf_r の値で Z（N）が立っている
+    int zf_r;
+    uint32_t dl_at;        // この位置なら、D[dl_r] にフレームの dl_d の値がある
+    int dl_r, dl_d;
 
     buf_t img;
     buf_t data; // OS-9 用: 初期化データ（data_base+0 からの並び）
@@ -177,6 +211,7 @@ typedef struct {
     bool need_strlen, need_strcmp, need_strcpy, need_strncpy;
     bool need_memcpy_func, need_memset, need_memcmp;
     bool need_gfx;
+    bool need_sys; // __sgcc_f_*・__sgcc_bdos（libc の下回り。2026-12-19）
 } t68_ctx_t;
 
 static void *xmalloc(size_t n) {
@@ -515,15 +550,6 @@ static void e_ext_l_dn(t68_ctx_t *c, int dn) {
 static void e_clr_b_postinc_an(t68_ctx_t *c, int an) {
     w16(c, (uint16_t)(0x4218u | (uint32_t)(an & 7)));
 }
-static void e_lsl_l_imm1_dn(t68_ctx_t *c, int dn) {
-    w16(c, (uint16_t)(0xE388u | (uint32_t)(dn & 7)));
-}
-static void e_lsr_l_imm1_dn(t68_ctx_t *c, int dn) {
-    w16(c, (uint16_t)(0xE288u | (uint32_t)(dn & 7)));
-}
-static void e_roxl_l_imm1_dn(t68_ctx_t *c, int dn) {
-    w16(c, (uint16_t)(0xE390u | (uint32_t)(dn & 7)));
-}
 static void e_lsl_l_dreg_dn(t68_ctx_t *c, int cnt, int dst) {
     w16(c, (uint16_t)(0xE1A8u | ((uint32_t)(cnt & 7) << 9) | (uint32_t)(dst & 7)));
 }
@@ -809,6 +835,10 @@ static bool is_gfx_name(const char *name) {
         if (strcmp(name, names[i]) == 0) return true;
     return false;
 }
+// libc（sgcc_libc_rt.inc）の下回り。形式ごとの OS の呼び出しを 1 つずつ包む（2026-12-19）
+static bool is_sys_name(const char *name) {
+    return (strncmp(name, "__sgcc_f_", 9) == 0) || (strcmp(name, "__sgcc_bdos") == 0);
+}
 static void mark_builtin(t68_ctx_t *c, const char *name) {
     if (strcmp(name, "putchar") == 0) c->need_putchar = true;
     else if (strcmp(name, "puts") == 0) c->need_puts = true;
@@ -824,6 +854,7 @@ static void mark_builtin(t68_ctx_t *c, const char *name) {
     else if (strcmp(name, "memset") == 0) c->need_memset = true;
     else if (strcmp(name, "memcmp") == 0) c->need_memcmp = true;
     else if (is_gfx_name(name)) c->need_gfx = true;
+    else if (is_sys_name(name)) c->need_sys = true;
 }
 static bool is_builtin_name(const char *name) {
     return strcmp(name, "putchar") == 0 || strcmp(name, "puts") == 0 ||
@@ -832,7 +863,8 @@ static bool is_builtin_name(const char *name) {
            strcmp(name, "strlen") == 0 || strcmp(name, "strcmp") == 0 ||
            strcmp(name, "strcpy") == 0 || strcmp(name, "strncpy") == 0 ||
            strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0 ||
-           strcmp(name, "memcmp") == 0 || is_gfx_name(name);
+           strcmp(name, "memcmp") == 0 || is_gfx_name(name) ||
+           is_sys_name(name);
 }
 
 static void gen_call(t68_ctx_t *c, const sgcc_node_t *n) {
@@ -1193,6 +1225,10 @@ static void loop_pop(t68_ctx_t *c) {
 }
 
 #include "sgcc_inline_68000.inc"
+static int alloc_type_size(t68_ctx_t *c, const sgcc_type_t *t, int line);
+static int param_size(t68_ctx_t *c, const sgcc_type_t *t, int line);
+static void mo_jsr(t68_ctx_t *c, const char *name);
+#include "sgcc_68000_opt.inc"
 
 static void gen_stmt(t68_ctx_t *c, const sgcc_node_t *n) {
     if (!n || c->diag->has_error) return;
@@ -1408,6 +1444,9 @@ static void emit_leave_frame(t68_ctx_t *c) {
 
 static void emit_function(t68_ctx_t *c, sgcc_obj_t *fn) {
     if (c->diag->has_error) return;
+    if ((c->opt > SGCC_O0) && mo_function(c, fn)) return;
+    sgcc_scan_t sc;
+    sgcc_scan_locals(fn, &sc);
     c->fn_seq++;
     new_label_name(c, c->epi_name);
     c->loop_depth = 0;
@@ -1433,6 +1472,11 @@ static void emit_function(t68_ctx_t *c, sgcc_obj_t *fn) {
     fn->stack_size = (int)frame;
 
     emit_enter_frame(c, frame);
+    // asm が D3〜D7・A2〜A4 を使っても、呼んだ側（-Os はここに変数を置く）の値を守る
+    if (sc.has_asm) {
+        w16(c, 0x48E7u); // MOVEM.L D3-D7/A2-A4,-(SP)
+        w16(c, 0x1F38u);
+    }
 
     sgcc_obj_t *plist[16];
     int np = 0;
@@ -1470,87 +1514,80 @@ static void emit_function(t68_ctx_t *c, sgcc_obj_t *fn) {
     if (c->diag->has_error) return;
 
     define_label(c, c->epi_name);
+    if (sc.has_asm) {
+        if (frame <= 32000u) {
+            e_lea_d16an_an(c, R_A5, -(int)(frame + 32u), R_A7);
+        }
+        w16(c, 0x4CDFu); // MOVEM.L (SP)+,D3-D7/A2-A4
+        w16(c, 0x1CF8u);
+    }
     emit_leave_frame(c);
 }
 
 // ---- ランタイムの補助ルーチンと組み込み関数 ----
+// どれも D0・D1・D2・A0・A1 だけを壊す（-Os はほかに変数を置く）
 static void emit_helper_mul32(t68_ctx_t *c) {
-    sym_define(c, "__m68k_mul32", c->img.len);
     // 入力 D0 * D1、出力 D0（下位 32 ビット）
-    e_moveq(c, R_D2, 0);
-    e_moveq(c, R_D3, 32);
-    char l_loop[48], l_skip[48];
-    new_label_name(c, l_loop);
-    new_label_name(c, l_skip);
-    define_label(c, l_loop);
-    e_lsr_l_imm1_dn(c, R_D1);
-    e_jcc(c, CC_CC, l_skip);
-    e_add_l_dn_dn(c, R_D2, R_D0);
-    define_label(c, l_skip);
-    e_lsl_l_imm1_dn(c, R_D0);
-    e_subq_l_dn(c, 1, R_D3);
-    e_jcc(c, CC_NE, l_loop);
-    e_move_dn_dn(c, R_D0, R_D2);
-    e_rts(c);
+    static const uint16_t k[] = {
+        0x2401, 0x4842, // MOVE.L D1,D2 / SWAP D2
+        0xC4C0,         // MULU D0,D2      右の上 x 左の下
+        0x2240,         // MOVEA.L D0,A1
+        0x4840, 0xC0C1, // SWAP D0 / MULU D1,D0   左の上 x 右の下
+        0xD440,         // ADD.W D0,D2
+        0x4842, 0x4242, // SWAP D2 / CLR.W D2
+        0x2009, 0xC0C1, // MOVE.L A1,D0 / MULU D1,D0   下 x 下
+        0xD082, 0x4E75  // ADD.L D2,D0 / RTS
+    };
+    sym_define(c, "__m68k_mul32", c->img.len);
+    mo_words(c, k, (int)(sizeof(k) / sizeof(k[0])));
 }
 
 static void emit_helper_udiv32(t68_ctx_t *c) {
+    // 入力 D0 = 被除数、D1 = 除数、出力 D0 = 商、D1 = 余り（符号なし）
+    static const uint16_t k[] = {
+        0x2401, 0x5382,         // MOVE.L D1,D2 / SUBQ.L #1,D2（0 の割り算も下の道へ）
+        0x0C82, 0x0000, 0xFFFF, // CMPI.L #$FFFF,D2
+        0x6420,                 // BCC 大きい除数
+        0x2F03,                 // MOVE.L D3,-(SP)
+        0x2400, 0x4242, 0x4842, // D2 = D0 の上の 16 ビット
+        0x84C1,                 // DIVU D1,D2
+        0x2602, 0x3600, 0x86C1, // D3 = 余り:D0 の下 / DIVU D1,D3
+        0x4842, 0x3403,         // D2 = 商
+        0x2002, 0x4243, 0x4843, // D3 = 余り
+        0x2203, 0x261F, 0x4E75, // MOVE.L D3,D1 / MOVE.L (SP)+,D3 / RTS
+        // 大きい除数: 商は 16 ビットに収まる
+        0x2F03, 0x760F,         // MOVE.L D3,-(SP) / MOVEQ #15,D3
+        0x2400, 0x4242, 0x4842, // D2 = D0 の上
+        0x4840, 0x4240,         // D0 = D0 の下 << 16
+        0xD080, 0xD582,         // 輪: ADD.L D0,D0 / ADDX.L D2,D2
+        0xB481, 0x6504,         // CMP.L D1,D2 / BCS 次
+        0x9481, 0x5280,         // SUB.L D1,D2 / ADDQ.L #1,D0
+        0x51CB, 0xFFF2,         // 次: DBRA D3,輪
+        0x2202, 0x261F, 0x4E75  // MOVE.L D2,D1 / MOVE.L (SP)+,D3 / RTS
+    };
     sym_define(c, "__m68k_udiv32", c->img.len);
-    // 入力 D0=被除数, D1=除数、出力 D0=商, D1=余り（符号なし）
-    e_move_dn_dn(c, R_D5, R_D1); // D5 = divisor
-    e_move_dn_dn(c, R_D2, R_D0); // D2 = dividend/quotient
-    e_moveq(c, R_D3, 0);         // D3 = remainder
-    e_moveq(c, R_D4, 32);
-    char l_loop[48], l_skip[48];
-    new_label_name(c, l_loop);
-    new_label_name(c, l_skip);
-    define_label(c, l_loop);
-    e_lsl_l_imm1_dn(c, R_D2);
-    e_roxl_l_imm1_dn(c, R_D3);
-    e_cmp_l_dn_dn(c, R_D3, R_D5); // D3 - D5
-    e_jcc(c, CC_CS, l_skip);
-    e_sub_l_dn_dn(c, R_D3, R_D5);
-    e_addq_l_dn(c, 1, R_D2);
-    define_label(c, l_skip);
-    e_subq_l_dn(c, 1, R_D4);
-    e_jcc(c, CC_NE, l_loop);
-    e_move_dn_dn(c, R_D0, R_D2);
-    e_move_dn_dn(c, R_D1, R_D3);
-    e_rts(c);
+    mo_words(c, k, (int)(sizeof(k) / sizeof(k[0])));
 }
 
 static void emit_helper_sdiv32(t68_ctx_t *c) {
+    // 入力 D0 = 被除数、D1 = 除数（符号付き）、出力 D0 = 商、D1 = 余り。udiv32 のすぐ後ろに置く
+    static const uint16_t k[] = {
+        0x4A80, 0x6A16,         // TST.L D0 / BPL 左が正
+        0x4480,                 // NEG.L D0
+        0x4A81, 0x6A08,         // TST.L D1 / BPL 右が正
+        0x4481, 0x6118,         // 両方負: NEG.L D1 / BSR
+        0x4481, 0x4E75,         // NEG.L D1 / RTS
+        0x6112,                 // 左だけ負: BSR
+        0x4481, 0x4480, 0x4E75, // NEG.L D1 / NEG.L D0 / RTS
+        0x4A81, 0x6A08,         // 左が正: TST.L D1 / BPL 両方正
+        0x4481, 0x6104,         // 右だけ負: NEG.L D1 / BSR
+        0x4480, 0x4E75          // NEG.L D0 / RTS
+    };
     sym_define(c, "__m68k_sdiv32", c->img.len);
-    // 入力 D0=被除数, D1=除数（符号付き）、出力 D0=商, D1=余り
-    e_moveq(c, R_D6, 0);
-    e_moveq(c, R_D7, 0);
-    char l_a[48], l_b[48], l_qpos[48], l_rpos[48];
-    new_label_name(c, l_a);
-    new_label_name(c, l_b);
-    new_label_name(c, l_qpos);
-    new_label_name(c, l_rpos);
-    e_tst_l_dn(c, R_D0);
-    e_jcc(c, CC_GE, l_a);
-    e_neg_l_dn(c, R_D0);
-    e_moveq(c, R_D6, 1);
-    define_label(c, l_a);
-    e_tst_l_dn(c, R_D1);
-    e_jcc(c, CC_GE, l_b);
-    e_neg_l_dn(c, R_D1);
-    e_moveq(c, R_D7, 1);
-    define_label(c, l_b);
-    e_jsr(c, "__m68k_udiv32");
-    e_move_dn_dn(c, R_D4, R_D6);
-    e_eor_l_dn_dn(c, R_D4, R_D7);
-    e_tst_l_dn(c, R_D4);
-    e_jcc(c, CC_EQ, l_qpos);
-    e_neg_l_dn(c, R_D0);
-    define_label(c, l_qpos);
-    e_tst_l_dn(c, R_D6);
-    e_jcc(c, CC_EQ, l_rpos);
-    e_neg_l_dn(c, R_D1);
-    define_label(c, l_rpos);
-    e_rts(c);
+    mo_words(c, k, (int)(sizeof(k) / sizeof(k[0])));
+    sym_t *u = sym_find(c, "__m68k_udiv32");
+    w16(c, 0x6000u); // BRA.W __m68k_udiv32
+    w16(c, (uint16_t)(u->addr - c->img.len));
 }
 
 static void emit_helper_memcpy_regs(t68_ctx_t *c) {
@@ -1665,6 +1702,7 @@ static void emit_builtin_putint(t68_ctx_t *c) {
     if (user_defines_func(c, "putint")) return;
     sym_define(c, "putint", c->img.len);
     emit_enter_frame(c, 32);
+    w16(c, 0x2B4Au); w16(c, 0xFFF8u); // MOVE.L A2,-8(A5)（-Os は A2 に変数を置く）
     e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
     e_move_dn_d16an(c, 4, R_D0, R_A5, -4);
     e_tst_l_dn(c, R_D0);
@@ -1708,6 +1746,7 @@ static void emit_builtin_putint(t68_ctx_t *c) {
     emit_sys_putchar(c);
     e_jmp(c, l_out);
     define_label(c, l_done);
+    e_movea_d16an_an(c, R_A5, -8, R_A2);
     e_moveq(c, R_D0, 0);
     emit_leave_frame(c);
 }
@@ -1936,6 +1975,161 @@ static void emit_gfx_builtins(t68_ctx_t *c) {
     }
 }
 
+// ---- libc の下回り（2026-12-19）----
+// 引数は A5+8 から 4 バイトずつ。誤りは D0 に負の値。
+//   int __sgcc_f_open(const char *path, int create)   番号
+//   int __sgcc_f_read(int h, void *buf, unsigned n)   読んだ数（0 = 終わり）
+//   int __sgcc_f_write(int h, const void *buf, unsigned n)
+//   int __sgcc_f_close(int h) / __sgcc_f_remove(const char *path)
+//   int __sgcc_f_rename(const char *from, const char *to)（OS-9 には無い）
+//   void *__sgcc_f_mem(unsigned n)                    まとまったメモリ（Human68k・OS-9）
+//   int __sgcc_bdos(int func, void *arg)              CP/M-68K
+static void sys_begin(t68_ctx_t *c, const char *name) {
+    sym_define(c, name, c->img.len);
+    emit_enter_frame(c, 0);
+}
+static void sys_push_l(t68_ctx_t *c, int disp) {
+    w16(c, 0x2F2Du); // MOVE.L disp(A5),-(SP)
+    w16(c, (uint16_t)disp);
+}
+static void sys_push_w(t68_ctx_t *c, int disp) {
+    w16(c, 0x3F2Du); // MOVE.W disp(A5),-(SP)
+    w16(c, (uint16_t)disp);
+}
+static void sys_flat(t68_ctx_t *c, const char *name, uint32_t op) {
+    sys_begin(c, name);
+    e_lea_d16an_an(c, R_A5, 8, R_A0);
+    e_move_imm_l(c, R_D0, (0x6800u | op));
+    e_trap15(c);
+    emit_leave_frame(c);
+}
+// DOS コールを出して戻る。積んだ引数は emit_leave_frame（UNLK）が片づける
+static void sys_human_end(t68_ctx_t *c, uint16_t op) {
+    w16(c, op);
+    emit_leave_frame(c);
+}
+static void emit_sys_human(t68_ctx_t *c) {
+    char l_create[48];
+    new_label_name(c, l_create);
+    sys_begin(c, "__sgcc_f_open");
+    e_move_d16an_dn(c, 4, R_A5, 12, R_D0);
+    e_tst_l_dn(c, R_D0);
+    e_jcc(c, CC_NE, l_create);
+    w16(c, 0x3F3Cu); w16(c, 0x0000u); // MOVE.W #0,-(SP)（読むだけ）
+    sys_push_l(c, 8);
+    sys_human_end(c, 0xFF3Du); // _OPEN
+    define_label(c, l_create);
+    w16(c, 0x3F3Cu); w16(c, 0x0020u); // MOVE.W #$20,-(SP)（ふつうのファイル）
+    sys_push_l(c, 8);
+    sys_human_end(c, 0xFF3Cu); // _CREATE
+    static const struct { const char *name; uint16_t op; } RW[2] = {
+        {"__sgcc_f_read", 0xFF3Fu}, {"__sgcc_f_write", 0xFF40u}};
+    for (int i = 0; i < 2; i++) {
+        sys_begin(c, RW[i].name);
+        sys_push_l(c, 16);
+        sys_push_l(c, 12);
+        sys_push_w(c, 10);
+        sys_human_end(c, RW[i].op);
+    }
+    sys_begin(c, "__sgcc_f_close");
+    sys_push_w(c, 10);
+    sys_human_end(c, 0xFF3Eu); // _CLOSE
+    sys_begin(c, "__sgcc_f_remove");
+    sys_push_l(c, 8);
+    sys_human_end(c, 0xFF41u); // _DELETE
+    sys_begin(c, "__sgcc_f_rename");
+    sys_push_l(c, 12);
+    sys_push_l(c, 8);
+    sys_human_end(c, 0xFF86u); // _RENAME（Human68k v3 の番号。v2 は FF56）
+    sys_begin(c, "__sgcc_f_mem");
+    sys_push_l(c, 8);
+    sys_human_end(c, 0xFF48u); // _MALLOC
+}
+// TRAP #0 + 番号。キャリーが立ったら D0=-1、読みの終わり（211）だけは 0
+static void sys_os9_end(t68_ctx_t *c, uint16_t code, bool ret_count) {
+    char l_err[48], l_neg[48];
+    new_label_name(c, l_err);
+    new_label_name(c, l_neg);
+    w16(c, 0x4E40u); // TRAP #0
+    w16(c, code);
+    e_jcc(c, CC_CS, l_err);
+    if (ret_count) e_move_dn_dn(c, R_D0, R_D1);
+    else e_andi_l_imm_dn(c, R_D0, 0xFFFFu);
+    emit_leave_frame(c);
+    define_label(c, l_err);
+    w16(c, 0x0C41u); w16(c, 211u); // CMPI.W #211,D1
+    e_jcc(c, CC_NE, l_neg);
+    e_moveq(c, R_D0, 0);
+    emit_leave_frame(c);
+    define_label(c, l_neg);
+    e_moveq(c, R_D0, -1);
+    emit_leave_frame(c);
+}
+static void emit_sys_os9(t68_ctx_t *c) {
+    char l_create[48], l_err[48];
+    new_label_name(c, l_create);
+    new_label_name(c, l_err);
+    sys_begin(c, "__sgcc_f_open");
+    e_movea_d16an_an(c, R_A5, 8, R_A0);
+    e_move_d16an_dn(c, 4, R_A5, 12, R_D0);
+    e_tst_l_dn(c, R_D0);
+    e_jcc(c, CC_NE, l_create);
+    e_moveq(c, R_D0, 1); // 読む
+    sys_os9_end(c, 0x0084u, false); // I$Open
+    define_label(c, l_create);
+    e_moveq(c, R_D0, 2); // 書く
+    e_moveq(c, R_D1, 3); // 持ち主が読み書きできる
+    sys_os9_end(c, 0x0083u, false); // I$Create
+    static const struct { const char *name; uint16_t code; } RW[2] = {
+        {"__sgcc_f_read", 0x0089u}, {"__sgcc_f_write", 0x008Au}};
+    for (int i = 0; i < 2; i++) {
+        sys_begin(c, RW[i].name);
+        e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
+        e_movea_d16an_an(c, R_A5, 12, R_A0);
+        e_move_d16an_dn(c, 4, R_A5, 16, R_D1);
+        sys_os9_end(c, RW[i].code, true);
+    }
+    sys_begin(c, "__sgcc_f_close");
+    e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
+    sys_os9_end(c, 0x008Fu, false); // I$Close
+    sys_begin(c, "__sgcc_f_remove");
+    e_movea_d16an_an(c, R_A5, 8, R_A0);
+    e_moveq(c, R_D0, 2);
+    sys_os9_end(c, 0x0087u, false); // I$Delete
+    sys_begin(c, "__sgcc_f_mem");
+    w16(c, 0x2F0Au); // MOVE.L A2,-(SP)
+    e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
+    w16(c, 0x4E40u);
+    w16(c, 0x0028u); // F$SRqMem（D0 = 大きさ、A2 = 番地）
+    e_jcc(c, CC_CS, l_err);
+    e_move_an_dn(c, R_D0, R_A2);
+    w16(c, 0x245Fu); // MOVEA.L (SP)+,A2
+    emit_leave_frame(c);
+    define_label(c, l_err);
+    w16(c, 0x245Fu); // MOVEA.L (SP)+,A2
+    e_moveq(c, R_D0, 0);
+    emit_leave_frame(c);
+}
+static void emit_sys_builtins(t68_ctx_t *c) {
+    if (c->fmt == M68K_FMT_HUMAN) {
+        emit_sys_human(c);
+    } else if (c->fmt == M68K_FMT_CPM) {
+        sys_begin(c, "__sgcc_bdos");
+        e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
+        e_move_d16an_dn(c, 4, R_A5, 12, R_D1);
+        w16(c, 0x4E42u); // TRAP #2
+        e_andi_l_imm_dn(c, R_D0, 0xFFu);
+        emit_leave_frame(c);
+    } else if (c->fmt == M68K_FMT_FLAT) {
+        static const char *const N[6] = {"__sgcc_f_open", "__sgcc_f_read", "__sgcc_f_write",
+                                         "__sgcc_f_close", "__sgcc_f_remove",
+                                         "__sgcc_f_rename"};
+        for (uint32_t i = 0; i < 6u; i++) sys_flat(c, N[i], (i + 1u));
+    } else {
+        emit_sys_os9(c);
+    }
+}
+
 static void emit_setjmp_helpers(t68_ctx_t *c) {
     // setjmp(jmp_buf env): A7・A5・戻り番地・D2〜D7・A2・A3・A6 を env に控える。
     // jmp_buf は unsigned int[12] = 48 バイト。オフセットは 4 バイトずつ。
@@ -1992,7 +2186,24 @@ static void emit_setjmp_helpers(t68_ctx_t *c) {
     e_rts(c);
 }
 
+// 呼ばずに番地だけ取った組み込み（関数ポインタの初期値や代入）にも印を付ける
+static void mark_addr_taken(t68_ctx_t *c) {
+    for (int i = 0; i < c->n_fixes; i++) {
+        if ((c->fixes[i].sym != NULL) && !user_defines_func(c, c->fixes[i].sym)) {
+            mark_builtin(c, c->fixes[i].sym);
+        }
+    }
+    for (const sgcc_obj_t *g = c->unit->globals; g != NULL; g = g->next) {
+        for (const sgcc_greloc_t *r = g->init_relocs; r != NULL; r = r->next) {
+            if ((r->sym_name != NULL) && !user_defines_func(c, r->sym_name)) {
+                mark_builtin(c, r->sym_name);
+            }
+        }
+    }
+}
+
 static void emit_runtime_helpers(t68_ctx_t *c) {
+    mark_addr_taken(c);
     if (c->need_memcpy_func) c->need_copy_helper = true;
     if (c->need_putint) c->need_udiv = true;
     if (c->need_sdiv) c->need_udiv = true;
@@ -2014,6 +2225,7 @@ static void emit_runtime_helpers(t68_ctx_t *c) {
     if (c->need_memset) emit_builtin_memset(c);
     if (c->need_memcmp) emit_builtin_memcmp(c);
     if (c->need_gfx) emit_gfx_builtins(c);
+    if (c->need_sys) emit_sys_builtins(c);
     if (c->need_exit) emit_builtin_exit(c, "exit", true);
     if (c->need_underscore_exit) emit_builtin_exit(c, "_exit", true);
     if (c->need_abort) emit_builtin_exit(c, "abort", false);
@@ -2021,7 +2233,7 @@ static void emit_runtime_helpers(t68_ctx_t *c) {
 }
 
 // ---- 起動コード・データ配置・出力 ----
-static void emit_startup(t68_ctx_t *c, int main_np) {
+static void emit_startup(t68_ctx_t *c, int main_np, bool args_wrapper) {
     sym_define(c, "__start", c->img.len);
     // .bss を 0 で埋める（__bss_start .. __bss_end を 1 バイトずつ）
     emit_sym_addr_an(c, R_A0, "__bss_start", 0);
@@ -2035,13 +2247,20 @@ static void emit_startup(t68_ctx_t *c, int main_np) {
     e_clr_b_postinc_an(c, R_A0);
     e_jmp(c, l_loop);
     define_label(c, l_done);
-    // main の引数ぶんだけ 0 を積む（argc/argv は 0）
-    if (main_np > 0) {
-        e_moveq(c, R_D0, 0);
-        for (int i = 0; i < main_np; i++) e_move_dn_negsp(c, R_D0);
+    if (args_wrapper) {
+        // 入口の A5 は環境のコマンド行を指す（OS-9/フラットはローダー、ほかは comrun が置く）
+        w16(c, 0x2F0Du); // MOVE.L A5,-(SP)
+        e_jsr(c, "__sgcc_start_main");
+        e_lea_d16an_an(c, R_A7, 4, R_A7);
+    } else {
+        // main の引数ぶんだけ 0 を積む（argc/argv は 0）
+        if (main_np > 0) {
+            e_moveq(c, R_D0, 0);
+            for (int i = 0; i < main_np; i++) e_move_dn_negsp(c, R_D0);
+        }
+        e_jsr(c, "main");
+        if (main_np > 0) e_lea_d16an_an(c, R_A7, main_np * 4, R_A7);
     }
-    e_jsr(c, "main");
-    if (main_np > 0) e_lea_d16an_an(c, R_A7, main_np * 4, R_A7);
     e_move_dn_dn(c, R_D1, R_D0);
     emit_sys_exit(c);
     if (c->fmt == M68K_FMT_FLAT) e_stop(c);
@@ -2090,6 +2309,10 @@ static bool resolve_all_fixups(t68_ctx_t *c) {
             }
             int64_t disp = a - (int64_t)f->off;
             if (disp < -32768 || disp > 32767) {
+                if (c->near > 0) { // 絶対番地の形で作り直す
+                    c->too_far = true;
+                    return false;
+                }
                 m68k_err(c->diag, 0, "68000: PC-relative target out of range (%s)",
                          f->sym ? f->sym : "");
                 return false;
@@ -2342,6 +2565,7 @@ static bool collect_fix_offsets(t68_ctx_t *c, uint32_t **out, int *out_n,
     int n = 0;
     for (int i = 0; i < c->n_fixes; i++) {
         fix_t *f = &c->fixes[i];
+        if (f->kind == M68K_FIX_PCREL16) continue; // 置き場所によらない
         if (f->kind != M68K_FIX_ABS32) {
             m68k_err(c->diag, 0, "68000: internal relocation kind error");
             free(a);
@@ -2729,6 +2953,9 @@ static void free_ctx(t68_ctx_t *c) {
     for (int i = 0; i < c->n_fixes; i++) free(c->fixes[i].sym);
     free(c->fixes);
     free(c->sw);
+    free(c->ol);
+    free(c->oj);
+    free(c->ok);
     free(c->img.data);
     free(c->data.data);
     free(c->chunks);
@@ -2753,14 +2980,15 @@ static bool m68k_reach_has(const m68k_reach_t *r, const char *name) {
 }
 static void m68k_reach_mark(m68k_reach_t *r, const char *name) {
     if (!name || !*name || m68k_reach_has(r, name)) return;
-    if (!m68k_find_defined_func(r->unit, name)) return;
+    const sgcc_obj_t *const fn = m68k_find_defined_func(r->unit, name);
+    if (fn == NULL) return;
     if (r->n >= r->cap) {
         int nc = r->cap ? r->cap * 2 : 64;
         const char **na = (const char **)realloc(r->names, (size_t)nc * sizeof(char *));
         if (!na) return;
         r->names = na; r->cap = nc;
     }
-    r->names[r->n++] = name;
+    r->names[r->n++] = fn->name; // 節の名前は先に返されるので、関数の側の名前を持つ
 }
 static void m68k_reach_walk(m68k_reach_t *r, const sgcc_node_t *n) {
     if (!n) return;
@@ -2783,7 +3011,7 @@ static void m68k_build_reach(const sgcc_unit_t *u, m68k_reach_t *r, bool all_glo
     if (u->reach_roots) {
         for (int i = 0; i < u->n_reach_roots; i++) m68k_reach_mark(r, u->reach_roots[i]);
     } else {
-        m68k_reach_mark(r, "main");
+        m68k_reach_mark(r, u->args_wrapper ? "__sgcc_start_main" : "main");
         for (sgcc_obj_t *g = u->globals; g; g = g->next) {
             if (g->is_func && g->is_defined && !g->is_static &&
                 (all_globals || strncmp(g->name, "__sgcc_", 7) != 0))
@@ -2822,21 +3050,19 @@ static bool t68_is_builtin_sym(const char *n) {
 static bool t68_is_internal_sym(const char *n) {
     if (n[0] == '.') return true;
     if (strncmp(n, "__m68k_", 7) == 0) return true;
+    if (is_sys_name(n)) return true;
     if (strncmp(n, "__sgcc_vm", 9) == 0) return true;
     if (strcmp(n, "__stack_top") == 0) return true;
     return false;
 }
-static const char *t68_alias_sym(const char *s) {
+static const char *t68_alias_sym(const sgcc_unit_t *u, const char *s) {
     if (!s) return s;
-    if (strcmp(s, "malloc") == 0 || strcmp(s, "calloc") == 0 ||
-        strcmp(s, "realloc") == 0 || strcmp(s, "__sgx_ms") == 0 ||
-        strcmp(s, "__sgcc_get_fpscr") == 0)
+    const char *const lc = sgcc_libc_ref(u, s); // malloc・ファイルはリンクで足す
+    if (lc != NULL) return lc;
+    if (strcmp(s, "__sgx_ms") == 0 || strcmp(s, "__sgcc_get_fpscr") == 0)
         return "__m68k_ret_zero";
-    if (strcmp(s, "free") == 0 || strcmp(s, "__sgcc_set_fpscr") == 0)
+    if (strcmp(s, "__sgcc_set_fpscr") == 0)
         return "__m68k_noop";
-    if (strcmp(s, "__sgx_read_file") == 0 || strcmp(s, "__sgx_write_file") == 0 ||
-        strcmp(s, "remove") == 0 || strcmp(s, "rename") == 0)
-        return "__m68k_ret_err";
     return s;
 }
 static sgcc_obj_t *t68_find_global(const sgcc_unit_t *u, const char *name) {
@@ -2928,7 +3154,7 @@ static bool emit_object_68000(t68_ctx_t *c, uint8_t **out_data, uint32_t *out_le
         case M68K_FIX_A6D16: type = SGCC_ELF_R68K_A6D16; break;
         default: type = 1; break;
         }
-        const char *sym = t68_alias_sym(f->sym);
+        const char *sym = t68_alias_sym(c->unit, f->sym);
         if (!sgcc_elf_module_add_reloc(m, csec[ch], coff[ch] + choff, type, sym,
                                        f->addend, c->diag)) { ok = false; break; }
     }
@@ -2940,9 +3166,10 @@ static bool emit_object_68000(t68_ctx_t *c, uint8_t **out_data, uint32_t *out_le
     return true;
 }
 
-static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+static bool t68_emit_near(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           const char *out_path, uint8_t **out_data,
-                          uint32_t *out_len, sgcc_diag_t *diag) {
+                          uint32_t *out_len, sgcc_diag_t *diag, int near,
+                          bool *too_far) {
     if (!parse_cpu_opts(opts, diag)) return false;
     t68_ctx_t c;
     memset(&c, 0, sizeof c);
@@ -2953,6 +3180,10 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     c.object_mode = (opts && opts->emit_object) ? true : false;
     c.fmt = m68k_format_of(opts);
     c.pic = (c.fmt == M68K_FMT_OS9);
+    c.opt = ((opts != NULL) ? opts->opt_level : SGCC_O0);
+    if (!(c.object_mode || c.pic || ((opts != NULL) && (opts->linker_script != NULL)))) {
+        c.near = near;
+    }
     if (!c.object_mode && c.fmt != M68K_FMT_FLAT && opts && opts->linker_script) {
         m68k_err(diag, 0, "68000: linker script (-T) is only available for flat images");
         return false;
@@ -2999,7 +3230,7 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         uint32_t startup_old = c.img.len;
         int ch = chunk_begin(&c, c.object_mode ? ".text.startup" : ".text",
                              "startup", 2, startup_old, false);
-        emit_startup(&c, main_np);
+        emit_startup(&c, main_np, unit->args_wrapper);
         chunk_finish(&c, ch, c.img.len - startup_old);
     }
 
@@ -3013,6 +3244,7 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                               g->name, 2, old, false);
         emit_function(&c, g);
         chunk_finish(&c, fch, c.img.len - old);
+        sgcc_fn_emitted(unit, g);
     }
     free(reach.names);
     if (!diag->has_error) {
@@ -3183,6 +3415,7 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         return ok;
     }
     if (!resolve_all_fixups(&c)) {
+        *too_far = c.too_far;
         free_ctx(&c);
         return false;
     }
@@ -3206,6 +3439,19 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     bool ok = write_file(out_path, c.img.data, c.img.len, diag);
     free_ctx(&c);
     return ok;
+}
+
+// 近い番地の短い形で作ってみて、届かなければ長い形で作り直す
+static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+                          const char *out_path, uint8_t **out_data,
+                          uint32_t *out_len, sgcc_diag_t *diag) {
+    const bool o0 = ((opts == NULL) || (opts->opt_level == SGCC_O0));
+    for (int near = (o0 ? 0 : 2); ; near--) {
+        bool too_far = false;
+        const bool ok = t68_emit_near(unit, opts, out_path, out_data, out_len, diag, near,
+                                      &too_far);
+        if (ok || (!too_far) || (near == 0)) return ok;
+    }
 }
 
 static bool t68_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,

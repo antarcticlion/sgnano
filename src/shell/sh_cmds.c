@@ -1,5 +1,26 @@
 // sgsh の組み込みのコマンド（2026-11-01）。どれも io（stdin / stdout / stderr）を通して読み書きするので、パイプとリダイレクトがそのまま効く
 #include "sh_int.h"
+// ls・cp・cat などをシェルの中に持つか。ふつうのファームは S:/bin の SGX に
+// 任せる（2026-12-18）。ホスト試験と、SGX を置けない基板でも使う sgcore は持つ
+#if defined(SGNANO_HOST_TEST) || defined(SGNANO_SGCORE)
+#define SH_FILE_CMDS 1
+#endif
+#ifdef SGNANO_SGCORE
+int c_dmesg(int argc, char **argv, io_t *io); // sgcore/cmds.c
+int c_ps(int argc, char **argv, io_t *io);
+int c_mem(int argc, char **argv, io_t *io);
+int c_board(int argc, char **argv, io_t *io);
+int c_resize(int argc, char **argv, io_t *io);
+int c_reboot(int argc, char **argv, io_t *io);
+int c_bootsel(int argc, char **argv, io_t *io);
+int c_fsck(int argc, char **argv, io_t *io);
+int c_setdate(int argc, char **argv, io_t *io);
+int c_clock(int argc, char **argv, io_t *io);
+int c_psram(int argc, char **argv, io_t *io);
+int c_rz(int argc, char **argv, io_t *io);
+int c_sz(int argc, char **argv, io_t *io);
+bool sgcore_cmd_missing(const char *name);
+#endif
 #include "filer/filer.h"
 #include "input/usbfat.h"
 #include "storage/vimg.h"
@@ -64,6 +85,7 @@ typedef struct {
     char **v;
     unsigned n;
 } lines_t;
+#ifdef SH_FILE_CMDS
 static void split_lines(const char *d, uint32_t len, lines_t *L) {
     unsigned n = 0;
     for (uint32_t i = 0; (i < len); (i++))
@@ -107,6 +129,7 @@ static int opt_count(int argc, char **argv, int *i, long def) {
     }
     return (int)n;
 }
+#endif // SH_FILE_CMDS
 
 // ---- ナビゲーション ----
 static int c_cd(int argc, char **argv, io_t *io) {
@@ -328,6 +351,7 @@ static void ents_cb(const sgx_dirent_t *e, void *user) {
     x->size = e->size;
     x->mtime = e->mtime;
 }
+#ifdef SH_FILE_CMDS
 static int ent_cmp(const void *a, const void *b) {
     const char *x = ((const ent_t *)a)->name, *y = ((const ent_t *)b)->name;
     for (; ((*x) && (*y)); (x++), (y++)) {
@@ -438,10 +462,12 @@ static void ls_columns(io_t *io, ents_t *E, bool color, bool classify) {
         io_puts(io, "\n");
     }
 }
+#endif // SH_FILE_CMDS
 typedef struct {
     bool lng, all, one, cls, dironly, tty;
 } ls_opt_t;
 
+#ifdef SH_FILE_CMDS
 // -l -a -1 -F -d を読む。知らない印なら知らせて -1、ほかは名前の頭の位置
 static int ls_parse(int argc, char **argv, io_t *io, ls_opt_t *o) {
     int i = 1;
@@ -592,6 +618,15 @@ static int cat_one(const char *name, const char *d, uint32_t len, io_t *io,
     return 0;
 }
 static int c_cat(int argc, char **argv, io_t *io) {
+    if (((argc == 1) && io->in)) { // パイプは 1 行ずつ（全部はためない）
+        sbuf_t L = {0};
+        while (((!sh_intr()) && io_getline(io, (&L)))) {
+            sb_addc((&L), '\n');
+            io_write(io, sb_str((&L)), L.n);
+        }
+        sb_free((&L));
+        return 0;
+    }
     int i = 1;
     bool number = false;
     if (((i < argc) && (!strcmp(argv[i], "-n")))) {
@@ -600,11 +635,13 @@ static int c_cat(int argc, char **argv, io_t *io) {
     }
     return for_inputs(argc, argv, i, io, "cat", cat_one, (&number));
 }
+#endif // SH_FILE_CMDS
 typedef struct {
     int n;
     bool tail;
     bool many;
 } ht_t;
+#ifdef SH_FILE_CMDS
 static int ht_one(const char *name, const char *d, uint32_t len, io_t *io,
                   void *user) {
     ht_t *h = user;
@@ -630,12 +667,14 @@ static int c_tail(int argc, char **argv, io_t *io) {
     ht_t h = {opt_count(argc, argv, (&i), 10), true, (((argc - i) > 1))};
     return for_inputs(argc, argv, i, io, argv[0], ht_one, (&h));
 }
+#endif // SH_FILE_CMDS
 
 typedef struct {
     bool l, w, c;
     unsigned long tl, tw, tc;
     int files;
 } wc_t;
+#ifdef SH_FILE_CMDS
 static int wc_one(const char *name, const char *d, uint32_t len, io_t *io,
                   void *user) {
     wc_t *x = user;
@@ -696,10 +735,12 @@ static int c_wc(int argc, char **argv, io_t *io) {
     }
     return st;
 }
+#endif // SH_FILE_CMDS
 
 // ---- grep は S:/bin/grep.sgx へ移行（2026-12-14）----
 
 // ---- sort・uniq・tee ----
+#ifdef SH_FILE_CMDS
 static bool sort_num, sort_rev, sort_fold;
 static int sort_cmp(const void *a, const void *b) {
     const char *x = (*(char *const *)a), *y = (*(char *const *)b);
@@ -851,6 +892,7 @@ static int c_tee(int argc, char **argv, io_t *io) {
     sb_free((&all));
     return st;
 }
+#endif // SH_FILE_CMDS
 
 // ---- ファイルの操作 ----
 static int copy_tree(io_t *io, const char *src, const char *dst,
@@ -936,6 +978,7 @@ static int copy_tree(io_t *io, const char *src, const char *dst,
 // 行き先がフォルダなら、その中の同じ名前。0 = よい、1 = 行き先がフォルダでない（複数を写すのに）、2 = つないだパスが長すぎる
 // 【2026-11-28】以前は長すぎるパスを黙って切っていて、別の名前のファイルを作りえた（-Wformat-truncation で見つけた）
 enum { TP_OK = 0, TP_NOTDIR = 1, TP_LONG = 2 };
+#ifdef SH_FILE_CMDS
 static int target_path(const char *dst_abs, const char *src_abs, bool many,
                        char *out) {
     sgx_stat_t d;
@@ -1210,6 +1253,7 @@ static int c_touch(int argc, char **argv, io_t *io) {
     }
     return st;
 }
+#endif // SH_FILE_CMDS
 
 // ---- 変数・環境・別名・履歴 ----
 static int c_set(int argc, char **argv, io_t *io) {
@@ -1379,6 +1423,7 @@ static int c_clear(int argc, char **argv, io_t *io) {
 typedef struct {
     int y, mo, d, h, mi, s, wd;
 } date_t;
+#ifdef SH_FILE_CMDS
 static const char *const date_wday[7] = {"Sun", "Mon", "Tue", "Wed",
                                          "Thu", "Fri", "Sat"};
 
@@ -1441,6 +1486,7 @@ static int c_date(int argc, char **argv, io_t *io) {
               (SA->clock_set() ? "" : " (clock not set)"));
     return 0;
 }
+#endif // SH_FILE_CMDS
 static bool ci_eq(const char *a, const char *b) {
     while (((*a) && (*b))) {
         char x = (*(a++)), y = (*(b++));
@@ -1454,6 +1500,7 @@ static bool ci_eq(const char *a, const char *b) {
     return (((!(*a)) && (!(*b))));
 }
 
+#ifdef SH_FILE_CMDS // ファームでは S:/bin の SGX のコマンドを使う（2026-12-18）
 static int c_sleep(int argc, char **argv, io_t *io) {
     const sh_launch_mode_t mode = sh_next_launch_mode;
     sh_next_launch_mode = SH_LAUNCH_FG;
@@ -1478,6 +1525,7 @@ static int c_sleep(int argc, char **argv, io_t *io) {
     snprintf(text, sizeof text, "sleep %s", argv[1]);
     return sh_job_start_sleep(ms, text, mode, io);
 }
+#endif // SH_FILE_CMDS
 static int c_jobs(int argc, char **argv, io_t *io) {
     (void)argc;
     (void)argv;
@@ -1655,6 +1703,7 @@ static int c_cpuguess(int argc, char **argv, io_t *io) {
     return for_inputs(argc, argv, 1, io, "cpuguess", cpuguess_one,
                       (multi ? (&multi_flag) : NULL));
 }
+#ifdef SH_FILE_CMDS // ファームでは S:/bin の SGX のコマンドを使う（2026-12-18）
 static int c_basename(int argc, char **argv, io_t *io) {
     if ((argc < 2))
         return 1;
@@ -1676,6 +1725,7 @@ static int c_dirname(int argc, char **argv, io_t *io) {
     io_printf(io, "%s\n", b);
     return 0;
 }
+#endif // SH_FILE_CMDS
 static int c_seq(int argc, char **argv, io_t *io) {
     long a = 1, inc = 1, b;
     if ((argc == 2))
@@ -1703,6 +1753,7 @@ static int c_seq(int argc, char **argv, io_t *io) {
 bool filer_shot_busy(void); // src/filer/filer.c（ファームの側）
 void filer_request_shot(const char *dir);
 // 見えている画面を PNG でいまのフォルダへ（Alt+PrintScreen と同じ。写し終わるまで画面を変えない）
+#ifndef SGNANO_SGCORE // sgcore に画面は無い
 typedef struct {
     unsigned n;
     char last[64];
@@ -1741,6 +1792,7 @@ static int c_screenshot(int argc, char **argv, io_t *io) {
         sh_cwd());
     return 1;
 }
+#endif
 static char find_vimg_letter(unsigned slot, bool is_cd) {
     const uint8_t want_msc = (uint8_t)(USBFAT_VIMG_BASE + slot);
     for (char c = 'A'; (c <= 'Z'); (c++)) {
@@ -1855,37 +1907,51 @@ const sh_cmd_t sh_cmds[] = {
     {"7z", c_7z,
      "7z a archive.7z path... | x archive [-oDIR] [name...] | e (no folders) | l archive  (-mx=N)"},
     {"alias", c_alias, "alias [name [text]]  (\\!* = the arguments)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"basename", c_basename, "basename path [suffix]"},
+#endif
+#ifdef SGNANO_SGCORE
+    {"board", c_board, "board  (chip, clock, memory and pins of this board)"},
+    {"bootsel", c_bootsel, "bootsel  (restart as a USB drive to copy a UF2)"},
 #endif
     {"bunzip2", c_compress1, "bunzip2 [-k] [-f] [-v] file.bz2..."},
     {"bzip2", c_compress1,
      "bzip2 [-d] [-k] [-f] [-v] [-1..-9] file...  (file.bz2; -k keeps the original)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"cat", c_cat, "cat [-n] [file...]"},
 #endif
     {"cd", c_cd, "cd [dir | - | ~]"},
     {"chdir", c_cd, "same as cd"},
     {"clear", c_clear, "clear the screen (the lines go to the backlog)"},
+#ifdef SGNANO_SGCORE
+    {"clock", c_clock,
+     "clock [MHz [V] | default]  (from the next start; 150 MHz, 1.10 V is rated)"},
+#endif
     {"command", c_command, "command [-p] [-v|-V] name [args...]  (bypass alias)"},
     {"cpuguess", c_cpuguess,
      "cpuguess [file...]  guess CPU of a program binary (x86 / 6502 / Z80 / 68000)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"cp", c_cp, "cp [-r] source... target"},
     {"date", c_date, "date [+format]  (%Y %m %d %H %M %S %a %s)"},
     {"dirname", c_dirname, "dirname path"},
+#endif
+#ifdef SGNANO_SGCORE
+    {"dmesg", c_dmesg, "dmesg [-c | -f]  (the debug log; -c clears it, -f follows it like Ctrl-[)"},
 #endif
     {"drives", c_drives, "list the drives"},
     {"echo", c_echo, "echo [-n] words..."},
     {"env", c_printenv, "same as printenv"},
     {"exit", c_exit, "exit [status]"},
     {"false", c_false, "status 1"},
+#ifdef SGNANO_SGCORE
+    {"fsck", c_fsck, "fsck [-y]  (check S:; -y repairs it)"},
+#endif
     {"getopts", c_getopts, "getopts optstring name [args...]"},
     {"gunzip", c_compress1, "gunzip [-k] [-f] [-v] file.gz..."},
     {"gzip", c_compress1,
      "gzip [-d] [-k] [-f] [-v] [-1..-9] file...  (file.gz; -k keeps the original)"},
     {"hash", c_hash, "hash [-r] [name...]  (remember command paths)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"head", c_head, "head [-n N | -N] [file...]"},
 #endif
     {"help", c_help, "this list"},
@@ -1897,12 +1963,15 @@ const sh_cmd_t sh_cmds[] = {
     {"logout", c_exit, "same as exit"},
     {"lzma", c_compress1,
      "lzma [-d] [-k] [-f] [-v] [-0..-9] file...  (file.lzma)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"ls", c_ls, "ls [-la1Fd] [path...]"},
+#endif
+#ifdef SGNANO_SGCORE
+    {"mem", c_mem, "mem [-v]  (free memory; -v lists the blocks)"},
 #endif
     {"micropython", c_micropython,
      "micropython [opts] [-c command | file] [args...]"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"mkdir", c_mkdir, "mkdir [-p] dir..."},
 #endif
     {"mount", c_mount,
@@ -1913,37 +1982,58 @@ const sh_cmd_t sh_cmds[] = {
      "mq create NAME [MAXMSG [MSGSIZE]] | send [-p PRIO] [-t SEC] NAME TEXT... | recv [-p] [-t SEC] NAME | info | rm"},
     {"mrbc", c_mrbc, "mrbc [switches] programfile  (-o outfile; .mrb)"},
     {"mruby", c_mruby, "mruby [switches] [-e command | file] [args...]"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"mv", c_mv, "mv source... target"},
 #endif
     {"printenv", c_printenv, "printenv [name]"},
     {"printf", c_printf,
      "printf format [args...]  (\\e \\033 \\x1b \\n; %s %d %x %c %b)"},
+#ifdef SGNANO_SGCORE
+    {"ps", c_ps, "ps  (tasks, the core they ran on, CPU time, stack)"},
+    {"psram", c_psram,
+     "psram [gp0 | gp47 | none] [auto | 1/1 | 1/2 | 1/3]  (from the next start)"},
+#endif
     {"pwd", c_pwd, "print the current directory"},
     {"read", c_read, "read [-r] [-p prompt] [var...]"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"rm", c_rm, "rm [-rf] file..."},
     {"rmdir", c_rmdir, "rmdir dir..."},
+#endif
+#ifdef SGNANO_SGCORE
+    {"reboot", c_reboot, "reboot"},
+    {"resize", c_resize, "resize [cols rows]  (ask the terminal its size)"},
+#endif
+#ifdef SGNANO_SGCORE
+    {"rz", c_rz, "rz [dir]  (receive files with ZMODEM; replaces same names)"},
 #endif
     {"run", c_run,
      "run file [args...]  (a language child: .rb / .mrb / .py / .bas / .sgb / .sgx / .com / .68k / .x)"},
     {"comrun", c_comrun, "comrun file [args...]  (run a .com / .68K / .X with CPU emulation)"},
+#ifndef SGNANO_SGCORE
     {"screenshot", c_screenshot,
      "save the screen as PNG in the current folder (same as Alt+PrintScreen)"},
+#endif
     {"seq", c_seq, "seq [first [incr]] last"},
     {"sem", c_sem, "sem create NAME [VALUE] | post NAME | wait [-t SEC] NAME | value NAME | rm NAME"},
     {"set", c_set, "set [name [= word | = (words)]]"},
+#ifdef SGNANO_SGCORE
+    {"setdate", c_setdate, "setdate YYYY-MM-DD HH:MM[:SS]"},
+#endif
     {"setenv", c_setenv, "setenv [name [value]]"},
     {"sgbasic", c_sgbasic,
      "sgbasic [switches] [-e statement | file] [args...]"},
     {"sgbc", c_sgbc, "sgbc [-c] [-o outfile] programfile  (.sgb)"},
+#ifndef SGNANO_SGCORE
     {"sgcalc", c_sgcalc,
      "sgcalc [file]  (built-in spreadsheet: .ods / .fods / .csv)"},
+#endif
+#ifndef SGNANO_SGCORE
     {"tracker", c_tracker,
      "tracker [file]  (built-in music tracker: .sgt / .smf)"},
+#endif
     {"shm", c_shm,
      "shm create NAME SIZE | write NAME OFFSET TEXT... | read NAME [OFF [LEN]] | dump NAME [OFF [LEN]] | info | rm"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"sleep", c_sleep, "sleep seconds"},
 #endif
     {"start", c_start,
@@ -1958,26 +2048,29 @@ const sh_cmd_t sh_cmds[] = {
     {"stop", c_suspend, "stop [id | %id]  (same as suspend)"},
     {"ends", c_ends, "ends [-9|-f] id | %id  (terminate a job)"},
     {"wait", c_wait, "wait [id | %id]  (wait for background job(s))"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"sort", c_sort, "sort [-nrfu] [file...]"},
 #endif
     {"source", c_source, "source file"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SGNANO_SGCORE
+    {"sz", c_sz, "sz file  (send a file with ZMODEM)"},
+#endif
+#ifdef SH_FILE_CMDS
     {"tail", c_tail, "tail [-n N | -N] [file...]"},
 #endif
     {"tar", c_tar,
      "tar -c|-x|-t [-z|-j|-J|--lzma] [-v] -f archive [-C dir] [path...]  (c: the name picks .tar.gz etc.)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"tee", c_tee, "tee [-a] file..."},
 #endif
     {"test", c_test, "test expr  (-e -f -d -s -r -w -x -z -n = != -eq -ne -lt -le -gt -ge ! -a -o)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"touch", c_touch, "touch file..."},
 #endif
     {"true", c_true, "status 0"},
     {"umask", c_umask, "umask [-S] [mode]  (stored for future POSIX FS; no-op on FAT)"},
     {"umount", c_umount, "umount <drive: | all>  (unmount virtual drive)"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"uniq", c_uniq, "uniq [-cd] [file]"},
 #endif
     {"unalias", c_unalias, "unalias name..."},
@@ -1986,7 +2079,7 @@ const sh_cmd_t sh_cmds[] = {
     {"unsetenv", c_unsetenv, "unsetenv name..."},
     {"unxz", c_compress1, "unxz [-k] [-f] [-v] file.xz..."},
     {"unzip", c_unzip, "unzip [-l] [-q] [-j] [-d dir] archive [name...]"},
-#ifdef SGNANO_HOST_TEST
+#ifdef SH_FILE_CMDS
     {"wc", c_wc, "wc [-lwc] [file...]"},
 #endif
     {"where", c_which, "same as which"},
@@ -2007,8 +2100,13 @@ const sh_cmd_t *sh_find_cmd(const char *name) {
 static int c_help(int argc, char **argv, io_t *io) {
     (void)argc;
     (void)argv;
-    for (unsigned i = 0; (i < sh_ncmds); (i++))
+    for (unsigned i = 0; (i < sh_ncmds); (i++)) {
+#ifdef SGNANO_SGCORE
+        if (sgcore_cmd_missing(sh_cmds[i].name)) // まだ動かないものは出さない
+            continue;
+#endif
         io_printf(io, "  %-9s %s\n", sh_cmds[i].name, sh_cmds[i].help);
+    }
     io_puts(
         io,
         "  control: if (expr) cmd / if (expr) then ... else if (expr) then ... else ... endif,\n"

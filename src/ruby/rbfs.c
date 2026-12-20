@@ -629,6 +629,10 @@ static rbfs_err_t rbfs_mkdir_impl(const char *abs) {
     if ((b.d.type == FDRV_ISO))
         return RBFS_EROFS;
     io_reset(NULL, 0);
+    if (usbfat_dir_too_deep(rb_path_rel(abs))) {
+        note_why("the folder is nested too deep");
+        return RBFS_EINVAL;
+    }
     if ((!(b.v ? fs_mkdir(b.v, rb_path_rel(abs), rbfs_io_done)
                : usbfat_mkdir(rb_path_rel(abs), rbfs_io_done))))
         return RBFS_EIO;
@@ -991,6 +995,30 @@ void rbfs_finish(void) {
     op_lock();
     usb_lock();
     rbfs_finish_impl();
+    usb_unlock();
+    op_unlock();
+}
+// 読み書きの途中だと fs_cache_release は何もしないので、終わるまで待つ（上限 1 秒）。ZMODEM で書いた
+// 直後（ファイラーが一覧を読み直している）に Doom を始めると、キャッシュが PSRAM の真ん中に残って空きが
+// 2 つに割れ、「not enough PSRAM」で終わった（2026-12-18）
+#define CACHE_RELEASE_MS 1000u
+void rbfs_cache_release_wait(void) {
+    op_lock();
+    usb_lock();
+    const uint32_t t0 = to_ms_since_boot(get_absolute_time());
+    bool ok = fs_cache_release();
+    while ((!ok)) {
+        rbfs_yield();
+        ok = fs_cache_release();
+        if (((to_ms_since_boot(get_absolute_time()) - t0) > CACHE_RELEASE_MS))
+            break;
+    }
+    const uint32_t ms = (to_ms_since_boot(get_absolute_time()) - t0);
+    if ((!ok))
+        printf("[rbfs] the fs cache stays in use (%lu ms)\n",
+               (unsigned long)ms);
+    else if ((ms > 0u))
+        printf("[rbfs] fs cache released after %lu ms\n", (unsigned long)ms);
     usb_unlock();
     op_unlock();
 }

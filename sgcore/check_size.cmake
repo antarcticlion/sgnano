@@ -1,0 +1,7 @@
+if(NOT DEFINED MAX_BYTES)
+    set(MAX_BYTES 1048576)
+endif()
+file(SIZE ${BIN} n)
+if(n GREATER ${MAX_BYTES})
+    message(FATAL_ERROR "sgcore: ${n} bytes do not fit in ${MAX_BYTES} bytes below S:")
+endif()

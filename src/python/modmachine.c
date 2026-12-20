@@ -2062,6 +2062,26 @@ static mp_obj_t m_pio2_available(mp_obj_t self) {
     return mp_obj_new_bool((userio_pio2_available() != 0));
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(m_pio2_available_obj, m_pio2_available);
+static mp_obj_t m_pio2_available_mask(mp_obj_t self) {
+    (void)self;
+    return mp_obj_new_int((mp_int_t)userio_pio_available_mask());
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(m_pio2_available_mask_obj,
+                                 m_pio2_available_mask);
+static mp_obj_t m_pio2_select(size_t n_args, const mp_obj_t *args) {
+    const int n = ((n_args > 1u) ? (int)mp_obj_get_int(args[1]) : -1);
+    return mp_obj_new_int(userio_pio_select(n));
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(m_pio2_select_obj, 1, 2,
+                                           m_pio2_select);
+static mp_obj_t m_pio2_set_gpio_base(mp_obj_t self, mp_obj_t pio_idx,
+                                     mp_obj_t base) {
+    (void)self;
+    return mp_obj_new_int(userio_pio_set_gpio_base(
+        (unsigned)mp_obj_get_int(pio_idx), (unsigned)mp_obj_get_int(base)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(m_pio2_set_gpio_base_obj,
+                                 m_pio2_set_gpio_base);
 static mp_obj_t m_pio2_load(mp_obj_t self, mp_obj_t seq) {
     (void)self;
     size_t n = 0;
@@ -2265,6 +2285,11 @@ static MP_DEFINE_CONST_FUN_OBJ_2(m_pio2_irq_clear_obj, m_pio2_irq_clear);
 
 static const mp_rom_map_elem_t machine_pio2_locals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_available), MP_ROM_PTR((&m_pio2_available_obj))},
+    {MP_ROM_QSTR(MP_QSTR_available_mask),
+     MP_ROM_PTR((&m_pio2_available_mask_obj))},
+    {MP_ROM_QSTR(MP_QSTR_select), MP_ROM_PTR((&m_pio2_select_obj))},
+    {MP_ROM_QSTR(MP_QSTR_set_gpio_base),
+     MP_ROM_PTR((&m_pio2_set_gpio_base_obj))},
     {MP_ROM_QSTR(MP_QSTR_load), MP_ROM_PTR((&m_pio2_load_obj))},
     {MP_ROM_QSTR(MP_QSTR_insn), MP_ROM_PTR((&m_pio2_insn_obj))},
     {MP_ROM_QSTR(MP_QSTR_load_staged), MP_ROM_PTR((&m_pio2_load_staged_obj))},
@@ -2408,6 +2433,170 @@ static MP_DEFINE_CONST_OBJ_TYPE(machine_adc_type, MP_QSTR_ADC,
                                 &machine_adc_locals);
 static machine_namespace_t machine_adc_obj = {{(&machine_adc_type)}};
 
+// ---- MCULINK（machine.MCULink、2026-12-20、ABI 5.51）----
+static mp_obj_t m_ml_open(size_t n_args, const mp_obj_t *pos_args,
+                          mp_map_t *kw_args) {
+    (void)n_args;
+    (void)pos_args;
+    enum {
+        ARG_transport, ARG_tx_unit, ARG_rx_unit, ARG_spi_mode, ARG_iface,
+        ARG_word_bits, ARG_clock_hz, ARG_tx_data_pin, ARG_tx_sck_pin,
+        ARG_tx_cs_pin, ARG_rx_data_pin, ARG_rx_sck_pin, ARG_rx_cs_pin,
+        ARG_rx_ready_pin, ARG_tx_ready_pin, ARG_max_payload, ARG_flags,
+        ARG_peer_handle
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_transport, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = SGX_ML_TRANSPORT_LOOPBACK}},
+        {MP_QSTR_tx_unit, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 0}},
+        {MP_QSTR_rx_unit, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 1}},
+        {MP_QSTR_spi_mode, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 0}},
+        {MP_QSTR_iface, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = SGX_ML_IF_SPI_X1}},
+        {MP_QSTR_word_bits, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 8}},
+        {MP_QSTR_clock_hz, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 1000000}},
+        {MP_QSTR_tx_data_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_tx_sck_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_tx_cs_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_rx_data_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_rx_sck_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_rx_cs_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_rx_ready_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_tx_ready_pin, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+        {MP_QSTR_max_payload, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 512}},
+        {MP_QSTR_flags, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 0}},
+        {MP_QSTR_peer_handle, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1}},
+    };
+    mp_arg_val_t vals[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(0, NULL, kw_args, MP_ARRAY_SIZE(allowed_args),
+                     allowed_args, vals);
+    sgx_mculink_cfg_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.transport = (uint8_t)vals[ARG_transport].u_int;
+    cfg.tx_unit = (uint8_t)vals[ARG_tx_unit].u_int;
+    cfg.rx_unit = (uint8_t)vals[ARG_rx_unit].u_int;
+    cfg.spi_mode = (uint8_t)vals[ARG_spi_mode].u_int;
+    cfg.iface = (uint16_t)vals[ARG_iface].u_int;
+    cfg.word_bits = (uint16_t)vals[ARG_word_bits].u_int;
+    cfg.clock_hz = (uint32_t)vals[ARG_clock_hz].u_int;
+    cfg.tx_data_pin = (int8_t)vals[ARG_tx_data_pin].u_int;
+    cfg.tx_sck_pin = (int8_t)vals[ARG_tx_sck_pin].u_int;
+    cfg.tx_cs_pin = (int8_t)vals[ARG_tx_cs_pin].u_int;
+    cfg.rx_data_pin = (int8_t)vals[ARG_rx_data_pin].u_int;
+    cfg.rx_sck_pin = (int8_t)vals[ARG_rx_sck_pin].u_int;
+    cfg.rx_cs_pin = (int8_t)vals[ARG_rx_cs_pin].u_int;
+    cfg.rx_ready_pin = (int8_t)vals[ARG_rx_ready_pin].u_int;
+    cfg.tx_ready_pin = (int8_t)vals[ARG_tx_ready_pin].u_int;
+    cfg.max_payload = (uint16_t)vals[ARG_max_payload].u_int;
+    cfg.flags = (uint16_t)vals[ARG_flags].u_int;
+    cfg.peer_handle = (int8_t)vals[ARG_peer_handle].u_int;
+    return mp_obj_new_int(userio_mculink_open(&cfg));
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(m_ml_open_obj, 1, m_ml_open);
+static mp_obj_t m_ml_close(mp_obj_t self, mp_obj_t h) {
+    (void)self;
+    return mp_obj_new_int(userio_mculink_close((int)mp_obj_get_int(h)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(m_ml_close_obj, m_ml_close);
+static mp_obj_t m_ml_poll(mp_obj_t self, mp_obj_t h) {
+    (void)self;
+    return mp_obj_new_int(userio_mculink_poll((int)mp_obj_get_int(h)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(m_ml_poll_obj, m_ml_poll);
+static mp_obj_t m_ml_send(mp_obj_t self, mp_obj_t h, mp_obj_t data) {
+    (void)self;
+    mp_buffer_info_t bi;
+    mp_get_buffer_raise(data, &bi, MP_BUFFER_READ);
+    return mp_obj_new_int(
+        userio_mculink_send((int)mp_obj_get_int(h), bi.buf, (uint32_t)bi.len));
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(m_ml_send_obj, m_ml_send);
+static mp_obj_t m_ml_recv(size_t n_args, const mp_obj_t *args) {
+    (void)args[0];
+    const int h = (int)mp_obj_get_int(args[1]);
+    mp_int_t max = (n_args >= 3) ? mp_obj_get_int(args[2]) : 1024;
+    if (max <= 0)
+        return mp_const_none;
+    if (max > 1024)
+        max = 1024;
+    uint8_t buf[1024];
+    const int r = userio_mculink_recv(h, buf, (uint32_t)max);
+    if (r < 0)
+        return mp_obj_new_int(r);
+    if (r == 0)
+        return mp_const_none;
+    return mp_obj_new_bytes(buf, (size_t)r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(m_ml_recv_obj, 2, 3, m_ml_recv);
+static mp_obj_t m_ml_state(mp_obj_t self, mp_obj_t h) {
+    (void)self;
+    return mp_obj_new_int(userio_mculink_state((int)mp_obj_get_int(h)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(m_ml_state_obj, m_ml_state);
+static mp_obj_t m_ml_mtu(mp_obj_t self, mp_obj_t h) {
+    (void)self;
+    return mp_obj_new_int(userio_mculink_mtu((int)mp_obj_get_int(h)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(m_ml_mtu_obj, m_ml_mtu);
+static mp_obj_t m_ml_tx_space(mp_obj_t self, mp_obj_t h) {
+    (void)self;
+    return mp_obj_new_int(userio_mculink_tx_space((int)mp_obj_get_int(h)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(m_ml_tx_space_obj, m_ml_tx_space);
+static mp_obj_t m_ml_stats(mp_obj_t self, mp_obj_t h) {
+    (void)self;
+    sgx_mculink_stats_t st;
+    if (userio_mculink_stats((int)mp_obj_get_int(h), &st) != 0)
+        return mp_const_none;
+    mp_obj_t d = mp_obj_new_dict(12);
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_tx_bytes), mp_obj_new_int_from_uint(st.tx_bytes));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_bytes), mp_obj_new_int_from_uint(st.rx_bytes));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_tx_frames), mp_obj_new_int_from_uint(st.tx_frames));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_frames), mp_obj_new_int_from_uint(st.rx_frames));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_tx_data_frames), mp_obj_new_int_from_uint(st.tx_data_frames));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_data_frames), mp_obj_new_int_from_uint(st.rx_data_frames));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_crc_errors), mp_obj_new_int_from_uint(st.rx_crc_errors));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_format_errors), mp_obj_new_int_from_uint(st.rx_format_errors));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_overflow_errors), mp_obj_new_int_from_uint(st.rx_overflow_errors));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_rx_data_dropped), mp_obj_new_int_from_uint(st.rx_data_dropped));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_flow_stalls), mp_obj_new_int_from_uint(st.flow_stalls));
+    mp_obj_dict_store(d, MP_OBJ_NEW_QSTR(MP_QSTR_peer_timeouts), mp_obj_new_int_from_uint(st.peer_timeouts));
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(m_ml_stats_obj, m_ml_stats);
+
+static const mp_rom_map_elem_t machine_mculink_locals_table[] = {
+    {MP_ROM_QSTR(MP_QSTR_open), MP_ROM_PTR((&m_ml_open_obj))},
+    {MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR((&m_ml_close_obj))},
+    {MP_ROM_QSTR(MP_QSTR_poll), MP_ROM_PTR((&m_ml_poll_obj))},
+    {MP_ROM_QSTR(MP_QSTR_send), MP_ROM_PTR((&m_ml_send_obj))},
+    {MP_ROM_QSTR(MP_QSTR_recv), MP_ROM_PTR((&m_ml_recv_obj))},
+    {MP_ROM_QSTR(MP_QSTR_state), MP_ROM_PTR((&m_ml_state_obj))},
+    {MP_ROM_QSTR(MP_QSTR_mtu), MP_ROM_PTR((&m_ml_mtu_obj))},
+    {MP_ROM_QSTR(MP_QSTR_tx_space), MP_ROM_PTR((&m_ml_tx_space_obj))},
+    {MP_ROM_QSTR(MP_QSTR_stats), MP_ROM_PTR((&m_ml_stats_obj))},
+    {MP_ROM_QSTR(MP_QSTR_LOOPBACK), MP_ROM_INT(SGX_ML_TRANSPORT_LOOPBACK)},
+    {MP_ROM_QSTR(MP_QSTR_RP2_PIO), MP_ROM_INT(SGX_ML_TRANSPORT_RP2_PIO)},
+    {MP_ROM_QSTR(MP_QSTR_RP2_SPI), MP_ROM_INT(SGX_ML_TRANSPORT_RP2_SPI)},
+    {MP_ROM_QSTR(MP_QSTR_IF_SPI_X1), MP_ROM_INT(SGX_ML_IF_SPI_X1)},
+    {MP_ROM_QSTR(MP_QSTR_IF_SPI_X2), MP_ROM_INT(SGX_ML_IF_SPI_X2)},
+    {MP_ROM_QSTR(MP_QSTR_IF_SPI_X4), MP_ROM_INT(SGX_ML_IF_SPI_X4)},
+    {MP_ROM_QSTR(MP_QSTR_IF_SPI_X8), MP_ROM_INT(SGX_ML_IF_SPI_X8)},
+    {MP_ROM_QSTR(MP_QSTR_IF_SPI_X16), MP_ROM_INT(SGX_ML_IF_SPI_X16)},
+    {MP_ROM_QSTR(MP_QSTR_IF_DVP8), MP_ROM_INT(SGX_ML_IF_DVP8)},
+    {MP_ROM_QSTR(MP_QSTR_F_TX_REVERSE), MP_ROM_INT(SGX_ML_F_TX_REVERSE)},
+    {MP_ROM_QSTR(MP_QSTR_F_RX_REVERSE), MP_ROM_INT(SGX_ML_F_RX_REVERSE)},
+    {MP_ROM_QSTR(MP_QSTR_F_TX_ONLY), MP_ROM_INT(SGX_ML_F_TX_ONLY)},
+    {MP_ROM_QSTR(MP_QSTR_F_RX_ONLY), MP_ROM_INT(SGX_ML_F_RX_ONLY)},
+    {MP_ROM_QSTR(MP_QSTR_STOPPED), MP_ROM_INT(SGX_ML_STATE_STOPPED)},
+    {MP_ROM_QSTR(MP_QSTR_HANDSHAKE), MP_ROM_INT(SGX_ML_STATE_HANDSHAKE)},
+    {MP_ROM_QSTR(MP_QSTR_UP), MP_ROM_INT(SGX_ML_STATE_UP)},
+};
+static MP_DEFINE_CONST_DICT(machine_mculink_locals,
+                            machine_mculink_locals_table);
+static MP_DEFINE_CONST_OBJ_TYPE(machine_mculink_type, MP_QSTR_MCULink,
+                                MP_TYPE_FLAG_NONE, locals_dict,
+                                &machine_mculink_locals);
+static machine_namespace_t machine_mculink_obj = {{(&machine_mculink_type)}};
+
 extern const mp_obj_fun_builtin_var_t machine_gfx_obj; // modmachine_gfx.c
 extern const mp_obj_type_t machine_shm_type, machine_mq_type, machine_sem_type,
     machine_mutex_type;                       // modipc.c（ABI 5.42 と同じ IPC）
@@ -2420,6 +2609,7 @@ static const mp_rom_map_elem_t machine_module_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_GPIO), MP_ROM_PTR((&machine_gpio_obj))},
     {MP_ROM_QSTR(MP_QSTR_PIO2), MP_ROM_PTR((&machine_pio2_obj))},
     {MP_ROM_QSTR(MP_QSTR_ADC), MP_ROM_PTR((&machine_adc_obj))},
+    {MP_ROM_QSTR(MP_QSTR_MCULink), MP_ROM_PTR((&machine_mculink_obj))},
     {MP_ROM_QSTR(MP_QSTR_IPC), MP_ROM_PTR((&machine_ipc_obj))},
     {MP_ROM_QSTR(MP_QSTR_SharedMemory), MP_ROM_PTR((&machine_shm_type))},
     {MP_ROM_QSTR(MP_QSTR_MessageQueue), MP_ROM_PTR((&machine_mq_type))},

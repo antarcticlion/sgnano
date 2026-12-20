@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME activat/dezactivat
 ui	IME の言語（日本語 / English / 한국어）	Limba IME (Japoneză / Engleză / Coreeană)
 ui	ひらがな / カタカナで確定	Comite ca hiragana / katakana
 ui	エディタのヘルプ	Ajutorul editorului
-ui	シェル	Coajă
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (un subset csh. ieșire / Ctrl-D pentru a reveni, ajutor listează comenzile)
 ui	一覧と移動	Lista și mutarea
 ui	ファイルの操作	Operații cu fișiere
@@ -1205,3 +1205,5 @@ msg.phrase	2 Open	2 Deschi
 msg.phrase	4 SaveAs	4 Ca
 msg.phrase	12 Quit	12 Ieșir
 msg.phrase	3 Save	3 Salv.
+ui	起動後の画面	Ecran de pornire
+ui	ファイラー	Manager de fișiere

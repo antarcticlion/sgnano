@@ -5,8 +5,11 @@
 #include <string.h>
 
 static sgcc_type_t *alloc_ty(sgcc_unit_t *u, sgcc_ty_kind_t k, int sz, int al, bool is_u) {
+    const bool basic = ((k <= TY_DOUBLE) && (k != TY_PTR));
+    if (basic && (u->basic[k][is_u] != NULL)) return u->basic[k][is_u];
     sgcc_type_t *t = (sgcc_type_t *)calloc(1, sizeof(sgcc_type_t));
     if (!t) return NULL;
+    if (basic) u->basic[k][is_u] = t;
     t->kind = k;
     t->size = sz;
     t->align = al;
@@ -62,10 +65,12 @@ sgcc_type_t *sgcc_ty_struct(sgcc_unit_t *u, bool is_union) {
 }
 
 sgcc_type_t *sgcc_ty_ptr(sgcc_unit_t *u, sgcc_type_t *base) {
+    if ((base != NULL) && (base->ptr_to != NULL)) return base->ptr_to;
     int sz = u->target ? u->target->ptr_size : 4;
     int al = u->target ? u->target->ptr_align : 4;
     sgcc_type_t *t = alloc_ty(u, TY_PTR, sz, al, true);
     if (t) t->base = base;
+    if (base != NULL) base->ptr_to = t;
     return t;
 }
 
@@ -184,6 +189,42 @@ static sgcc_type_t *common_ty(sgcc_unit_t *u, sgcc_type_t *a, sgcc_type_t *b) {
     return int_ty_for_size(u, a->size, a->is_unsigned || b->is_unsigned);
 }
 
+char *sgcc_intern(sgcc_intern_t *t, const char *s) {
+    if ((t->n * 4u) >= (t->cap * 3u)) {
+        const uint32_t nc = ((t->cap != 0u) ? (t->cap * 2u) : 256u);
+        char **const nt = (char **)calloc(nc, sizeof(*nt));
+        for (uint32_t i = 0; i < t->cap; i++) {
+            if (t->tab[i] == NULL) continue;
+            uint32_t h = 2166136261u;
+            for (const char *p = t->tab[i]; *p != 0; p++) h = ((h ^ (uint8_t)*p) * 16777619u);
+            while (nt[h & (nc - 1u)] != NULL) h++;
+            nt[h & (nc - 1u)] = t->tab[i];
+        }
+        free(t->tab);
+        t->tab = nt;
+        t->cap = nc;
+    }
+    uint32_t h = 2166136261u;
+    for (const char *p = s; *p != 0; p++) h = ((h ^ (uint8_t)*p) * 16777619u);
+    for (;; h++) {
+        char **const e = &t->tab[h & (t->cap - 1u)];
+        if (*e == NULL) {
+            const size_t n = (strlen(s) + 1u);
+            *e = (char *)malloc(n);
+            memcpy(*e, s, n);
+            t->n++;
+            return *e;
+        }
+        if (strcmp(*e, s) == 0) return *e;
+    }
+}
+
+void sgcc_intern_free(sgcc_intern_t *t) {
+    for (uint32_t i = 0; i < t->cap; i++) free(t->tab[i]);
+    free(t->tab);
+    memset(t, 0, sizeof(*t));
+}
+
 void sgcc_add_type(sgcc_unit_t *u, sgcc_node_t *node) {
     if (!node) return;
     sgcc_add_type(u, node->lhs);
@@ -299,3 +340,7 @@ void sgcc_add_type(sgcc_unit_t *u, sgcc_node_t *node) {
         return;
     }
 }
+
+#include "sgcc_lower.inc"
+#include "sgcc_opt.inc"
+#include "sgcc_plan.inc"

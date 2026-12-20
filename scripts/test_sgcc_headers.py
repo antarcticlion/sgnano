@@ -29,6 +29,7 @@ SGCC_SRCS = [
     )
 ]
 SGCC_SRCS.append(os.path.join(REPO, "src", "filer", "fdisasm.c"))
+SGCC_DEPS = SGCC_SRCS + [os.path.join(SGCC_DIR, "sgcc_iconv.inc")]
 TARGETS = ["m33-sgx", "x86", "6502", "z80", "68000"]
 QEMU = os.path.join(REPO, "build_tools", "qemu", "root")
 M33_HARNESS = os.path.join(REPO, "scripts", "sgcc_c99_harness")
@@ -605,6 +606,7 @@ int main(void) {
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdint.h>
 static int my_sprintf(char *b, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt); int r = vsprintf(b, fmt, ap); va_end(ap); return r;
 }
@@ -708,6 +710,25 @@ int main(void) {
   fclose(f);
   remove("test3.txt");
   if (ungetc('q', stdin) != 'q' || getchar() != 'q' || getchar() != EOF) return 48;
+
+  /* a file larger than the first buffer: read and append keep everything */
+  f = fopen("big.txt", "wb");
+  if (!f) return 49;
+  for (x = 0; x < 500; x++) if (fwrite("0123456789ABCDEF\n", 1, 17, f) != 17) return 50;
+  if (fclose(f) != 0) return 51;
+  f = fopen("big.txt", "ab");
+  if (!f) return 52;
+  if (fwrite("END", 1, 3, f) != 3 || fclose(f) != 0) return 53;
+  f = fopen("big.txt", "rb");
+  if (!f) return 54;
+  for (n = 0; fgetc(f) != EOF; n++) { }
+  if (n != 8503) return 55;
+  fclose(f);
+  remove("big.txt");
+  /* length modifiers z, t, j */
+  sprintf(b, "%zu %5zu|%td|%-4zd|%jd %jx %%zu", sizeof(int), sizeof b, &b[7] - &b[2],
+          (size_t)3, (intmax_t)-5000000000LL, (uintmax_t)0x123456789ULL);
+  if (strcmp(b, "4   128|5|3   |-5000000000 123456789 %zu") != 0) return 56;
   puts("STDIO_OK");
   return 0;
 }
@@ -1612,7 +1633,7 @@ def build_sgcc(td, sgcc_override=None):
     cache = os.path.join(cache_dir, "sgcc_host")
     try:
         os.makedirs(cache_dir, exist_ok=True)
-        src_mtime = max(os.path.getmtime(p) for p in SGCC_SRCS)
+        src_mtime = max(os.path.getmtime(p) for p in SGCC_DEPS)
         if (os.path.exists(cache) and os.path.getmtime(cache) >= src_mtime):
             return cache
     except OSError:

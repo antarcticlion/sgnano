@@ -6,10 +6,26 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SYSDISK_OFFSET 0x00800000u // フラッシュの中の位置（8MB 目）
-#define SYSDISK_BYTES 0x00400000u  // 4MB（0x00C00000 からはフォント ROM）
-#define SYSDISK_SECTORS (SYSDISK_BYTES / 512u)
 #define SYSDISK_BLOCK 4096u // 消去の単位 = クラスタ
+#ifdef SGNANO_SYSDISK_DYNAMIC
+// ヘッドレス構成 sgcore（2026-12-20）: ファームの後ろからフラッシュの末尾までを S: にする
+void sysdisk_configure(uint32_t offset, uint32_t bytes);
+uint32_t sysdisk_offset(void);
+uint32_t sysdisk_bytes(void);
+uint32_t sysdisk_sectors(void);
+#define SYSDISK_OFFSET (sysdisk_offset())
+#define SYSDISK_BYTES (sysdisk_bytes())
+#define SYSDISK_SECTORS (sysdisk_sectors())
+#else
+#define SYSDISK_OFFSET 0x00800000u // フラッシュの中の位置（8MB 目）
+#ifdef SGNANO_SYSDISK_8M
+// 旧 sgcore 8MB 固定（互換用）
+#define SYSDISK_BYTES 0x00800000u
+#else
+#define SYSDISK_BYTES 0x00400000u  // 4MB（0x00C00000 からはフォント ROM）
+#endif
+#define SYSDISK_SECTORS (SYSDISK_BYTES / 512u)
+#endif
 
 // 消せない・名前を変えられないシステムのフォルダ（ルートに。フォーマットのとき作る。属性はシステム）
 #define SYSDISK_DIRS 3u

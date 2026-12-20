@@ -561,6 +561,10 @@ static void run_step(void) {
     op_done = false;
     if (e->dir) { // フォルダを作る
         bool started;
+        if (usbfat_dir_too_deep(dp)) {
+            cannot("could not make", dp, "the path is too long");
+            return;
+        }
         if ((J->dst.kind == FCOPY_DST_FS))
             started = fs_mkdir(J->dvol, dp, op_cb);
         else {

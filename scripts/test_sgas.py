@@ -14,6 +14,8 @@ SGAS_X86_SRC = os.path.join(ROOT, "apps", "sgas", "x86asm.c")
 SGAS_6502_SRC = os.path.join(ROOT, "apps", "sgas", "m6502asm.c")
 SGAS_Z80_SRC = os.path.join(ROOT, "apps", "sgas", "z80asm.c")
 SGAS_M68K_SRC = os.path.join(ROOT, "apps", "sgas", "m68kasm.c")
+SGAS_PP_SRC = os.path.join(ROOT, "apps", "sgas", "sgas_pp.c")
+SGAS_OBJ_SRC = os.path.join(ROOT, "apps", "sgas", "sgas_obj.c")
 INC_SGX = os.path.join(ROOT, "sdk", "sgx", "include")
 
 SGX_MAGIC = 0x31584753  # "SGX1"
@@ -107,7 +109,8 @@ def main():
             "-fsanitize=address,undefined",
             "-DSGAS_HOST_TEST",
             f"-I{INC_SGX}",
-            SGAS_SRC, SGAS_X86_SRC, SGAS_6502_SRC, SGAS_Z80_SRC, SGAS_M68K_SRC, "-o", exe,
+            SGAS_SRC, SGAS_X86_SRC, SGAS_6502_SRC, SGAS_Z80_SRC, SGAS_M68K_SRC,
+            SGAS_PP_SRC, SGAS_OBJ_SRC, "-o", exe,
         ]
         r = subprocess.run(cc, capture_output=True, text=True)
         if r.returncode != 0:
@@ -1578,6 +1581,82 @@ int main(int argc, char **argv) {
               "68000 rejects --cpu=68020")
         r = subprocess.run([exe, "--list-targets"], capture_output=True, text=True)
         check(r.returncode == 0 and "68000" in r.stdout, "sgas lists 68000 target")
+
+        # 共通の前処理（2026-12-18、E-2）: .include と .macro。マクロを使った版と手で展開した版が
+        # 同じバイト列になること（4 CPU）、M33 は .include だけ（.macro は前から sgas.c が扱う）
+        pp_dir = os.path.join(td, "pp")
+        os.makedirs(os.path.join(pp_dir, "inc"), exist_ok=True)
+
+        def pp_asm(name, text, target, ext):
+            src = os.path.join(pp_dir, name + ".s")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(text)
+            out = os.path.join(pp_dir, name + ext)
+            args = [exe, src, "-o", out]
+            if target:
+                args.insert(1, f"--target={target}")
+            r = subprocess.run(args, capture_output=True, text=True)
+            data = open(out, "rb").read() if r.returncode == 0 and os.path.exists(out) else None
+            return r, data
+
+        with open(os.path.join(pp_dir, "inc", "z80.inc"), "w", encoding="utf-8") as f:
+            f.write("; BDOS\n.macro bdos fn, arg=0\n    ld c,\\fn\n    ld de,\\arg\n"
+                    "    call 5\n.endm\n")
+        pp_cases = [
+            ("z80", ".com",
+             '.include "inc/z80.inc"\n.macro twice ch\n    ld e,\\ch\n    ld e,\\ch\n.endm\n'
+             ".macro lp n\n    ld b,\\n\nl\\@: djnz l\\@\n.endm\n"
+             ".macro early\n    nop\n    .exitm\n    halt\n.endm\n"
+             "start: twice 'A'\nhere: lp 3\n    lp 2\n    early\n    bdos 9, msg\n    bdos 0\n"
+             "msg: db 'OK$'\n",
+             "start:\n    ld e,'A'\n    ld e,'A'\nhere:\n    ld b,3\nl0: djnz l0\n    ld b,2\n"
+             "l1: djnz l1\n    nop\n    ld c,9\n    ld de,msg\n    call 5\n    ld c,0\n"
+             "    ld de,0\n    call 5\nmsg: db 'OK$'\n"),
+            ("x86", ".com",
+             ".intel_syntax noprefix\n.code16\n.macro putc ch\n    mov dl, \\ch\n    mov ah, 2\n"
+             "    int 0x21\n.endm\n    putc 'A'\n    putc 'B'\n    ret\n",
+             ".intel_syntax noprefix\n.code16\n    mov dl, 'A'\n    mov ah, 2\n    int 0x21\n"
+             "    mov dl, 'B'\n    mov ah, 2\n    int 0x21\n    ret\n"),
+            ("6502", ".com",
+             ".macro putc ch\n    lda #\\ch\n    ldy #2\n    jsr __bdos\n.endm\n"
+             "    putc 'A'\n    putc 'B'\n    rts\n",
+             "    lda #'A'\n    ldy #2\n    jsr __bdos\n    lda #'B'\n    ldy #2\n"
+             "    jsr __bdos\n    rts\n"),
+            ("68000", ".bin",
+             ".macro putc ch\n    moveq #1,%d0\n    move.l #\\ch,%d1\n    trap #15\n.endm\n"
+             "    putc 65\n    putc 66\n    rts\n",
+             "    moveq #1,%d0\n    move.l #65,%d1\n    trap #15\n    moveq #1,%d0\n"
+             "    move.l #66,%d1\n    trap #15\n    rts\n"),
+        ]
+        for tgt, ext, with_mac, expanded in pp_cases:
+            r1, d1 = pp_asm("pp_" + tgt + "_m", with_mac, tgt, ext)
+            r2, d2 = pp_asm("pp_" + tgt + "_e", expanded, tgt, ext)
+            check(d1 is not None and d1 == d2,
+                  f"{tgt}: .macro/.include expand to the same bytes ({r1.stderr.strip()} {r2.stderr.strip()})")
+        with open(os.path.join(pp_dir, "inc", "m33.inc"), "w", encoding="utf-8") as f:
+            f.write('.macro hello\n    ldr r0, =msg\n    bl puts\n.endm\n.data\nmsg: .asciz "HI33"\n.text\n')
+        r1, d1 = pp_asm("pp_m33_i", '.global main\n.include "inc/m33.inc"\nmain:\n    hello\n'
+                        "    movs r0, #0\n    bx lr\n", None, ".sgx")
+        r2, d2 = pp_asm("pp_m33_e", ".global main\n.macro hello\n    ldr r0, =msg\n    bl puts\n"
+                        '.endm\n.data\nmsg: .asciz "HI33"\n.text\nmain:\n    hello\n'
+                        "    movs r0, #0\n    bx lr\n", None, ".sgx")
+        check(d1 is not None and d1 == d2, f"m33: .include matches inline ({r1.stderr.strip()})")
+        pp_errs = [
+            ("z80", ".macro a x\n nop\n.endm\n a 1,2\n", "takes 1 argument"),
+            ("z80", ".macro a x\n nop\n", ".macro without .endm"),
+            ("6502", '.include "nope.inc"\n', "cannot open include file"),
+            ("x86", ".macro r\n r\n.endm\n r\n", "nested too deeply"),
+            ("z80", ".endm\n", ".endm without .macro"),
+            ("68000", ".macro a\n.macro b\n.endm\n", "inside .macro"),
+        ]
+        for i, (tgt, text, want) in enumerate(pp_errs):
+            r, _ = pp_asm(f"pp_err{i}", text, tgt, ".bin")
+            check(r.returncode != 0 and want in r.stderr, f"{tgt}: pp error '{want}' ({r.stderr.strip()})")
+        with open(os.path.join(pp_dir, "self.s"), "w", encoding="utf-8") as f:
+            f.write('.include "self.s"\n')
+        r = subprocess.run([exe, "--target=z80", os.path.join(pp_dir, "self.s"), "-o",
+                            os.path.join(pp_dir, "self.com")], capture_output=True, text=True)
+        check(r.returncode != 0 and "nested too deeply" in r.stderr, "recursive .include is refused")
 
     print(f"test_sgas: {ok} OK, {ng} NG")
     return 0 if ng == 0 else 1

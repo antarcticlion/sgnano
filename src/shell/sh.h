@@ -35,7 +35,17 @@ void sh_oom(void); // sh_main.c: 打ち切る（longjmp）
 typedef struct {
     char *p;
     uint32_t n, cap;
+    uint8_t spill; // `>` の行き先へ少しずつ出す（sh_spill.c。0 = しない）
 } sbuf_t;
+// 大きな出力をファイルへ逃がす（sh_spill.c）。begin した順の逆に end する
+void sh_spill_begin(sbuf_t *b, const char *abs);
+void sh_spill_begin_pipe(sbuf_t *b); // パイプの次の段へ渡す出力
+void sh_spill(sbuf_t *b);            // sb_add から
+void sh_spill_drop(sbuf_t *b);       // 一時のファイルを捨てる（sb_free から）
+// 逃がしていたら、つないで行き先に置いて true。false なら呼び手が書く
+bool sh_spill_end(sbuf_t *b, bool append, int *err);
+unsigned sh_spill_mark(void); // 誤りで戻ったときに、途中のファイルを消す
+void sh_spill_unwind(unsigned mark);
 void sb_add(sbuf_t *b, const char *s, uint32_t n);
 void sb_adds(sbuf_t *b, const char *s);
 void sb_addc(sbuf_t *b, char c);

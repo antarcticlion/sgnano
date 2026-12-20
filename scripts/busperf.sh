@@ -43,7 +43,7 @@ for set in "${SETS[@]}"; do
         for i in 0 1 2 3; do cmds+=(-c "mdw $((BASE + 0x0c + i * 8)) 1"); done
     done
     cmds+=(-c "rp2350.cm0 mww 0xE000EDF0 0xA05F0000" -c "rp2350.cm1 mww 0xE000EDF0 0xA05F0000")
-    vals=($("$O/src/openocd" -s "$O/tcl" -f interface/cmsis-dap.cfg -f target/rp2350.cfg -c "adapter speed 5000" -c init "${cmds[@]}" -c exit 2>&1 \
+    vals=($("$O/src/openocd" -s "$O/tcl" -f scripts/probe.cfg -f target/rp2350.cfg -c "adapter speed 5000" -c init "${cmds[@]}" -c exit 2>&1 \
             | awk '/^0x4006/{print strtonum("0x"$2)}'))
     k=0
     for r in $(seq 1 "$N"); do

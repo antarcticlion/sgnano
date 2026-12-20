@@ -31,6 +31,8 @@ bool filer_select_path(
 bool filer_run_ruby_args(
     const char *full, const char *name, uint32_t size, int argc,
     const char *const *argv); // 同じく、外部実行ファイルへ引数（2026-10-31）
+// 起動後の画面が boot=shell なら、ファイラータスクが 1 回だけシェルを開く（2026-12-18）。開いたら true
+bool filer_boot_shell_try(void);
 void filer_release_compose(
     void); // テキスト面の下書き（約 14KB）を返す。ZMODEM の間、SRAM を空ける（2026-10-30）
 void filer_leave(

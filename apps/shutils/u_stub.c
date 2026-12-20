@@ -106,7 +106,7 @@ static int run_exec_stub(int argc, char **argv) {
         snprintf(path, sizeof path, "%s", argv[i]);
     else
         snprintf(path, sizeof path, "S:/bin/%s.sgx", argv[i]);
-    int id = sgx->spawn(path, argc - i, (const char *const *)(argv + i));
+    int id = su_spawn(path, argc - i, (const char *const *)(argv + i));
     if (id < 0) {
         su_err("cannot spawn ");
         su_err(argv[i]);

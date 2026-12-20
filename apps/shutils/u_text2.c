@@ -115,6 +115,51 @@ static int run_comm(int argc, char **argv) {
 SU_MAIN(run_comm)
 
 #elif defined(CMD_CMP)
+// 頭から何バイト同じか。4 バイトずつ（置き場は 4 の倍数の番地）
+static uint32_t cmp_same(const char *a, const char *b, uint32_t n) {
+    uint32_t k = 0;
+    while (((k + 4u) <= n) && (*(const uint32_t *)(a + k) == *(const uint32_t *)(b + k))) k += 4u;
+    while ((k < n) && (a[k] == b[k])) k++;
+    return k;
+}
+
+// 大きいファイルを 64KB ずつ比べる（2026-12-19。丸ごと読むと 4MB を越えるものが比べられなかった）。
+// 両方を開けなければ false（前からの道で）。*at = 違う位置、*line = その行、*rc = 0 / 1 / 2（読めない）
+static bool cmp_big(const char *a, const char *b, uint32_t *at, uint32_t *line, int *rc,
+                    uint32_t *la, uint32_t *lb, bool want_line) {
+    enum { STEP = 64 * 1024 };
+    su_stat_t sa, sb;
+    if ((strcmp(a, "-") == 0) || (strcmp(b, "-") == 0)) return false;
+    if (!su_stat(a, &sa) || !su_stat(b, &sb) || sa.is_dir || sb.is_dir) return false;
+    if ((sa.size < (8u * STEP)) && (sb.size < (8u * STEP))) return false;
+    su_ra_t *const fa = su_ra_open(a);
+    su_ra_t *const fb = su_ra_open(b);
+    // PSRAM のキャッシュは 8KB ごとに同じ場所へ重なるので、2 つの受け場を半分ずらす
+    char *const ba = (char *)su_alloc((2u * STEP) + 4096u);
+    const bool ok = ((fa != NULL) && (fb != NULL) && (ba != NULL));
+    if (ok) {
+        char *const bb = (ba + STEP + 4096u);
+        const uint32_t mn = ((sa.size < sb.size) ? sa.size : sb.size);
+        *la = sa.size;
+        *lb = sb.size;
+        for (uint32_t off = 0; (off < mn) && (*rc == 0) && !su_stop(); off += STEP) {
+            const uint32_t n = (((mn - off) < STEP) ? (mn - off) : STEP);
+            if (!su_ra_read(fa, off, ba, n) || !su_ra_read(fb, off, bb, n)) { *rc = 2; break; }
+            const uint32_t k = cmp_same(ba, bb, n);
+            if (k < n) { *at = (off + k); *rc = 1; }
+        }
+        // 行の番号は、違いが見つかったときだけ頭から数える
+        for (uint32_t off = 0; (*rc == 1) && want_line && (off < *at) && !su_stop(); off += STEP) {
+            const uint32_t n = (((*at - off) < STEP) ? (*at - off) : STEP);
+            if (!su_ra_read(fa, off, ba, n)) { *rc = 2; break; }
+            for (uint32_t k = 0; k < n; k++) if (ba[k] == '\n') (*line)++;
+        }
+    }
+    su_free(ba);
+    if (fa) su_ra_close(fa);
+    if (fb) su_ra_close(fb);
+    return ok;
+}
 static int run_cmp(int argc, char **argv) {
     bool silent = false;
     int i = 1;
@@ -124,24 +169,31 @@ static int run_cmp(int argc, char **argv) {
     }
     if (argc - i != 2) { su_err("usage: cmp [-s] FILE1 FILE2\n"); return 2; }
     uint32_t la = 0, lb = 0;
-    char *ba = su_read_arg(argv[i], &la);
-    char *bb = su_read_arg(argv[i + 1], &lb);
-    if (!ba || !bb) { su_free(ba); su_free(bb); return 2; }
-    uint32_t mn = la < lb ? la : lb;
-    uint32_t line = 1u;
+    uint32_t line = 1u, at = 0;
     int rc = 0;
-    for (uint32_t k = 0; k < mn; k++) {
-        if (ba[k] != bb[k]) {
-            if (!silent) {
-                char msg[256];
-                snprintf(msg, sizeof msg, "%s %s differ: byte %lu, line %lu\n",
-                         argv[i], argv[i + 1], (unsigned long)(k + 1u), (unsigned long)line);
-                su_puts(msg);
-            }
-            rc = 1;
-            break;
+    char *ba = NULL, *bb = NULL;
+    if (!cmp_big(argv[i], argv[i + 1], &at, &line, &rc, &la, &lb, !silent)) {
+        ba = su_read_arg(argv[i], &la);
+        bb = su_read_arg(argv[i + 1], &lb);
+        if (!ba || !bb) {
+            su_err("cmp: cannot read ");
+            su_err(ba ? argv[i + 1] : argv[i]);
+            su_err("\n");
+            su_free(ba); su_free(bb);
+            return 2;
         }
-        if (ba[k] == '\n') line++;
+        const uint32_t mn = la < lb ? la : lb;
+        for (at = 0; at < mn; at++) {
+            if (ba[at] != bb[at]) { rc = 1; break; }
+            if (ba[at] == '\n') line++;
+        }
+    }
+    if (rc == 2) su_err("cmp: read error\n");
+    if ((rc == 1) && !silent) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "%s %s differ: byte %lu, line %lu\n",
+                 argv[i], argv[i + 1], (unsigned long)(at + 1u), (unsigned long)line);
+        su_puts(msg);
     }
     if (rc == 0 && la != lb) {
         if (!silent) {

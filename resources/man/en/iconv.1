@@ -1,0 +1,47 @@
+ICONV(1)                     sgnano User Commands                     ICONV(1)
+
+NAME
+    iconv - convert text between character encodings
+
+SYNOPSIS
+    iconv [-cs] [-f fromcode] [-t tocode] [file ...]
+    iconv -l
+
+DESCRIPTION
+    iconv converts text from one character encoding to another and writes
+    the result to standard output.  Input is read from the named files in
+    order, or from standard input when no file is given or the file is -.
+    Supported encodings are UTF-8, ASCII, Shift_JIS, ISO-2022-JP, EUC-JP,
+    UTF-16LE and UTF-16BE.  The default for both fromcode and tocode is
+    UTF-8; the code names are case-insensitive and hyphens and underscores
+    are ignored.
+
+OPTIONS
+    -f CODE, --from-code=CODE   Source encoding (default UTF-8)
+    -t CODE, --to-code=CODE     Destination encoding (default UTF-8)
+    -c                          Discard invalid or unconvertible input
+                                bytes and continue
+    -s, --silent                Suppress error messages
+    -l, --list                  List the supported encodings and exit
+    -h, --help                  Show this help and exit
+    --                          End option parsing
+
+    -l cannot be combined with other options or file names.  With -c, an
+    incomplete input sequence at end of file is still reported as an error.
+
+EXIT STATUS
+    0 on success, 1 on error.  -s suppresses messages but not the status.
+
+NOTES
+    UTF-16LE and UTF-16BE skip an initial BOM when decoding and do not
+    emit a BOM when encoding.  Shift_JIS and EUC-JP map 0x5C and 0x7E to
+    U+00A5 and U+203E as in FreeBSD iconv.  JIS X 0208:1990 code 0x213D
+    decodes to U+2014 and U+2015 encodes to 0x213D.  ISO-2022-JP supports
+    JIS X 0208 (1978 and 1990) and ASCII/Roman shifts.
+
+    The implementation is based on FreeBSD libc iconv (Citrus Project).
+    Copyright notices and license conditions are in ICONV_LICENSES.txt
+    (sdk/sgx/).
+
+SEE ALSO
+    man(1), less(1), sgcc(1)

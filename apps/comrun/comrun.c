@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define COM_MAX_SIZE 65536u
@@ -29,6 +30,20 @@ static uint8_t g_file[COMRUN_FILE_MAX];
 static uint8_t g_mem[COM_MAX_SIZE];
 static uint8_t g_low[4096];
 static uint8_t g_stub[4096];
+
+#include "comfile.inc"
+static uint16_t g_cpm65_dma = 0x0080u; // CP/M-65 の DMA（読み込みでコマンド行の受け場にする）
+static uint16_t g_z80_dma = 0x0080u;   // CP/M-80 の DMA
+
+// CP/M のファイルの呼び出し（15〜36・40）を 64KB のゲストのメモリの FCB と DMA で
+static bool cpm_is_file_func(uint8_t f) {
+    return (f >= 15u && f <= 23u && f != 17u && f != 18u) ||
+           (f >= 33u && f <= 36u) || f == 40u;
+}
+static uint8_t cpm_file_mem(uint8_t func, uint16_t fcb_at, uint16_t dma_at) {
+    if (fcb_at > 0x10000u - 36u || dma_at > 0x10000u - 128u) return 0xFFu;
+    return cpm_file_call(func, g_mem + fcb_at, g_mem + dma_at);
+}
 
 // ---- 画面・エラー出力 ----
 #define OUT_CAP 512u
@@ -447,6 +462,7 @@ static bool cpm65_load(const uint8_t *file, uint32_t len, int argc, char **argv,
     }
     // pblock（FCB 2 つとコマンド行）を再配置表の所へ置く
     const uint32_t pblock = CPM_BASE + rel;
+    g_cpm65_dma = (uint16_t)(pblock + 37u); // 既定の DMA はコマンド行の受け場（CP/M 2.2 の 0080h と同じ役）
     if (pblock + 165u > CPM_BDOS) {
         *why = "CP/M-65 pblock is out of range";
         return false;
@@ -502,6 +518,12 @@ static void cpm65_bdos(cpu6502_t *cpu, uint8_t func, bool *exited,
         const uint32_t res = gfx_bridge_call((unsigned)(func - 0x60u), args);
         cpu->a = (uint8_t)(res & 0xFFu);
         cpu->x = (uint8_t)((res >> 8) & 0xFFu);
+        return;
+    }
+    if (cpm_is_file_func(func)) {
+        // CP/M-65 は A に結果、誤りはキャリー（0 以外の結果で立てる）
+        cpu->a = cpm_file_mem(func, param, g_cpm65_dma);
+        if (cpu->a != 0u) cpu->p |= P_C;
         return;
     }
     switch (func) {
@@ -570,9 +592,12 @@ static void cpm65_bdos(cpu6502_t *cpu, uint8_t func, bool *exited,
         cpu->a = 0x22u; // CP/M 2.2 互換
         cpu->x = 0xF0u; // 6502
         break;
+    case 26:
+        g_cpm65_dma = param;
+        cpu->a = 0u;
+        break;
     case 13:
     case 14:
-    case 26:
     case 32:
     case 37:
         cpu->a = 0u;
@@ -679,6 +704,14 @@ static void z80_bdos(cpu_z80_t *cpu, bool *exited, int *exit_code) {
         cpu->l = (uint8_t)(res & 0xFFu);
         return;
     }
+    if (cpm_is_file_func(func)) {
+        // CP/M 2.2 は A と L に結果、B と H は 0
+        cpu->a = cpm_file_mem(func, de, g_z80_dma);
+        cpu->l = cpu->a;
+        cpu->b = 0u;
+        cpu->h = 0u;
+        return;
+    }
     switch (func) {
     case 0:
         *exited = true;
@@ -751,9 +784,12 @@ static void z80_bdos(cpu_z80_t *cpu, bool *exited, int *exit_code) {
         cpu->a = 0x22u; // CP/M 2.2
         cpu->b = 0u;
         break;
+    case 26:
+        g_z80_dma = de;
+        cpu->a = 0u;
+        break;
     case 13:
     case 14:
-    case 26:
     case 32:
     case 37:
         cpu->a = 0u;
@@ -768,14 +804,29 @@ static void z80_bdos(cpu_z80_t *cpu, bool *exited, int *exit_code) {
 }
 
 static int run_z80(const uint8_t *file, uint32_t len, int argc, char **argv) {
-    (void)argc;
-    (void)argv; // CP/M-80 のコマンド行はまだ渡していない
     if (len < 4u || len > 0xFD00u) {
         err_str("comrun: not a CP/M-80 .COM (size)\n");
         return 2;
     }
     memset(g_mem, 0, sizeof g_mem);
     memcpy(g_mem + 0x0100u, file, len);
+    g_z80_dma = 0x0080u;
+    // CP/M-80 のコマンド行（0x0080 に長さ、0x0081 から引数を空白でつなぐ）
+    unsigned clen = 0u;
+    for (int i = 0; i < argc && clen < 126u; i++) {
+        if (!argv[i]) continue;
+        if (clen > 0u && clen < 126u) g_mem[0x0081u + clen++] = ' ';
+        for (const char *p = argv[i]; *p && clen < 126u; p++)
+            g_mem[0x0081u + clen++] = (uint8_t)*p;
+    }
+    g_mem[0x0080u] = (uint8_t)clen;
+    g_mem[0x0081u + clen] = 0u;
+    // 0005h の BDOS の JP（CP/M 2.2 と同じ形）。プログラムは 0006h の番地を TPA の上端として読む
+    // （sgcc の libc のヒープなど。2026-12-18）。呼び出し自体は stop_pc で受ける。0000h は 0 のまま
+    // （0000h へ戻ったプログラムは NOP を進んで 0005h で BDOS 0 になる、今までの終わり方を変えない）
+    g_mem[0x0005u] = 0xC3u;
+    g_mem[0x0006u] = 0x00u;
+    g_mem[0x0007u] = 0xFEu;
     static cpu_z80_t cpu;
     cpu_z80_init(&cpu, z80_rd_cb, z80_wr_cb, NULL);
     for (unsigned i = 0; i < 256u; i++) {
@@ -925,6 +976,32 @@ static void x86_dos_read_line(cpu386_t *c, uint16_t off) {
     for (unsigned i = 0; i < n; i++)
         x86_guest_wr(c, CPU386_DS, (uint16_t)(off + 2u + i), line[i]);
     if (n < max) x86_guest_wr(c, CPU386_DS, (uint16_t)(off + 2u + n), 0x0Du);
+}
+
+// DOS のファイルの口: 0〜4 は標準の口、5 から comfile の番号
+#define DOS_H0 5u
+static void x86_asciiz(cpu386_t *c, int seg, uint16_t off, char *out,
+                       unsigned cap) {
+    unsigned n = 0u;
+    while (n + 1u < cap) {
+        const uint8_t ch = x86_guest_rd(c, seg, (uint16_t)(off + n));
+        if (ch == 0u) break;
+        out[n++] = (char)ch;
+    }
+    out[n] = '\0';
+}
+static uint16_t dos_err(int cf_err) {
+    switch (-cf_err) {
+    case CF_ENOENT: return 2u;  // ファイルが見つからない
+    case CF_EMFILE: return 4u;  // 開いているファイルが多すぎる
+    case CF_EBADF: return 6u;   // 無効なハンドル
+    case CF_EACCES: return 5u;  // アクセスが拒否された
+    default: return 5u;
+    }
+}
+static int dos_handle(uint16_t bx) {
+    return (bx >= DOS_H0 && cf_get((int)(bx - DOS_H0))) ? (int)(bx - DOS_H0)
+                                                        : -1;
 }
 
 static void x86_dos_int21(cpu386_t *c, bool *exited, int *exit_code) {
@@ -1093,7 +1170,91 @@ static void x86_dos_int21(cpu386_t *c, bool *exited, int *exit_code) {
         x86_dos_ok(c);
         break;
     }
-    case 0x3F: { // 読む（標準入力だけ）
+    case 0x3C:   // 作る（中身を捨てる）
+    case 0x3D: { // 開く（AL の下 3 ビットは読み書きの別。どれでも読み書きできる形で開く）
+        char path[CF_PATH];
+        x86_asciiz(c, CPU386_DS, dx, path, sizeof path);
+        const int h = cf_open(path, ah == 0x3Cu, ah == 0x3Cu);
+        if (h < 0) {
+            x86_dos_error(c, dos_err(h));
+        } else {
+            x86_set_ax(c, (uint16_t)(DOS_H0 + (unsigned)h));
+            x86_dos_ok(c);
+        }
+        break;
+    }
+    case 0x3E: { // 閉じる
+        if (bx < DOS_H0) {
+            x86_dos_ok(c); // 標準の口を閉じるのは何もしない
+            break;
+        }
+        const int h = dos_handle(bx);
+        const int r = (h < 0) ? -CF_EBADF : cf_close(h);
+        if (r < 0) x86_dos_error(c, dos_err(r));
+        else x86_dos_ok(c);
+        break;
+    }
+    case 0x41: { // 消す
+        char path[CF_PATH];
+        x86_asciiz(c, CPU386_DS, dx, path, sizeof path);
+        const int r = cf_remove(path);
+        if (r < 0) x86_dos_error(c, dos_err(r));
+        else x86_dos_ok(c);
+        break;
+    }
+    case 0x42: { // 位置を動かす（AL = 0 頭から・1 いまから・2 終わりから、CX:DX）
+        const int h = dos_handle(bx);
+        cf_t *f = (h < 0) ? NULL : cf_get(h);
+        if (!f) {
+            x86_dos_error(c, 6u);
+            break;
+        }
+        const int32_t off = (int32_t)(((uint32_t)cx << 16) | dx);
+        int64_t np = (al == 0u) ? 0 : (al == 1u) ? (int64_t)f->pos
+                                                 : (int64_t)f->len;
+        if (al > 2u) {
+            x86_dos_error(c, 1u);
+            break;
+        }
+        np += off;
+        if (np < 0 || np > (int64_t)CF_LIMIT) {
+            x86_dos_error(c, 0x19u); // シークの誤り
+            break;
+        }
+        f->pos = (uint32_t)np;
+        x86_set_ax(c, (uint16_t)(f->pos & 0xFFFFu));
+        c->regs[CPU386_EDX] = (c->regs[CPU386_EDX] & 0xFFFF0000u) |
+                              (f->pos >> 16);
+        x86_dos_ok(c);
+        break;
+    }
+    case 0x56: { // 名前を変える（DS:DX から ES:DI へ）
+        char from[CF_PATH], to[CF_PATH];
+        const uint16_t di = (uint16_t)(c->regs[CPU386_EDI] & 0xFFFFu);
+        x86_asciiz(c, CPU386_DS, dx, from, sizeof from);
+        x86_asciiz(c, CPU386_ES, di, to, sizeof to);
+        const int r = cf_rename(from, to);
+        if (r < 0) x86_dos_error(c, dos_err(r));
+        else x86_dos_ok(c);
+        break;
+    }
+    case 0x3F: { // 読む
+        if (bx >= DOS_H0) {
+            const int h = dos_handle(bx);
+            cf_t *f = (h < 0) ? NULL : cf_get(h);
+            if (!f) {
+                x86_dos_error(c, 6u);
+                break;
+            }
+            unsigned n = 0u;
+            while (n < cx && f->pos < f->len) {
+                x86_guest_wr(c, CPU386_DS, (uint16_t)(dx + n), f->buf[f->pos++]);
+                n++;
+            }
+            x86_set_ax(c, (uint16_t)n);
+            x86_dos_ok(c);
+            break;
+        }
         if (bx == 0u) {
             unsigned n = 0u;
             while (n < cx) {
@@ -1114,7 +1275,44 @@ static void x86_dos_int21(cpu386_t *c, bool *exited, int *exit_code) {
         }
         break;
     }
-    case 0x40: { // 書く（標準出力・標準エラーだけ）
+    case 0x40: { // 書く
+        if (bx >= DOS_H0) {
+            const int h = dos_handle(bx);
+            cf_t *f = (h < 0) ? NULL : cf_get(h);
+            if (!f) {
+                x86_dos_error(c, 6u);
+                break;
+            }
+            if (cx == 0u) { // 長さ 0 はその位置で切る
+                (void)cf_truncate(h, f->pos);
+                x86_set_ax(c, 0u);
+                x86_dos_ok(c);
+                break;
+            }
+            uint8_t tmp[256];
+            unsigned done = 0u;
+            bool bad = false;
+            while (done < cx) {
+                unsigned k = cx - done;
+                if (k > sizeof tmp) k = sizeof tmp;
+                for (unsigned i = 0; i < k; i++)
+                    tmp[i] = x86_guest_rd(c, CPU386_DS,
+                                          (uint16_t)(dx + done + i));
+                if (cf_write_at(h, f->pos, tmp, k) < 0) {
+                    bad = true;
+                    break;
+                }
+                f->pos += k;
+                done += k;
+            }
+            if (bad && done == 0u) {
+                x86_dos_error(c, 5u);
+            } else {
+                x86_set_ax(c, (uint16_t)done); // 満杯なら書けた分だけ
+                x86_dos_ok(c);
+            }
+            break;
+        }
         if (bx == 1u || bx == 2u) {
             for (unsigned i = 0; i < cx; i++) {
                 const uint8_t ch = x86_guest_rd(c, CPU386_DS, (uint16_t)(dx + i));
@@ -1140,8 +1338,6 @@ static void x86_dos_int21(cpu386_t *c, bool *exited, int *exit_code) {
         *exit_code = (int)al;
         break;
     case 0x33:
-    case 0x41:
-    case 0x42:
     case 0x43:
     case 0x44:
     case 0x45:
@@ -1263,7 +1459,11 @@ static int run_x86(const uint8_t *file, uint32_t len, int argc, char **argv) {
             x86_dos_int21(&cpu, &exited, &exit_code);
             if (exited) break;
             if (g_stopped) break;
+            // DOS は結果を CF（誤り）と ZF（AH=06h など）で返す。積んだフラグを IRET で戻すと
+            // 呼び出しで立てた CF が消え、誤りがゲストに届かなかった（2026-12-18、E-4 の試しで判明）
+            const uint32_t fl_dos = cpu.eflags & (uint32_t)(CPU386_CF | CPU386_ZF);
             x86_iret(&cpu);
+            cpu.eflags = (cpu.eflags & ~(uint32_t)(CPU386_CF | CPU386_ZF)) | fl_dos;
             continue;
         }
         if (used == 0u) {
@@ -1296,6 +1496,32 @@ static uint32_t m68k_gfx_call(unsigned op, const uint32_t *args) {
     return gfx_bridge_call(op, args);
 }
 
+_Static_assert((int)CF_ENOENT == (int)COMRUN_F_ENOENT && (int)CF_EACCES == (int)COMRUN_F_EACCES,
+               "m68krun.h の誤りの並びが comfile.inc と違う");
+static int32_t m68k_f_read(int h, uint8_t *dst, uint32_t n) {
+    cf_t *f = cf_get(h);
+    if (!f) return -CF_EBADF;
+    const int32_t r = cf_read_at(h, f->pos, dst, n);
+    if (r > 0) f->pos += (uint32_t)r;
+    return r;
+}
+static int32_t m68k_f_write(int h, const uint8_t *src, uint32_t n) {
+    cf_t *f = cf_get(h);
+    if (!f) return -CF_EBADF;
+    const int32_t r = cf_write_at(h, f->pos, src, n);
+    if (r > 0) f->pos += (uint32_t)r;
+    return r;
+}
+static int32_t m68k_f_seek(int h, int32_t off, int whence) {
+    cf_t *f = cf_get(h);
+    if (!f) return -CF_EBADF;
+    const int64_t base = (whence == 0) ? 0 : ((whence == 1) ? (int64_t)f->pos : (int64_t)f->len);
+    const int64_t np = base + off;
+    if (np < 0 || np > (int64_t)CF_LIMIT) return -CF_EIO;
+    f->pos = (uint32_t)np;
+    return (int32_t)np;
+}
+
 static int run_m68k(const uint8_t *file, uint32_t len, int argc, char **argv) {
     comrun_io_t io;
     memset(&io, 0, sizeof io);
@@ -1311,6 +1537,14 @@ static int run_m68k(const uint8_t *file, uint32_t len, int argc, char **argv) {
     io.yield = m68k_yield_cb;
     io.ms = m68k_ms_cb;
     io.gfx_call = m68k_gfx_call;
+    io.f_open = cf_open;
+    io.f_close = cf_close;
+    io.f_read = m68k_f_read;
+    io.f_write = m68k_f_write;
+    io.f_seek = m68k_f_seek;
+    io.f_remove = cf_remove;
+    io.f_rename = cf_rename;
+    io.f_cpm = cpm_file_call;
     return comrun_run_m68k(file, len, argc, argv, &io);
 }
 
@@ -1419,18 +1653,19 @@ int sgx_main(const sgx_api_t *api, int argc, char **argv) {
         }
         cpu_sel = A->cpu_guess(g_file, got);
     }
+    int rc = 2;
     if (cpu_sel == SGX_CPU_6502) {
-        return run_cpm65(g_file, got, prog_argc, prog_argv);
+        rc = run_cpm65(g_file, got, prog_argc, prog_argv);
+    } else if (cpu_sel == SGX_CPU_Z80) {
+        rc = run_z80(g_file, got, prog_argc, prog_argv);
+    } else if (cpu_sel == SGX_CPU_X86) {
+        rc = run_x86(g_file, got, prog_argc, prog_argv);
+    } else if (cpu_sel == SGX_CPU_68000) {
+        rc = run_m68k(g_file, got, prog_argc, prog_argv);
+    } else {
+        err_fmt("comrun: unknown CPU for '%s' (use --cpu=... to choose)\n", path);
     }
-    if (cpu_sel == SGX_CPU_Z80) {
-        return run_z80(g_file, got, prog_argc, prog_argv);
-    }
-    if (cpu_sel == SGX_CPU_X86) {
-        return run_x86(g_file, got, prog_argc, prog_argv);
-    }
-    if (cpu_sel == SGX_CPU_68000) {
-        return run_m68k(g_file, got, prog_argc, prog_argv);
-    }
-    err_fmt("comrun: unknown CPU for '%s' (use --cpu=... to choose)\n", path);
-    return 2;
+    // 閉じ忘れたファイルも書き戻す（DOS・CP/M とも終わりで閉じたことになる）
+    cf_close_all();
+    return rc;
 }

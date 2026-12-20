@@ -26,7 +26,7 @@ def sym(elf, name):
 
 def read(addr, nbytes):
     words = (nbytes + 3) // 4
-    cmd = [OPENOCD, "-s", SCRIPTS, "-f", "interface/cmsis-dap.cfg", "-f", "target/rp2350.cfg", "-c", "adapter speed 10000",
+    cmd = [OPENOCD, "-s", SCRIPTS, "-f", os.path.join(os.path.dirname(os.path.realpath(__file__)), 'probe.cfg'), "-f", "target/rp2350.cfg", "-c", "adapter speed 10000",
            "-c", "init", "-c", "mdw 0x%08x %d" % (addr, words),
            "-c", "rp2350.cm0 mww 0xE000EDF0 0xA05F0000", "-c", "rp2350.cm1 mww 0xE000EDF0 0xA05F0000", "-c", "exit"]
     r = subprocess.run(cmd, capture_output=True, text=True)

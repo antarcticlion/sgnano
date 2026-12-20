@@ -8,6 +8,7 @@
 #include <mruby/array.h>
 #include <mruby/class.h>
 #include <mruby/hash.h>
+#include <mruby/string.h>
 #include <string.h>
 
 static unsigned io_uarg(mrb_state *mrb, mrb_int v, unsigned max,
@@ -67,6 +68,24 @@ static mrb_value p_available(mrb_state *mrb, mrb_value self) {
     (void)mrb;
     (void)self;
     return mrb_bool_value((userio_pio2_available() != 0));
+}
+static mrb_value p_available_mask(mrb_state *mrb, mrb_value self) {
+    (void)mrb;
+    (void)self;
+    return mrb_fixnum_value((mrb_int)userio_pio_available_mask());
+}
+static mrb_value p_select(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int n = -1;
+    mrb_get_args(mrb, "|i", (&n));
+    return mrb_fixnum_value(userio_pio_select((int)n));
+}
+static mrb_value p_set_gpio_base(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int pio_idx, base;
+    mrb_get_args(mrb, "ii", (&pio_idx), (&base));
+    return mrb_fixnum_value(
+        userio_pio_set_gpio_base((unsigned)pio_idx, (unsigned)base));
 }
 static mrb_value p_load(mrb_state *mrb, mrb_value self) {
     (void)self;
@@ -369,6 +388,134 @@ static mrb_value adc_stats(mrb_state *mrb, mrb_value self) {
     return h;
 }
 
+// ---- MCULINK（ABI 5.51、2026-12-20）----
+static mrb_int ml_opt_int(mrb_state *mrb, mrb_value h, const char *key,
+                          mrb_int def) {
+    if (!mrb_hash_p(h))
+        return def;
+    mrb_value v = mrb_hash_get(mrb, h, mrb_symbol_value(mrb_intern_cstr(mrb, key)));
+    if (mrb_nil_p(v))
+        v = mrb_hash_get(mrb, h, mrb_str_new_cstr(mrb, key));
+    if (mrb_nil_p(v))
+        return def;
+    return mrb_integer(v);
+}
+
+static mrb_value ml_open(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_value opts = mrb_nil_value();
+    mrb_get_args(mrb, "|H", (&opts));
+    sgx_mculink_cfg_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.transport = (uint8_t)ml_opt_int(mrb, opts, "transport", SGX_ML_TRANSPORT_LOOPBACK);
+    cfg.tx_unit = (uint8_t)ml_opt_int(mrb, opts, "tx_unit", 0);
+    cfg.rx_unit = (uint8_t)ml_opt_int(mrb, opts, "rx_unit", 1);
+    cfg.spi_mode = (uint8_t)ml_opt_int(mrb, opts, "spi_mode", 0);
+    cfg.iface = (uint16_t)ml_opt_int(mrb, opts, "iface", SGX_ML_IF_SPI_X1);
+    cfg.word_bits = (uint16_t)ml_opt_int(mrb, opts, "word_bits", 8);
+    cfg.clock_hz = (uint32_t)ml_opt_int(mrb, opts, "clock_hz", 1000000);
+    cfg.tx_data_pin = (int8_t)ml_opt_int(mrb, opts, "tx_data_pin", -1);
+    cfg.tx_sck_pin = (int8_t)ml_opt_int(mrb, opts, "tx_sck_pin", -1);
+    cfg.tx_cs_pin = (int8_t)ml_opt_int(mrb, opts, "tx_cs_pin", -1);
+    cfg.rx_data_pin = (int8_t)ml_opt_int(mrb, opts, "rx_data_pin", -1);
+    cfg.rx_sck_pin = (int8_t)ml_opt_int(mrb, opts, "rx_sck_pin", -1);
+    cfg.rx_cs_pin = (int8_t)ml_opt_int(mrb, opts, "rx_cs_pin", -1);
+    cfg.rx_ready_pin = (int8_t)ml_opt_int(mrb, opts, "rx_ready_pin", -1);
+    cfg.tx_ready_pin = (int8_t)ml_opt_int(mrb, opts, "tx_ready_pin", -1);
+    cfg.max_payload = (uint16_t)ml_opt_int(mrb, opts, "max_payload", 512);
+    cfg.flags = (uint16_t)ml_opt_int(mrb, opts, "flags", 0);
+    cfg.peer_handle = (int8_t)ml_opt_int(mrb, opts, "peer_handle", -1);
+    return mrb_fixnum_value(userio_mculink_open(&cfg));
+}
+static mrb_value ml_close(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    mrb_get_args(mrb, "i", (&h));
+    return mrb_fixnum_value(userio_mculink_close((int)h));
+}
+static mrb_value ml_poll(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    mrb_get_args(mrb, "i", (&h));
+    return mrb_fixnum_value(userio_mculink_poll((int)h));
+}
+static mrb_value ml_send(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    const char *s = NULL;
+    mrb_int len = 0;
+    mrb_get_args(mrb, "is", (&h), (&s), (&len));
+    return mrb_fixnum_value(userio_mculink_send((int)h, s, (uint32_t)len));
+}
+static mrb_value ml_recv(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h, max = 1024;
+    mrb_get_args(mrb, "i|i", (&h), (&max));
+    if (max <= 0)
+        return mrb_nil_value();
+    if (max > 1024)
+        max = 1024;
+    uint8_t buf[1024];
+    const int r = userio_mculink_recv((int)h, buf, (uint32_t)max);
+    if (r < 0)
+        return mrb_fixnum_value(r);
+    if (r == 0)
+        return mrb_nil_value();
+    return mrb_str_new(mrb, (const char *)buf, (mrb_int)r);
+}
+static mrb_value ml_state(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    mrb_get_args(mrb, "i", (&h));
+    return mrb_fixnum_value(userio_mculink_state((int)h));
+}
+static mrb_value ml_mtu(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    mrb_get_args(mrb, "i", (&h));
+    return mrb_fixnum_value(userio_mculink_mtu((int)h));
+}
+static mrb_value ml_tx_space(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    mrb_get_args(mrb, "i", (&h));
+    return mrb_fixnum_value(userio_mculink_tx_space((int)h));
+}
+static mrb_value ml_stats(mrb_state *mrb, mrb_value self) {
+    (void)self;
+    mrb_int h;
+    mrb_get_args(mrb, "i", (&h));
+    sgx_mculink_stats_t st;
+    if (userio_mculink_stats((int)h, &st) != 0)
+        return mrb_nil_value();
+    mrb_value res = mrb_hash_new_capa(mrb, 12);
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "tx_bytes")),
+                 mrb_int_value(mrb, (mrb_int)st.tx_bytes));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_bytes")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_bytes));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "tx_frames")),
+                 mrb_int_value(mrb, (mrb_int)st.tx_frames));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_frames")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_frames));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "tx_data_frames")),
+                 mrb_int_value(mrb, (mrb_int)st.tx_data_frames));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_data_frames")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_data_frames));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_crc_errors")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_crc_errors));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_format_errors")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_format_errors));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_overflow_errors")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_overflow_errors));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "rx_data_dropped")),
+                 mrb_int_value(mrb, (mrb_int)st.rx_data_dropped));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "flow_stalls")),
+                 mrb_int_value(mrb, (mrb_int)st.flow_stalls));
+    mrb_hash_set(mrb, res, mrb_symbol_value(mrb_intern_lit(mrb, "peer_timeouts")),
+                 mrb_int_value(mrb, (mrb_int)st.peer_timeouts));
+    return res;
+}
+
 bool rbmachine_io_mrb_init(mrb_state *mrb) {
     struct RClass *machine = mrb_class_get(mrb, "Machine");
 
@@ -417,6 +564,11 @@ bool rbmachine_io_mrb_init(mrb_state *mrb) {
     mrb_define_const(mrb, p, "SHIFT_LEFT",
                      mrb_fixnum_value(SGX_PIO_SHIFT_LEFT));
     mrb_define_class_method(mrb, p, "available?", p_available, MRB_ARGS_NONE());
+    mrb_define_class_method(mrb, p, "available_mask", p_available_mask,
+                            MRB_ARGS_NONE());
+    mrb_define_class_method(mrb, p, "select", p_select, MRB_ARGS_OPT(1));
+    mrb_define_class_method(mrb, p, "set_gpio_base", p_set_gpio_base,
+                            MRB_ARGS_REQ(2));
     mrb_define_class_method(mrb, p, "load", p_load, MRB_ARGS_REQ(1));
     mrb_define_class_method(mrb, p, "insn", p_insn, MRB_ARGS_REQ(2));
     mrb_define_class_method(mrb, p, "load_staged", p_load_staged,
@@ -469,5 +621,33 @@ bool rbmachine_io_mrb_init(mrb_state *mrb) {
     mrb_define_class_method(mrb, ad, "stats", adc_stats, MRB_ARGS_NONE());
     mrb_define_class_method(mrb, ad, "temperature", adc_temperature,
                             MRB_ARGS_NONE());
+
+    struct RClass *ml =
+        mrb_define_class_under(mrb, machine, "MCULink", mrb->object_class);
+    mrb_define_const(mrb, ml, "LOOPBACK", mrb_fixnum_value(SGX_ML_TRANSPORT_LOOPBACK));
+    mrb_define_const(mrb, ml, "RP2_PIO", mrb_fixnum_value(SGX_ML_TRANSPORT_RP2_PIO));
+    mrb_define_const(mrb, ml, "RP2_SPI", mrb_fixnum_value(SGX_ML_TRANSPORT_RP2_SPI));
+    mrb_define_const(mrb, ml, "IF_SPI_X1", mrb_fixnum_value(SGX_ML_IF_SPI_X1));
+    mrb_define_const(mrb, ml, "IF_SPI_X2", mrb_fixnum_value(SGX_ML_IF_SPI_X2));
+    mrb_define_const(mrb, ml, "IF_SPI_X4", mrb_fixnum_value(SGX_ML_IF_SPI_X4));
+    mrb_define_const(mrb, ml, "IF_SPI_X8", mrb_fixnum_value(SGX_ML_IF_SPI_X8));
+    mrb_define_const(mrb, ml, "IF_SPI_X16", mrb_fixnum_value(SGX_ML_IF_SPI_X16));
+    mrb_define_const(mrb, ml, "IF_DVP8", mrb_fixnum_value(SGX_ML_IF_DVP8));
+    mrb_define_const(mrb, ml, "F_TX_REVERSE", mrb_fixnum_value(SGX_ML_F_TX_REVERSE));
+    mrb_define_const(mrb, ml, "F_RX_REVERSE", mrb_fixnum_value(SGX_ML_F_RX_REVERSE));
+    mrb_define_const(mrb, ml, "F_TX_ONLY", mrb_fixnum_value(SGX_ML_F_TX_ONLY));
+    mrb_define_const(mrb, ml, "F_RX_ONLY", mrb_fixnum_value(SGX_ML_F_RX_ONLY));
+    mrb_define_const(mrb, ml, "STOPPED", mrb_fixnum_value(SGX_ML_STATE_STOPPED));
+    mrb_define_const(mrb, ml, "HANDSHAKE", mrb_fixnum_value(SGX_ML_STATE_HANDSHAKE));
+    mrb_define_const(mrb, ml, "UP", mrb_fixnum_value(SGX_ML_STATE_UP));
+    mrb_define_class_method(mrb, ml, "open", ml_open, MRB_ARGS_OPT(1));
+    mrb_define_class_method(mrb, ml, "close", ml_close, MRB_ARGS_REQ(1));
+    mrb_define_class_method(mrb, ml, "poll", ml_poll, MRB_ARGS_REQ(1));
+    mrb_define_class_method(mrb, ml, "send", ml_send, MRB_ARGS_REQ(2));
+    mrb_define_class_method(mrb, ml, "recv", ml_recv, MRB_ARGS_ARG(1, 1));
+    mrb_define_class_method(mrb, ml, "state", ml_state, MRB_ARGS_REQ(1));
+    mrb_define_class_method(mrb, ml, "mtu", ml_mtu, MRB_ARGS_REQ(1));
+    mrb_define_class_method(mrb, ml, "tx_space", ml_tx_space, MRB_ARGS_REQ(1));
+    mrb_define_class_method(mrb, ml, "stats", ml_stats, MRB_ARGS_REQ(1));
     return true;
 }

@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME įjungimas / išju
 ui	IME の言語（日本語 / English / 한국어）	IME kalba (japonų / anglų / korėjiečių)
 ui	ひらがな / カタカナで確定	Įsipareigokite kaip hiragana / katakana
 ui	エディタのヘルプ	Redaktorės pagalba
-ui	シェル	Lukštas
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (csh poaibis. exit / Ctrl-D, kad grįžtumėte, žinynas pateikia komandų sąrašą)
 ui	一覧と移動	Sąrašas ir judėjimas
 ui	ファイルの操作	Failų operacijos
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Kaip
 msg.phrase	12 Quit	12 Baigt
 msg.phrase	3 Save	3 Įraš
 msg.phrase	Version %s	Versija %s
+ui	起動後の画面	Paleisties ekranas
+ui	ファイラー	Failų tvarkyklė

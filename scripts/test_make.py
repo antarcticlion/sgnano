@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 
+import hostcc
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAKE_C = os.path.join(REPO, "apps", "make", "make.c")
 SGCC_DIR = os.path.join(REPO, "apps", "sgcc")
@@ -37,20 +39,20 @@ def main():
         make_bin = os.path.join(td, "make_host")
         sgcc_bin = os.path.join(td, "sgcc_host")
 
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-DMAKE_HOST_TEST",
             MAKE_C, "-o", make_bin,
-        ], capture_output=True, text=True)
+        ])
         if r.returncode != 0:
             sys.stderr.write("MAKE COMPILE FAILED:\n" + r.stdout + r.stderr)
             return 1
 
-        r = subprocess.run([
+        r = hostcc.run([
             "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-DSGCC_HOST_TEST",
             f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}", *SGCC_SRCS, "-o", sgcc_bin,
-        ], capture_output=True, text=True)
+        ])
         if r.returncode != 0:
             sys.stderr.write("SGCC COMPILE FAILED:\n" + r.stdout + r.stderr)
             return 1

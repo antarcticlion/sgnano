@@ -57,6 +57,8 @@ export PICO_TINYUSB_PATH=$PWD/../tinyusb
 scripts/build.sh
 ```
 
+- `PICO_TINYUSB_PATH` を指定しなければ `~/tinyusb-master` を使います。どちらも無ければ構成の段階で止まります。
+
 - 初めての組み立てでは、mruby 4.0.0 を `build_mruby/` に取ってきて組みます（`tools/mruby/build.sh`、15〜20 分）。2 回目からは飛ばします。
 - MicroPython は `third_party/micropython` から、ファームウェアの組み立ての中で組みます。
 - 出来上がりは `build/sgnano.uf2`（ファームウェア）と `build/sgnano.elf`、外部実行ファイルは `build/sgx/*.sgx` です。

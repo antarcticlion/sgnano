@@ -60,7 +60,7 @@ def wait_ufi(s, timeout=30):
 
 
 def reset_board(s, wait_hdd):
-    cmd = [O, '-s', S, '-f', 'interface/cmsis-dap.cfg', '-f', 'target/rp2350.cfg',
+    cmd = [O, '-s', S, '-f', os.path.join(os.path.dirname(os.path.realpath(__file__)), 'probe.cfg'), '-f', 'target/rp2350.cfg',
            '-c', 'adapter speed 5000', '-c', 'init', '-c', 'reset',
            '-c', 'rp2350.cm0 mww 0xE000EDF0 0xA05F0000',
            '-c', 'rp2350.cm1 mww 0xE000EDF0 0xA05F0000', '-c', 'exit']

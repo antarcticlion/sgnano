@@ -1,7 +1,7 @@
 # sgnano の外部実行ファイル（SGX）の ABI と使い方
 
 sgnano のファームとは別に組み、USB ストレージなどに置いて走らせるプログラム（**外部実行ファイル、拡張子 `.sgx`**）の作り方と、
-ファームの機能を使うための口（ABI）の説明。版は **ABI 5.47**（2026-12-15。5.47 = `cpu_guess` に 68000（sgcc フラット・OS-9/68K・CP/M-68K・Human68k `.X`）を追加、5.46 = `cpu_guess` に Z80（CP/M-80 の `.COM`）を追加、5.45 = プログラムバイナリの CPU 判別 `cpu_guess`、5.44 = ドライブの容量・空き容量・FS 種別 `drive_stat`、5.43 = 標準入力・端末判定・アリーナ詳細走査 `stdin_read` / `stdout_is_tty` / `mem_walk`、5.42 = POSIX IPC に倣う共有メモリ・メッセージキュー・セマフォ・ミューテックス `ipc_*`、5.41 = 文字選択ダイアログ `char_select` と異体字の一覧 `gfx_font_ivs`、5.40 = Shift_JIS の 2 バイト文字を Unicode へ `sjis_to_ucs`、5.39 = FB をモードに合わせた大きさで確保する `fb_acquire_ex`、5.38 = `set_mode` の印 `SGX_MODE_BM240`（モード 7 のビットマップを 320x240x8 に）、5.37 = 共通ファイル選択ダイアログ `file_select`、5.36 = 画像の書き出し・EXIF・変形 `gfx_image_save` / `gfx_image_exif` / `gfx_image_xform`、5.35 = IME の文節と候補の窓 `ime_bunsetsu_*` / `ime_view_*`、5.34 = Core 0 の取得の待ち `core_stat_wait`、5.33 = PDF のベクタ文字（`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` / `gfx_font_subset`）、5.32 = オブジェクトの回転・拡大縮小 `lr_obj_set_transform` / `lr_obj_get_transform`、5.31 = M7 のアフィン面を BG0〜3 から選ぶ `lr_m7_set_plane` / `lr_m7_get_plane`、5.30 = IME の候補をアプリが描く口、5.29 = `gfx_text_rotate`、5.28 = `gfx_text_texture`、5.27 = `gfx_text_shadow`、5.26 = `gfx_text_outline`、5.25 = `gfx_text_alpha`、5.24 = `gfx_font_file`、5.23 = 画面モード 8・9（ローレゾの SNES Mode 7 風アフィン面）と `lr_m7_*`、5.22 = モード 6 の 31kHz 256x224 表示、5.21 = ローレゾ BG 4 面・オブジェクト優先度 5 段階、5.20 = `SGX_MODE_LR_FIXED`、5.19・5.18・5.17 も 2026-11-24、5.16 は 2026-11-22、5.15・5.14・5.13 は 2026-11-20、5.12 は 2026-11-17、5.11 は 2026-11-16、5.10・5.9・5.8・5.7 は 2026-11-15、5.6 は 2026-11-14、5.5・5.4・5.3 は 2026-11-13、5.2 は 2026-11-11、5.1 は 2026-11-11、5.0 は 2026-11-11、4.2 は 2026-11-07、4.1 は 2026-11-06、4.0 は 2026-11-06、3.5 は 2026-11-06、3.4 は 2026-11-04、3.3 は 2026-11-04、3.2 は 2026-11-03、3.1 は 2026-11-02、3.0 は 2026-10-31、2.0 は 2026-10-31、1.8 は 2026-10-30、1.7 は 2026-10-30、1.6 は 2026-10-29、1.5 は 2026-10-29、1.4 は 2026-10-29、1.3 は 2026-10-28、1.2 は 2026-10-28、1.1 は 2026-10-25、1.0 は 2026-10-24）。
+ファームの機能を使うための口（ABI）の説明。版は **ABI 5.51**（2026-12-20。5.51 = MCULINK リンク層 `mculink_*`、5.50 = 複数 PIO 選択と GPIOBASE 設定 `pio_available_mask` / `pio_select` / `pio_set_gpio_base`、5.49 = `double_funcs` の表の続きに C の関数とヒープ `sgx_cfuncs.inc`、5.48 = `strtod` / `strtof`、5.47 = `cpu_guess` に 68000（sgcc フラット・OS-9/68K・CP/M-68K・Human68k `.X`）を追加、5.46 = `cpu_guess` に Z80（CP/M-80 の `.COM`）を追加、5.45 = プログラムバイナリの CPU 判別 `cpu_guess`、5.44 = ドライブの容量・空き容量・FS 種別 `drive_stat`、5.43 = 標準入力・端末判定・アリーナ詳細走査 `stdin_read` / `stdout_is_tty` / `mem_walk`、5.42 = POSIX IPC に倣う共有メモリ・メッセージキュー・セマフォ・ミューテックス `ipc_*`、5.41 = 文字選択ダイアログ `char_select` と異体字の一覧 `gfx_font_ivs`、5.40 = Shift_JIS の 2 バイト文字を Unicode へ `sjis_to_ucs`、5.39 = FB をモードに合わせた大きさで確保する `fb_acquire_ex`、5.38 = `set_mode` の印 `SGX_MODE_BM240`（モード 7 のビットマップを 320x240x8 に）、5.37 = 共通ファイル選択ダイアログ `file_select`、5.36 = 画像の書き出し・EXIF・変形 `gfx_image_save` / `gfx_image_exif` / `gfx_image_xform`、5.35 = IME の文節と候補の窓 `ime_bunsetsu_*` / `ime_view_*`、5.34 = Core 0 の取得の待ち `core_stat_wait`、5.33 = PDF のベクタ文字（`gfx_font_gids` / `gfx_font_metrics` / `gfx_font_advance` / `gfx_font_subset`）、5.32 = オブジェクトの回転・拡大縮小 `lr_obj_set_transform` / `lr_obj_get_transform`、5.31 = M7 のアフィン面を BG0〜3 から選ぶ `lr_m7_set_plane` / `lr_m7_get_plane`、5.30 = IME の候補をアプリが描く口、5.29 = `gfx_text_rotate`、5.28 = `gfx_text_texture`、5.27 = `gfx_text_shadow`、5.26 = `gfx_text_outline`、5.25 = `gfx_text_alpha`、5.24 = `gfx_font_file`、5.23 = 画面モード 8・9（ローレゾの SNES Mode 7 風アフィン面）と `lr_m7_*`、5.22 = モード 6 の 31kHz 256x224 表示、5.21 = ローレゾ BG 4 面・オブジェクト優先度 5 段階、5.20 = `SGX_MODE_LR_FIXED`、5.19・5.18・5.17 も 2026-11-24、5.16 は 2026-11-22、5.15・5.14・5.13 は 2026-11-20、5.12 は 2026-11-17、5.11 は 2026-11-16、5.10・5.9・5.8・5.7 は 2026-11-15、5.6 は 2026-11-14、5.5・5.4・5.3 は 2026-11-13、5.2 は 2026-11-11、5.1 は 2026-11-11、5.0 は 2026-11-11、4.2 は 2026-11-07、4.1 は 2026-11-06、4.0 は 2026-11-06、3.5 は 2026-11-06、3.4 は 2026-11-04、3.3 は 2026-11-04、3.2 は 2026-11-03、3.1 は 2026-11-02、3.0 は 2026-10-31、2.0 は 2026-10-31、1.8 は 2026-10-30、1.7 は 2026-10-30、1.6 は 2026-10-29、1.5 は 2026-10-29、1.4 は 2026-10-29、1.3 は 2026-10-28、1.2 は 2026-10-28、1.1 は 2026-10-25、1.0 は 2026-10-24）。
 
 - 見出し: `sdk/sgx/include/sgx_api.h`（口の定義はこれがすべて。この文書は使い方と決まりごと）
 - 組む道具: `sdk/sgx/`（リンカの台本 `sgx.ld`・始まり `sgx_crt0.c`・libc の口 `sgx_libc.c`・CMake の `sgx.cmake`・像を作る `sgx_link.py`）
@@ -230,6 +230,7 @@ FAT・exFAT・NTFS（読み書き）、CD（読むだけ）、S:（内蔵、読�
 | 受け渡し | `share_set(名前, ptr)` `share_get(名前)`（名前で指し示すものを置く。プログラムの間で共有のメモリを渡すなど） |
 
 - タスクの優先度は 0（ふつう、入口と同じ）〜 20（低い）。待つ時間は µs、`SGX_WAIT_FOREVER` で止める頼みが来るまで
+- `spawn` の `argv` には後ろの引数だけを渡す（`argv[0]` = プログラムの道はファームが足す）。引数は合計 256KB まで、入らなければ起こさない。**作業フォルダは呼び手のものを引き継ぐ**（2026-12-19。以前は起こしたプログラムのフォルダ。自分の置き場が要るときは `program_path()`）
 - `spawn` したプログラムは同じ画面・キー・音を分け合う（画面を替えるのは 1 つにまとめること）。同じファイルを何度 spawn してもよい（別々の番地に置く）
 
 ### 5.9 ラスタオペレーションリスト（1.2 / 1.3）
@@ -1192,6 +1193,68 @@ sgx->ipc_mutex_lock(m, SGX_WAIT_FOREVER); /* ... */ sgx->ipc_mutex_unlock(m);
   2 ファイル指定 → `A:/cpg/X86.COM: x86` / `A:/cpg/CPM65.COM: 6502`、判別できない 2 バイト → `unknown`（終了コード 1）を確認。
   CP/M-65 の実物の配布バイナリではなく、cpm65 のソース（`elftocpm65`・`apps/asm.c`・`include/cpm65.inc`）の形式に合わせて作った試し。
 
+### 5.56 文字列から浮動小数点へ（5.48、2026-12-18）
+
+| 口 | 意味 |
+|---|---|
+| `double strtod(const char *s, char **end)` | C の `strtod` と同じ（`src/sgx/sgx_strtod.c`。確保をせず、正しく丸める） |
+| `float strtof(const char *s, char **end)` | C の `strtof` と同じ |
+
+- SDK（`sgx.cmake`）は `strtod` / `strtof` / `_strtod_r` / `_strtof_r` を `--wrap` でこの口へ向ける（`sgx_libc.c` の
+  `__wrap_*`）。`atof` と `sscanf` の `%f` もこれを通る。各 SGX が strtod・mprec・gdtoa（約 10KB）を持たなくなった
+  （9 本で合計 -140KB）。
+- `errno`（ERANGE）は呼び手の `errno` に反映しない。
+- 有効数字は頭の 200 桁まで正確に見る。`vsnprintf` の `%e` `%f` `%g` も同じ日から C のとおりの形になった
+  （`src/sgx/sgx_fmt.c`。以前は `%g` が末尾の 0 を落とさなかった）。表の形は変わらない。
+- 5.48 で組んだプログラムは 5.47 以前のファームでは読み込まれない（`abi_minor`）。
+
+### 5.57 C の関数とヒープ（5.49、2026-12-19）
+
+プログラムごとに同じ写しを持っていた C の関数を、ファームの 1 つに向ける。書く側は今までどおり C の名前で呼ぶだけでよい。
+
+| 種類 | 関数 |
+|---|---|
+| メモリ・文字列 | `memcpy` `memmove` `memset` `memchr` `strlen` `strcmp` `strncmp` `strchr` `strrchr` `strstr` |
+| 並べ替え・64 ビットの割り算 | `qsort` `__aeabi_ldivmod` `__aeabi_uldivmod` |
+| 単精度の三角関数 | `sinf` `cosf` `tanf`（newlib の版。答えは前と同じ） |
+| ヒープ | `sgx_hf_malloc` `sgx_hf_free` `sgx_hf_realloc` `sgx_hf_reserve` `sgx_hf_add_region`（SDK の `malloc` などが呼ぶ） |
+
+- 関数の表（`sgx_api_t`）の形は 5.48 と同じ。`double_funcs` の表の続きに並べ、数は `include/sgx_cfuncs.inc` で増える。
+  足すときは末尾に。SDK の `sgx.cmake` が `--wrap` で向け、`sgx_dmath.S` の飛び先（1 つ 12 バイトほど）が表を引く。
+- ヒープの中身はファームの `src/sgx/sgx_heap_fw.c`、状態（`sgx_heap_t`、`include/sgx_heap_abi.h`）は各プログラムの `.bss`。
+  欄を足すときは末尾に。`sgx_heap_reserve` などの口と `errno` は前と同じ。
+- `errno` を書く関数（`strtol` など）は入れない（ファームの `errno` に書いてしまう）。
+- これらを使うプログラムの見出しは `sgx_link.py` が 5.49 に上げ、5.48 以前のファームでは読み込まれない。
+  5.48 以前のプログラムはそのまま動く。
+
+### 5.58 複数 PIO（PIO0〜2）選択と GPIOBASE 設定（5.50、2026-12-20）
+
+ヘッドレス構成 `sgcore` では映像（PIO0）・音源（PIO1）が無いため、PIO0〜PIO2 の全 3 基（計 12 SM）をユーザーへ開放する。既存の `pio2_*` 関数群のまま対象 PIO を切り替えられる。
+
+| 口 | 意味 |
+|---|---|
+| `uint32_t pio_available_mask(void)` | 使える PIO のビットマスク（bit0=PIO0, bit1=PIO1, bit2=PIO2）。本流 `sgnano` は `0x4`（PIO2 のみ）、`sgcore` は `0x7`（PIO0〜2 すべて） |
+| `int pio_select(int pio_idx)` | 以後の `pio2_*` 呼び出しの対象 PIO（`0..2`）を選ぶ。負を渡すと現在選択中の番号を返す。既定は後方互換のため `2`（PIO2） |
+| `int pio_set_gpio_base(unsigned pio_idx, unsigned base)` | 指定 PIO の GPIOBASE を `0`（GP0..31）または `16`（GP16..47）に設定する |
+
+### 5.59 MCULINK リンク層（5.51、2026-12-20）
+
+RP2350 同士（本流 `sgnano` と `sgcore` 等）を PIO/SPI で直結してフレーム通信する基板間リンク層（`src/gpio/mculink_fw.c`）。メモリ内ループバック（自己／対向）にも対応する。
+
+| 口 | 意味 |
+|---|---|
+| `int mculink_open(const sgx_mculink_cfg_t *cfg)` | 設定 `cfg`（`SGX_ML_TRANSPORT_LOOPBACK` / `RP2_PIO` / `RP2_SPI`、`SGX_ML_IF_SPI_X1..X16` / `DVP8` 等）でリンクを開き、ハンドル（`0..3`）を返す（誤りは `-SGX_E*`） |
+| `int mculink_close(int handle)` | リンクを閉じ、占有した PIO/SPI/DMA を解放する |
+| `int mculink_poll(int handle)` | リンク層と送受信ドライバを 1 歩進め、現在の状態（`SGX_ML_STATE_STOPPED` / `HANDSHAKE` / `UP`）を返す |
+| `int mculink_send(int handle, const void *data, uint32_t len)` | DATA フレームを送信リングへ積む（送れたバイト数、または `-SGX_E*`） |
+| `int mculink_recv(int handle, void *buf, uint32_t max_len)` | 受信済み DATA フレームを 1 つ取り出す（長さ `>= 0`、無ければ `0`、誤りは `-SGX_E*`） |
+| `int mculink_state(int handle)` / `mculink_mtu(int handle)` / `mculink_tx_space(int handle)` | 現在のリンク状態・最大ペイロード長・送信リング空きバイト数 |
+| `int mculink_stats(int handle, sgx_mculink_stats_t *out)` | 送受信バイト数・フレーム数・CRC/形式/オーバーフローエラー数・フロー停止数等の統計を取得 |
+
+- 2026-12-20: **5.51**（α4）。MCULINK リンク層・RP2 PIO/SPI ポート・ループバック（`mculink_open` / `mculink_close` / `mculink_poll` / `mculink_send` / `mculink_recv` / `mculink_state` / `mculink_mtu` / `mculink_tx_space` / `mculink_stats`）を表の末尾に追加（本流 `sgnano`・`sgcore` とも `src/gpio/mculink_fw.c` で本実装）。5.50 以前のプログラムはそのまま動く。
+- 2026-12-20: **5.50**（α4）。複数 PIO（PIO0〜PIO2）選択と GPIOBASE 設定（`pio_available_mask` / `pio_select` / `pio_set_gpio_base`）を表の末尾に追加。5.49 以前のプログラムはそのまま動く。
+- 2026-12-19: **5.49**（α4）。`double_funcs` の表の続きに C の関数とヒープを追加（§5.57）。5.48 以前のプログラムはそのまま動く。
+- 2026-12-18: **5.48**（α4）。`strtod` / `strtof` を表の末尾に追加（§5.56）。SDK は `--wrap` でこちらへ向ける。5.47 以前のプログラムはそのまま動く。
 - 2026-12-15: **5.47**（α4）。`cpu_guess` の戻り値に `SGX_CPU_68000`（4）を追加（§5.55）。表の形は 5.46 と同じ。5.46 以前のプログラムはそのまま動く。
 - 2026-12-15: **5.46**（α4）。`cpu_guess` の戻り値に `SGX_CPU_Z80`（3）を追加（§5.55）。表の形は 5.45 と同じ。5.45 以前のプログラムはそのまま動く。
 - 2026-12-14: **5.44**（α4）。`drive_stat`（および `sgx_drive_stat_t`）を表の末尾に追加。5.43 以前のプログラムはそのまま動く。

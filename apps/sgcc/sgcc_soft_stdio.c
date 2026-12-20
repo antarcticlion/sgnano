@@ -6,9 +6,17 @@
  */
 #include <stdarg.h>
 
-#define IO_RAW 25
+/* 使う機能（2026-12-18）。sgcc が -O1 / -Os で書式の文字列を調べて前に #define を置く。
+ * 無ければ全部。1 浮動小数点・2 long long・4 long・8 旗と幅と精度・16 文字列へ書く・
+ * 32 16 進と 8 進と %p・64 h / hh・128 s と c のほかの数 */
+#ifndef SGCC_IO
+#define SGCC_IO 255
+#endif
 
 int putchar(int c);
+
+#if SGCC_IO & 3
+#define IO_RAW 25
 
 static void __sgcc_io_ch(char *buf, unsigned int cap, unsigned int *pos, int ch) {
     if (buf) {
@@ -51,6 +59,7 @@ static void __sgcc_io_emit(char *buf, unsigned int cap, unsigned int *pos,
     if (left) __sgcc_io_pad(buf, cap, pos, ' ', pad);
 }
 
+#if SGCC_IO & 1
 /* 10 の整数乗を作る（2 の累乗で大きい指数も扱う） */
 static double __sgcc_io_p10(int n) {
     double r = 1.0, b = 10.0;
@@ -63,6 +72,7 @@ static double __sgcc_io_p10(int n) {
     return r;
 }
 
+#endif
 /* 64 ビット（hi:lo）を 16 ビットの組に分けて base 変換する。 */
 static int __sgcc_io_utoa2(unsigned long hi, unsigned long lo,
                            unsigned long base, int upper, char *out) {
@@ -104,6 +114,7 @@ static void __sgcc_io_arg64(va_list *app, u32 *hi, u32 *lo) {
     *lo = __sgcc_rt_rd32(b + (SGCC_BE ? 4 : 0));
 #endif
 }
+#if SGCC_IO & 1
 static void __sgcc_io_argdouble(va_list *app, double *dst) {
 #ifdef SGCC_HOST_VA
     *dst = va_arg(*app, double);
@@ -477,6 +488,7 @@ static int __sgcc_io_float(char *out, int cap, double x, char conv, int prec,
     return o;
 }
 
+#endif
 static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list ap) {
     unsigned int pos = 0;
     const char *p = fmt;
@@ -515,7 +527,8 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
         int lmod = 0;
         if (*p == 'h') { p++; if (*p == 'h') { lmod = 4; p++; } else lmod = 3; }
         else if (*p == 'l') { p++; if (*p == 'l') { lmod = 2; p++; } else lmod = 1; }
-        else if (*p == 'L' || *p == 'z' || *p == 't' || *p == 'j') { p++; lmod = 2; }
+        else if (*p == 'L' || *p == 'j') { p++; lmod = 2; }
+        else if (*p == 'z' || *p == 't') p++; /* size_t・ptrdiff_t は int と同じ幅 */
         char conv = *p ? *p++ : 0;
         if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'o' ||
             conv == 'x' || conv == 'X') {
@@ -586,6 +599,7 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
             char d[70];
             __sgcc_io_utoa2(0UL, v, 16UL, 0, d);
             __sgcc_io_emit(buf, cap, &pos, d, width, left, 0, 0, "0x", 0);
+#if SGCC_IO & 1
         } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
                    conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A') {
             double v;
@@ -596,6 +610,7 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
             char sign = has_sign ? nb[0] : 0;
             __sgcc_io_emit(buf, cap, &pos, nb + (has_sign ? 1 : 0),
                            width, left, zero, sign, 0, 0);
+#endif
         } else {
             __sgcc_io_ch(buf, cap, &pos, '%');
             if (conv) __sgcc_io_ch(buf, cap, &pos, conv);
@@ -608,6 +623,218 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
     return (int)pos;
 }
 
+#else
+/* 浮動小数点も long long も要らないときの小さい版。出力の行き先は静的な変数に置く
+ * （8 ビット機では引数で渡すより短い） */
+#if SGCC_IO & 4
+#define IO_NUM unsigned long
+#define IO_INT long
+#else
+#define IO_NUM unsigned int
+#define IO_INT int
+#endif
+static unsigned int __sgcc_io_n;
+#if SGCC_IO & 16
+static char *__sgcc_io_b;
+static unsigned int __sgcc_io_cap;
+#endif
+static void __sgcc_io_ch(int ch) {
+#if SGCC_IO & 16
+    if (__sgcc_io_b) {
+        if (__sgcc_io_n + 1u < __sgcc_io_cap) __sgcc_io_b[__sgcc_io_n] = (char)ch;
+    } else
+#endif
+        putchar(ch);
+    __sgcc_io_n++;
+}
+#if SGCC_IO & 8
+static void __sgcc_io_pad(int ch, int n) {
+    while (n-- > 0) __sgcc_io_ch(ch);
+}
+#endif
+static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list ap) {
+    char d[12];
+    const char *s;
+    int c, n;
+#if SGCC_IO & 8
+    int width, prec, left, zero, plus, alt, zpad;
+#endif
+#if SGCC_IO & 196
+    int lmod;
+#endif
+#if SGCC_IO & 128
+    IO_NUM v;
+    unsigned int base;
+    int sign, pfx, hex;
+#endif
+    __sgcc_io_n = 0;
+#if SGCC_IO & 16
+    __sgcc_io_b = buf;
+    __sgcc_io_cap = cap;
+#endif
+    while ((c = (unsigned char)*p++) != 0) {
+        if (c != '%') { __sgcc_io_ch(c); continue; }
+        c = *p++;
+        if (c == '%') { __sgcc_io_ch(c); continue; }
+#if SGCC_IO & 8
+        left = 0; zero = 0; plus = 0; alt = 0; width = 0; prec = -1; zpad = 0;
+        for (;;) {
+            if (c == '-') left = 1;
+            else if (c == '0') zero = 1;
+            else if (c == '+') plus = '+';
+            else if (c == ' ') { if (!plus) plus = ' '; }
+            else if (c == '#') alt = 1;
+            else break;
+            c = *p++;
+        }
+        if (c == '*') {
+            width = va_arg(ap, int);
+            if (width < 0) { left = 1; width = -width; }
+            c = *p++;
+        } else {
+            while (c >= '0' && c <= '9') { width = width * 10 + (c - '0'); c = *p++; }
+        }
+        if (c == '.') {
+            c = *p++;
+            prec = 0;
+            if (c == '*') { prec = va_arg(ap, int); c = *p++; }
+            else while (c >= '0' && c <= '9') { prec = prec * 10 + (c - '0'); c = *p++; }
+        }
+#endif
+#if SGCC_IO & 196
+        lmod = 0;
+        if (c == 'l') { lmod = 1; c = *p++; }
+        else if (c == 'z' || c == 't') c = *p++;
+#if SGCC_IO & 64
+        else if (c == 'h') {
+            lmod = 2; c = *p++;
+            if (c == 'h') { lmod = 3; c = *p++; }
+        }
+#endif
+#endif
+        if (c == 0) { __sgcc_io_ch('%'); break; }
+        s = d;
+#if SGCC_IO & 128
+        sign = 0; pfx = 0;
+#endif
+        if (c == 'c') {
+            d[0] = (char)va_arg(ap, int);
+            n = 1;
+        } else if (c == 's') {
+            s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            n = 0;
+#if SGCC_IO & 8
+            while (s[n] && (prec < 0 || n < prec)) n++;
+#else
+            while (s[n]) n++;
+#endif
+#if SGCC_IO & 128
+        } else if (c == 'd' || c == 'i' || c == 'u'
+#if SGCC_IO & 32
+                   || c == 'x' || c == 'X' || c == 'o' || c == 'p'
+#endif
+                   ) {
+            base = 10;
+            hex = 0;
+            if (c == 'd' || c == 'i') {
+                IO_INT sv;
+#if SGCC_IO & 4
+                if (lmod == 1) sv = va_arg(ap, long);
+                else
+#endif
+                    sv = va_arg(ap, int);
+#if SGCC_IO & 64
+                if (lmod == 2) sv = (short)sv;
+                if (lmod == 3) sv = (signed char)sv;
+#endif
+                v = (IO_NUM)sv;
+                if (sv < 0) { sign = '-'; v = 0u - v; }
+#if SGCC_IO & 8
+                else sign = plus;
+#endif
+            } else {
+#if SGCC_IO & 32
+                if (c == 'p') {
+                    v = (IO_NUM)va_arg(ap, void *);
+                    pfx = 'x';
+                } else
+#endif
+#if SGCC_IO & 4
+                if (lmod == 1) v = va_arg(ap, unsigned long);
+                else
+#endif
+                    v = va_arg(ap, unsigned int);
+#if SGCC_IO & 64
+                if (lmod == 2) v = (unsigned short)v;
+                if (lmod == 3) v = (unsigned char)v;
+#endif
+#if SGCC_IO & 32
+                if (c == 'o') base = 8;
+                else if (c != 'u') {
+                    base = 16;
+                    hex = (c == 'X') ? ('A' - 10 - '0') : ('a' - 10 - '0');
+#if SGCC_IO & 8
+                    if (alt && v && c != 'p') pfx = c;
+#endif
+                }
+#endif
+            }
+            n = 12;
+#if SGCC_IO & 8
+            if (prec != 0 || v != 0)
+#endif
+                do {
+                    int g = (int)(v % base);
+                    v = v / base;
+                    if (g > 9) g += hex;
+                    d[--n] = (char)(g + '0');
+                } while (v);
+            s = d + n;
+            n = 12 - n;
+#if SGCC_IO & 8
+#if SGCC_IO & 32
+            if (alt && c == 'o' && (n == 0 || s[0] != '0') && prec <= n) prec = n + 1;
+#endif
+            if (prec >= 0) zero = 0;
+            if (prec > n) zpad = prec - n;
+#endif
+#endif
+        } else {
+            __sgcc_io_ch('%');
+            __sgcc_io_ch(c);
+            continue;
+        }
+#if SGCC_IO & 8
+        width -= n + zpad;
+#if SGCC_IO & 128
+        if (sign) width--;
+        if (pfx) width -= 2;
+#endif
+        if (c == 's' || c == 'c') zero = 0;
+        if (!left && !zero) __sgcc_io_pad(' ', width);
+#endif
+#if SGCC_IO & 128
+        if (sign) __sgcc_io_ch(sign);
+        if (pfx) { __sgcc_io_ch('0'); __sgcc_io_ch(pfx); }
+#endif
+#if SGCC_IO & 8
+        if (!left && zero) __sgcc_io_pad('0', width);
+        __sgcc_io_pad('0', zpad);
+#endif
+        while (n-- > 0) __sgcc_io_ch((unsigned char)*s++);
+#if SGCC_IO & 8
+        if (left) __sgcc_io_pad(' ', width);
+#endif
+    }
+#if SGCC_IO & 16
+    if (buf && cap > 0u) buf[__sgcc_io_n < cap - 1u ? __sgcc_io_n : cap - 1u] = 0;
+#endif
+    return (int)__sgcc_io_n;
+}
+#endif
+
+#if SGCC_IO & 16
 int __sgcc_std_vsnprintf(char *buf, unsigned int n, const char *fmt, va_list ap) {
     return __sgcc_fmt_core(buf, n, fmt, ap);
 }
@@ -621,8 +848,9 @@ int __sgcc_std_sprintf(char *buf, const char *fmt, ...) {
     va_start(ap, fmt);
     return __sgcc_fmt_core(buf, 0xFFFFu, fmt, ap);
 }
+#endif
 int __sgcc_std_printf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    return __sgcc_fmt_core((char *)0, 0UL, fmt, ap);
+    return __sgcc_fmt_core((char *)0, 0u, fmt, ap);
 }

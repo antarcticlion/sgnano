@@ -17,7 +17,7 @@ set -eu
 OPENOCD=${OPENOCD:-$HOME/Project/openocd/src/openocd}
 OPENOCD_SCRIPTS=${OPENOCD_SCRIPTS:-$HOME/Project/openocd/tcl}
 ADAPTER_SPEED=${ADAPTER_SPEED:-5000}
-IFACE=${IFACE:-interface/cmsis-dap.cfg}
+IFACE=${IFACE:-$(dirname "$(realpath "$0")")/probe.cfg}
 TARGET=${TARGET:-target/rp2350.cfg}
 
 if [ ! -x "$OPENOCD" ]; then

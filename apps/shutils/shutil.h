@@ -17,6 +17,7 @@
 #include <unistd.h>
 #else
 #include "sgx_api.h"
+#include "../lib/stdin_all.h"
 extern const sgx_api_t *sgx;
 #endif
 
@@ -41,6 +42,7 @@ typedef struct {
     su_ent_t *v;
     uint32_t n;
     uint32_t cap;
+    bool fail; // 確保できず欠けた（su_list_dir は false を返す）
 } su_list_t;
 
 #ifdef SGX_HOST_TEST
@@ -79,6 +81,23 @@ static inline bool su_write_file(const char *path, const void *data, uint32_t le
     fclose(fp);
     return ok;
 }
+// 好きな位置の読み書き（大きいファイルの写し）。su_ra_create は大きさを決めて作る
+typedef FILE su_ra_t;
+static inline su_ra_t *su_ra_open(const char *path) { return fopen(path, "r+b"); }
+static inline void su_ra_close(su_ra_t *f) { fclose(f); }
+static inline bool su_ra_read(su_ra_t *f, uint32_t off, void *d, uint32_t n) {
+    return (fseek(f, (long)off, SEEK_SET) == 0) && (fread(d, 1, n, f) == n);
+}
+static inline bool su_ra_write(su_ra_t *f, uint32_t off, const void *s, uint32_t n) {
+    return (fseek(f, (long)off, SEEK_SET) == 0) && (fwrite(s, 1, n, f) == n);
+}
+static inline bool su_ra_create(const char *path, uint32_t size) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    const bool ok = (ftruncate(fileno(fp), (off_t)size) == 0);
+    fclose(fp);
+    return ok;
+}
 static inline bool su_remove(const char *path) {
     if (unlink(path) == 0) return true;
     return rmdir(path) == 0;
@@ -99,6 +118,9 @@ static inline char *su_read_file(const char *path, uint32_t *out_len) {
     b[got] = '\0';
     *out_len = (uint32_t)got;
     return b;
+}
+static inline int su_stdin_some(void *b, uint32_t n) {
+    return (int)fread(b, 1, n, stdin);
 }
 static inline char *su_read_stdin(uint32_t *out_len) {
     uint32_t cap = 16384u, n = 0;
@@ -123,8 +145,10 @@ static inline char *su_read_stdin(uint32_t *out_len) {
     return b;
 }
 #else
-static inline void *su_alloc(uint32_t n) { return sgx->psram_alloc(n ? n : 1u, 4u); }
-static inline void su_free(void *p) { if (p) sgx->psram_free(p); }
+// 確保は SDK の malloc（2026-12-19）。psram_alloc は 1 本のプログラムで 48 個までなので、名前を 1 つずつ
+// 取ると一覧が 46 件で黙って切れ、cp -r・rm -r・ls・du が残りを見落とした
+static inline void *su_alloc(uint32_t n) { return malloc(n ? n : 1u); }
+static inline void su_free(void *p) { free(p); }
 static inline void su_out(const char *s, uint32_t n) {
     if (n) sgx->term_write(s, n);
 }
@@ -158,9 +182,30 @@ static inline bool su_stat(const char *path, su_stat_t *st) {
 static inline bool su_write_file(const char *path, const void *data, uint32_t len) {
     return sgx->write_file(path, data, len) == 0;
 }
+// 好きな位置の読み書き（大きいファイルの写し）。su_ra_create は大きさを決めて作る（S: には作れない）
+typedef sgx_file_t su_ra_t;
+static inline su_ra_t *su_ra_open(const char *path) {
+    int e = 0;
+    return sgx->ra_open(path, &e);
+}
+static inline void su_ra_close(su_ra_t *f) { sgx->ra_close(f); }
+static inline bool su_ra_read(su_ra_t *f, uint32_t off, void *d, uint32_t n) {
+    return sgx->ra_read(f, off, d, n) == 0;
+}
+static inline bool su_ra_write(su_ra_t *f, uint32_t off, const void *s, uint32_t n) {
+    return sgx->ra_write(f, off, s, n) == 0;
+}
+static inline bool su_ra_create(const char *path, uint32_t size) {
+    return sgx->create_file(path, size) == 0;
+}
 static inline bool su_remove(const char *path) { return sgx->remove(path) == 0; }
 static inline bool su_mkdir(const char *path) { return sgx->mkdir(path) == 0; }
 static inline bool su_rename(const char *a, const char *b) { return sgx->rename(a, b) == 0; }
+// av[0] = 命令の名前。ファームは argv[0] にプログラムの道を自分で足すので、名前は渡さない
+// （2026-12-19: 渡していたので、`xargs rm` が「rm」というファイルも消そうとした）
+static inline int su_spawn(const char *path, int ac, const char *const *av) {
+    return sgx->spawn(path, ((ac > 0) ? (ac - 1) : 0), (av + 1));
+}
 static inline char *su_read_file(const char *path, uint32_t *out_len) {
     if (!path || !path[0]) return NULL;
     sgx_stat_t st;
@@ -176,29 +221,12 @@ static inline char *su_read_file(const char *path, uint32_t *out_len) {
     *out_len = got;
     return b;
 }
+// 標準入力を少しずつ読む。終わりは 0、つながっていなければ負（2026-12-19、ためずに流す cat 用）
+static inline int su_stdin_some(void *b, uint32_t n) {
+    return (sgx->stdin_read ? sgx->stdin_read(b, n) : -1);
+}
 static inline char *su_read_stdin(uint32_t *out_len) {
-    uint32_t cap = 16384u, n = 0;
-    char *b = (char *)su_alloc(cap + 1u);
-    if (!b) return NULL;
-    for (;;) {
-        if (n >= SU_MAX_BUF || su_stop()) break;
-        if (cap - n < 4096u && cap < SU_MAX_BUF) {
-            uint32_t nc = cap * 2u;
-            if (nc > SU_MAX_BUF) nc = SU_MAX_BUF;
-            char *nb = (char *)su_alloc(nc + 1u);
-            if (!nb) break;
-            if (n) memcpy(nb, b, n);
-            su_free(b);
-            b = nb;
-            cap = nc;
-        }
-        int r = sgx->stdin_read ? sgx->stdin_read(b + n, cap - n) : -1;
-        if (r <= 0) break;
-        n += (uint32_t)r;
-    }
-    b[n] = '\0';
-    *out_len = n;
-    return b;
+    return stdin_all(sgx, SU_MAX_BUF, out_len);
 }
 #endif
 
@@ -210,14 +238,14 @@ static inline void su_list_push(su_list_t *l, const char *name, uint32_t nlen,
     if (l->n >= l->cap) {
         uint32_t nc = l->cap ? l->cap * 2u : 32u;
         su_ent_t *nv = (su_ent_t *)su_alloc(nc * (uint32_t)sizeof(su_ent_t));
-        if (!nv) return;
+        if (!nv) { l->fail = true; return; }
         if (l->n) memcpy(nv, l->v, l->n * sizeof(su_ent_t));
         su_free(l->v);
         l->v = nv;
         l->cap = nc;
     }
     char *nm = (char *)su_alloc(nlen + 1u);
-    if (!nm) return;
+    if (!nm) { l->fail = true; return; }
     memcpy(nm, name, nlen);
     nm[nlen] = '\0';
     l->v[l->n].name = nm;
@@ -234,6 +262,14 @@ static inline void su_list_free(su_list_t *l) {
     l->v = NULL;
     l->n = 0;
     l->cap = 0;
+}
+
+// dir/name を作る。入りきらなければ false（切れた名前で別のものを触らない）
+static inline bool su_join(char *out, size_t cap, const char *dir, const char *name) {
+    const size_t dl = strlen(dir);
+    const char *sep = ((dl > 0u) && (dir[dl - 1u] == '/')) ? "" : "/";
+    const int n = snprintf(out, cap, "%s%s%s", dir, sep, name);
+    return (n > 0) && ((size_t)n < cap);
 }
 
 #ifdef SGX_HOST_TEST
@@ -253,6 +289,7 @@ static inline bool su_list_dir(const char *dir, su_list_t *out) {
                      st.is_dir, st.attr, st.size, st.mtime);
     }
     closedir(dp);
+    if (out->fail) { su_list_free(out); return false; }
     return true;
 }
 #else
@@ -260,7 +297,9 @@ static void su_sgx_list_cb(const sgx_dirent_t *e, void *user) {
     su_list_push((su_list_t *)user, e->name, e->name_len, e->is_dir, e->attr, e->size, e->mtime);
 }
 static inline bool su_list_dir(const char *dir, su_list_t *out) {
-    return sgx->list(dir, su_sgx_list_cb, out) == 0;
+    if (sgx->list(dir, su_sgx_list_cb, out) == 0 && !out->fail) return true;
+    su_list_free(out);
+    return false;
 }
 #endif
 

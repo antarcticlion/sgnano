@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """sgcc (自前 C99 コンパイラ Phase 1) のホスト単体テスト (ASan + UBSan + Thumb-2 逆アセンブル検証)。"""
 
+import hostcc
 import os
 import re
 import shutil
@@ -93,10 +94,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sgcc_test_") as td:
         exe = os.path.join(td, "sgcc_host")
-        r = subprocess.run([
-            "gcc", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined",
-            "-DSGCC_HOST_TEST",
+        r = hostcc.run([
+            "gcc", "-O1", "-g", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-DSGCC_HOST_TEST",
             f"-I{INC_DIR}", f"-I{SGCC_DIR}", f"-I{os.path.join(REPO, 'src')}",
             *SRCS, "-o", exe,
         ], capture_output=True, text=True)
@@ -311,7 +311,7 @@ int main(void) {
     return 0;
 }
 """)
-        r = subprocess.run([exe, src_p4, "-o", out_p4], capture_output=True, text=True)
+        r = subprocess.run([exe, "-O0", src_p4, "-o", out_p4], capture_output=True, text=True)
         check(r.returncode == 0, f"compile phase4.c (stderr={r.stderr.strip()})")
         if r.returncode == 0:
             verify_sgx_header_and_disasm(out_p4, check, "phase4.sgx")
@@ -461,7 +461,7 @@ int main(void) {
     return 0;
 }
 """)
-        r = subprocess.run([exe, src_hdr, "-o", out_hdr], capture_output=True, text=True)
+        r = subprocess.run([exe, "-O0", src_hdr, "-o", out_hdr], capture_output=True, text=True)
         check(r.returncode == 0, f"compile stdhdr.c (stderr={r.stderr.strip()})")
         if r.returncode == 0:
             verify_sgx_header_and_disasm(out_hdr, check, "stdhdr.sgx")
@@ -545,7 +545,7 @@ int main(void) {
     return 0;
 }
 """)
-        r = subprocess.run([exe, src_c99, "-o", out_c99], capture_output=True, text=True)
+        r = subprocess.run([exe, "-O0", src_c99, "-o", out_c99], capture_output=True, text=True)
         check(r.returncode == 0, f"compile all24.c (stderr={r.stderr.strip()})")
         if r.returncode == 0:
             verify_sgx_header_and_disasm(out_c99, check, "all24.sgx")
@@ -702,7 +702,7 @@ int main(void) {
             for _ in range(700):
                 f.write("    x += 1;\n")
             f.write("    return use_lit(s) + x - x;\n}\n")
-        r = subprocess.run([exe, src_big, "-o", out_big], capture_output=True, text=True)
+        r = subprocess.run([exe, "-O0", src_big, "-o", out_big], capture_output=True, text=True)
         check(r.returncode == 0, f"compile bigfunc.c (stderr={r.stderr.strip()})")
         if r.returncode == 0:
             verify_sgx_header_and_disasm(out_big, check, "bigfunc.sgx")
@@ -790,12 +790,12 @@ int main(void) {
               "x86 rejects unknown FPU")
 
         # 16b. M33 の ELF オブジェクト出力（-c）
-        def compile_m33_obj(name, source):
+        def compile_m33_obj(name, source, opt="-O0"):
             src = os.path.join(td, name + ".c")
             obj = os.path.join(td, name + ".o")
             with open(src, "w", encoding="utf-8") as f:
                 f.write(source)
-            rr = subprocess.run([exe, "--target=m33-sgx", "-c", src, "-o", obj],
+            rr = subprocess.run([exe, "--target=m33-sgx", opt, "-c", src, "-o", obj],
                                 capture_output=True, text=True)
             check(rr.returncode == 0 and os.path.exists(obj),
                   f"{name}: -c rc={rr.returncode} err={rr.stderr.strip()}")

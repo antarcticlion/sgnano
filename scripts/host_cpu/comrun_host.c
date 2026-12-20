@@ -33,6 +33,20 @@ static int h_read_file(const char *path, void *dst, uint32_t max, uint32_t *got)
     if (got) *got = (uint32_t)n;
     return 0;
 }
+// ファイルの書き込み・消す・名前の変更（comrun のゲストのファイル入出力の試し、2026-12-18）
+static int h_write_file(const char *path, const void *src, uint32_t len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return SGX_EIO;
+    const size_t n = fwrite(src, 1, len, f);
+    fclose(f);
+    return (n == len) ? 0 : SGX_EIO;
+}
+static int h_remove(const char *path) {
+    return (remove(path) == 0) ? 0 : SGX_ENOENT;
+}
+static int h_rename(const char *from, const char *to) {
+    return (rename(from, to) == 0) ? 0 : SGX_ENOENT;
+}
 static int h_key(bool wait) { (void)wait; return -1; }
 static unsigned h_run_context(void) { return SGX_RUN_SHELL; }
 static bool h_stop(void) { return false; }
@@ -78,6 +92,9 @@ int main(int argc, char **argv) {
     api.stdout_is_tty = h_stdout_is_tty;
     api.stat = h_stat;
     api.read_file = h_read_file;
+    api.write_file = h_write_file;
+    api.remove = h_remove;
+    api.rename = h_rename;
     api.key = h_key;
     api.run_context = h_run_context;
     api.stop_requested = h_stop;

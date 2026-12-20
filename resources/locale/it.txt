@@ -78,7 +78,7 @@ ui	IME（日本語・英語・ハングル）の入・切	Attivazione/disattivaz
 ui	IME の言語（日本語 / English / 한국어）	Lingua IME (giapponese/inglese/한국어)
 ui	ひらがな / カタカナで確定	Confermare come hiragana / katakana
 ui	エディタのヘルプ	Aiuto dell'editor
-ui	シェル	conchiglia
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (sottoinsieme di csh. exit / Ctrl-D per tornare, help elenca i comandi)
 ui	一覧と移動	Elenco e spostamenti
 ui	ファイルの操作	Operazioni sui file
@@ -1204,3 +1204,5 @@ msg.phrase	2 Open	2 Apri
 msg.phrase	4 SaveAs	4 Come
 msg.phrase	12 Quit	12 Esci
 msg.phrase	3 Save	3 Salva
+ui	起動後の画面	Schermata di avvio
+ui	ファイラー	Gestore file

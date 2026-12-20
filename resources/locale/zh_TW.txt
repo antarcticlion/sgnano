@@ -78,7 +78,7 @@ ui	IME（日本語・英語・ハングル）の入・切	開啟/關閉 IME（�
 ui	IME の言語（日本語 / English / 한국어）	IME語言（日文/英文/한국어）
 ui	ひらがな / カタカナで確定	以平假名 / 片假名確定
 ui	エディタのヘルプ	編輯器說明
-ui	シェル	外殼
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell（csh 子集。exit / Ctrl-D 返回，help 列出命令）
 ui	一覧と移動	清單與移動
 ui	ファイルの操作	檔案操作
@@ -1204,3 +1204,5 @@ msg.phrase	2 Open	2 開啟
 msg.phrase	4 SaveAs	4 另存
 msg.phrase	12 Quit	12 結束
 msg.phrase	3 Save	3 儲存
+ui	起動後の画面	啟動後畫面
+ui	ファイラー	檔案管理器

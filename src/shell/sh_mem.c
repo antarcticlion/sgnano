@@ -4,6 +4,24 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef SGNANO_SGCORE
+#include <m33beatos.h>
+static mb_mutex_t sh_mem_mx;
+static bool sh_mem_mx_ready;
+static void mlock(void) {
+    if (sh_mem_mx_ready)
+        mb_mutex_lock_always((&sh_mem_mx));
+}
+static void munlock(void) {
+    if (sh_mem_mx_ready)
+        (void)mb_mutex_unlock((&sh_mem_mx));
+}
+#else
+static void mlock(void) {
+}
+static void munlock(void) {
+}
+#endif
 
 typedef struct {
     uint32_t size;
@@ -12,10 +30,20 @@ typedef struct {
 
 static uint8_t *pool;
 static uint32_t pool_size, free_bytes;
+// いちばん前の空きの位置（これより前はすべて使用中）。探すのはここから
+// （2026-12-19。先頭から探すと、8,192 行の sort -u が実機で 18 秒かかった）
+static uint32_t first_free;
 
 static bool sh_mem_open(void *p, uint32_t bytes) {
     if (((!p) || (bytes < (sizeof(hdr_t) + 32u))))
         return false;
+#ifdef SGNANO_SGCORE
+    if ((!sh_mem_mx_ready)) {
+        mb_mutex_init((&sh_mem_mx), "sh_mem");
+        sh_mem_mx_ready = true;
+    }
+#endif
+    mlock();
     bytes &= (~7u);
     pool = p;
     pool_size = bytes;
@@ -23,6 +51,8 @@ static bool sh_mem_open(void *p, uint32_t bytes) {
     h->size = bytes;
     h->used = 0;
     free_bytes = ((bytes - sizeof(hdr_t)));
+    first_free = 0;
+    munlock();
     return true;
 }
 
@@ -48,14 +78,22 @@ bool sh_mem_open_pool(void *p, uint32_t bytes) {
 }
 
 void *sh_alloc(size_t n) {
-    if ((!pool))
+    mlock();
+    if ((!pool)) {
+        munlock();
         return NULL;
+    }
     const uint32_t need =
         (uint32_t)(((n + sizeof(hdr_t)) + 7u) & (~(size_t)7u));
-    uint32_t off = 0;
+    uint32_t off = first_free;
+    bool seen = false;
     while ((off < pool_size)) {
         hdr_t *h = (hdr_t *)(pool + off);
         if ((!h->used)) {
+            const bool lowest = (!seen);
+            if (lowest)
+                first_free = off;
+            seen = true;
             // 続く空きをまとめる（解放のときはまとめないので、ここで）
             while (((off + h->size) < pool_size)) {
                 const hdr_t *nx = (const hdr_t *)((pool + off) + h->size);
@@ -71,12 +109,16 @@ void *sh_alloc(size_t n) {
                     h->size = need;
                 }
                 h->used = 1;
+                if (lowest)
+                    first_free = ((off + h->size));
                 free_bytes -= h->size;
+                munlock();
                 return ((h + 1));
             }
         }
         off += h->size;
     }
+    munlock();
     return NULL;
 }
 
@@ -90,20 +132,65 @@ void *sh_xalloc(size_t n) {
 void sh_free(void *p) {
     if ((!p))
         return;
+    mlock();
     hdr_t *h = (((hdr_t *)p - 1));
-    if ((!h->used))
+    if ((!h->used)) {
+        munlock();
         return;
+    }
     h->used = 0;
     free_bytes += h->size;
+    const uint32_t off = (uint32_t)((uint8_t *)h - pool);
+    if ((off < first_free))
+        first_free = off;
+    munlock();
+}
+
+// 後ろが空いていれば、写さずにその場で伸ばす（2026-12-19。写すと、いまの分と
+// 新しい分の両方が要り、2MB の置き場で約 1MB までしか伸ばせなかった）
+static bool grow_in_place(hdr_t *h, size_t n) {
+    const uint32_t need =
+        (uint32_t)(((n + sizeof(hdr_t)) + 7u) & (~(size_t)7u));
+    const uint32_t off = (uint32_t)((uint8_t *)h - pool);
+    uint32_t room = h->size;
+    while (((room < need) && ((off + room) < pool_size))) {
+        const hdr_t *nx = (const hdr_t *)((pool + off) + room);
+        if (nx->used)
+            break;
+        room += nx->size;
+    }
+    if ((room < need))
+        return false;
+    free_bytes += h->size;
+    h->size = room;
+    if (((room - need) >= 32u)) {
+        hdr_t *rest = (hdr_t *)((pool + off) + need);
+        rest->size = (room - need);
+        rest->used = 0;
+        h->size = need;
+    }
+    free_bytes -= h->size;
+    // 取り込んだ空きがいちばん前の空きだったら、その後ろから
+    if (((first_free > off) && (first_free < (off + h->size))))
+        first_free = ((off + h->size));
+    return true;
 }
 
 void *sh_realloc(void *p, size_t n) {
     if ((!p))
         return sh_xalloc(n);
-    const hdr_t *h = (((const hdr_t *)p - 1));
+    mlock();
+    hdr_t *h = (((hdr_t *)p - 1));
     const size_t have = ((h->size - sizeof(hdr_t)));
-    if ((have >= n))
+    if ((have >= n)) {
+        munlock();
         return p;
+    }
+    if (grow_in_place(h, n)) {
+        munlock();
+        return p;
+    }
+    munlock();
     void *q = sh_xalloc(n);
     memcpy(q, p, have);
     sh_free(p);
@@ -159,12 +246,14 @@ void sb_add(sbuf_t *b, const char *s, uint32_t n) {
     if ((((b->n + n) + 1u) > b->cap)) {
         uint32_t c = ((b->cap ? b->cap : 64u));
         while ((c < ((b->n + n) + 1u)))
-            c *= 2u;
+            c += ((c < (256u * 1024u)) ? c : (128u * 1024u));
         b->p = sh_realloc(b->p, c);
         b->cap = c;
     }
     memcpy((b->p + b->n), s, n);
     b->n += n;
+    if (b->spill)
+        sh_spill(b);
     b->p[b->n] = 0;
 }
 void sb_adds(sbuf_t *b, const char *s) {
@@ -184,6 +273,7 @@ void sb_printf(sbuf_t *b, const char *fmt, ...) {
     sb_add(b, t, (uint32_t)((n < (int)sizeof t) ? n : ((int)sizeof t - 1)));
 }
 void sb_free(sbuf_t *b) {
+    sh_spill_drop(b);
     sh_free(b->p);
     b->p = NULL;
     b->n = ((b->cap = 0));

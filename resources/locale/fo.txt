@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME á/sløkt (japansk
 ui	IME の言語（日本語 / English / 한국어）	IME mál (japanskt / enskt / koreanskt)
 ui	ひらがな / カタカナで確定	Bind sum hiragana / katakana
 ui	エディタのヘルプ	Hjálp ritstjórans
-ui	シェル	Skal
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Skel (eitt csh undirmegi. út / Ctrl-D fyri at venda aftur, hjálp lista skipanirnar)
 ui	一覧と移動	Listi og flyting
 ui	ファイルの操作	Fílurakstur
@@ -145,7 +145,7 @@ ui	1 属性	1 Attr
 ui	2Drv情報	2 Info
 ui	3 移動	3 Flyt
 ui	5 ﾌｫﾙﾀﾞ	5 Mkdir
-ui	6 シェル	6 Skel
+ui	6 シェル	6 Shell
 ui	8 編集	8 Rætta
 ui	9 表示	9 Sýn
 ui	10S:検査	10 S:sk
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Sum
 msg.phrase	12 Quit	12 Enda
 msg.phrase	3 Save	3 Goym
 msg.phrase	Version %s	Útgáva %s
+ui	起動後の画面	Byrjunarskíggi
+ui	ファイラー	Fílustjóri

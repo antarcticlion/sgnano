@@ -8,6 +8,7 @@ Z80 の CP/M-80 .COM、68000（sgcc フラット・OS-9/68K・CP/M-68K・Human68
 を判別できること、および素の 6502/Z80 コードの拾い方を確かめる。
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,8 @@ int main(int argc, char **argv) {
         d[i] = (uint8_t)strtoul(b, NULL, 16);
     }
     int r = cpu_guess_binary(d, (uint32_t)n);
-    printf("%d\n", r);
+    const char *f = cpu_guess_format(d, (uint32_t)n);
+    printf("%d\n%s\n", r, f ? f : "-");
     free(d);
     return 0;
 }
@@ -74,15 +76,18 @@ int main(int argc, char **argv) {
               "SGX_CPU_6502" in api_txt and "SGX_CPU_Z80" in api_txt and
               "SGX_CPU_68000" in api_txt,
               "sgx_api.h has SGX_CPU_* (including 68000) and cpu_guess")
-        check("SGX_ABI_MINOR" in api_txt and
-              "47 // 5.47" in api_txt,
-              "sgx_api.h is ABI 5.47")
+        m = re.search(r"SGX_ABI_MINOR\s*\\?\s*(\d+)", api_txt)
+        check((m is not None) and (int(m.group(1)) >= 47),
+              "sgx_api.h is ABI 5.47 or later")
+
+        fmt = [""]
 
         def run_hex(hex_text):
             r = subprocess.run([exe, hex_text], capture_output=True, text=True)
             if r.returncode != 0:
                 return None
-            return int(r.stdout.strip())
+            num, fmt[0] = r.stdout.split("\n")[:2]
+            return int(num)
 
         # CP/M-65 .COM を作る: 7 バイトの頭 + 6502 コード + 再配置表（0x0F 終端）
         def cpm65(code_hex, zp=0, reloc_hex="f0f0", pages=None):
@@ -200,6 +205,12 @@ int main(int argc, char **argv) {
             # Z80 (CP/M-80 .COM): 先頭が JP、そのあとに Z80 固有の命令
             ("CP/M-80 sgcc-like",
              "c32301" + "00" * 32 + "ed52c9", 3),
+            # Z80 の CALL 6621h（CD 21 66）を DOS の INT 21h と取り違えない（2026-12-18）
+            ("CP/M-80 with CALL xx21h",
+             "c32301" + "00" * 32 + "cd2166ed52c9", 3),
+            # DOS の MOV AH,9; INT 21h があれば C3 始まりでも CP/M-80 としない
+            ("C3 then DOS int 21h",
+             "c30401b409ba0001cd21cd20", 1),
             ("raw Z80",
              "dd7e00cb27ed44c9", 3),
             # 68000
@@ -215,6 +226,13 @@ int main(int argc, char **argv) {
         for name, hx, want in cases:
             got = run_hex(hx)
             check(got == want, f"{name}: got {got}, want {want}")
+            # 終わりの行に出す形式の名前（2026-12-19）
+            wf = {0: "-", 1: "x86 DOS", 2: "6502 CP/M-65", 3: "Z80 CP/M-80"}.get(want)
+            wf = {"raw 6502 hello": "6502", "raw 6502 short": "6502",
+                  "sgcc 68000 flat image": "68000 flat", "OS-9/68K module": "68000 OS-9",
+                  "CP/M-68K .68K": "68000 CP/M-68K",
+                  "Human68k .X": "68000 Human68k"}.get(name, wf)
+            check(fmt[0] == wf, f"{name}: format {fmt[0]!r}, want {wf!r}")
 
     print(f"test_cpu_guess: {ok} OK, {ng} NG")
     return 0 if ng == 0 else 1

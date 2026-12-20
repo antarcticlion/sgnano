@@ -1,7 +1,8 @@
 // CP/M-80 の .COM をホストで走らせる試しの道具（2026-12-15）。
 // sgcc --target=z80 の出力を 0x0100 に読み、BDOS の関数 2/9/0 だけを扱う。
 //   gcc -I apps/lib/cpu scripts/host_cpu/run_cpm80.c apps/lib/cpu/cpu_z80.c
-//   ./a.out file.com
+//   ./a.out file.com [args...]
+// file.com の後ろの引数は CP/M-80 のコマンド行（0x0080 に長さ、0x0081 から）へ空白区切りで入れる。
 #include "cpu_z80.h"
 
 #include <stdint.h>
@@ -18,8 +19,9 @@ static void wr(void *ctx, uint16_t a, uint8_t v) { (void)ctx; mem[a] = v; }
 
 int main(int argc, char **argv) {
     const char *path = (argc > 1) ? argv[1] : NULL;
+    int guest_start = 2;
     if (!path) {
-        fprintf(stderr, "usage: run_cpm80 file.com\n");
+        fprintf(stderr, "usage: run_cpm80 file.com [args...]\n");
         return 2;
     }
     FILE *f = fopen(path, "rb");
@@ -36,6 +38,15 @@ int main(int argc, char **argv) {
     }
     memset(mem, 0, sizeof mem);
     memcpy(mem + 0x0100, img, n);
+    unsigned clen = 0;
+    for (int i = guest_start; i < argc && clen < 126u; i++) {
+        if (!argv[i]) continue;
+        if (clen > 0u && clen < 126u) mem[0x0081u + clen++] = ' ';
+        for (const char *q = argv[i]; *q && clen < 126u; q++)
+            mem[0x0081u + clen++] = (uint8_t)*q;
+    }
+    mem[0x0080u] = (uint8_t)clen;
+    mem[0x0081u + clen] = 0;
 
     cpu_z80_t cpu;
     cpu_z80_init(&cpu, rd, wr, NULL);

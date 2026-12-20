@@ -443,6 +443,7 @@ static void list_one(const char *nm, unsigned l, bool is_dir, uint32_t size,
 typedef struct {
     char code[8];
     uint32_t size;
+    bool plain; // 展開した平文が S: にある
 } arc_lang_t;
 static arc_lang_t *arc_langs; // PSRAM（FSTR_LANGS 個）
 static unsigned n_arc;
@@ -457,6 +458,7 @@ static int arc_list_one(void *u, const arcfw_entry_t *e) {
     snprintf(arc_langs[n_arc].code, sizeof arc_langs[0].code, "%.*s",
              (int)(l - 4u), e->name);
     arc_langs[n_arc].size = (uint32_t)e->size;
+    arc_langs[n_arc].plain = false;
     n_arc++;
     list_one(e->name, (unsigned)l, false, (uint32_t)e->size, NULL);
     return 0;
@@ -466,6 +468,18 @@ static const arc_lang_t *in_arc(const char *code) {
         if ((!strcmp(arc_langs[i].code, code)))
             return (&arc_langs[i]);
     return NULL;
+}
+// S: の平文: 選べる言語に足し、書庫にもあるものには印を付ける（drop_plains が見る）
+static void plain_one(const char *nm, unsigned l, bool is_dir, uint32_t size,
+                      void *user) {
+    list_one(nm, l, is_dir, size, user);
+    if ((((is_dir || (l < 5u)) || (l > 11u)) ||
+         (strncmp(((nm + l) - 4u), ".txt", 4) != 0)))
+        return;
+    for (unsigned i = 0; (i < n_arc); (i++))
+        if (((strlen(arc_langs[i].code) == (l - 4u)) &&
+             (!strncmp(arc_langs[i].code, nm, (l - 4u)))))
+            arc_langs[i].plain = true;
 }
 static void scan_langs(
     void) { // 選べる言語: ファームの日本語と、S: の書庫・平文に入っているもの
@@ -490,7 +504,7 @@ static void scan_langs(
             printf("[locale] %s: %s\n", LOC_ARC,
                    (arcfw_last_why() ? arcfw_last_why() : arc_strerror(e)));
     }
-    (void)rbfs_list(LOC_DIR, list_one, NULL);
+    (void)rbfs_list(LOC_DIR, plain_one, NULL);
 }
 // 書庫にある言語の平文を用意する（無い・大きさが違えば展開する）
 static void ensure_plain(const char *code) {
@@ -512,13 +526,21 @@ static void ensure_plain(const char *code) {
         "[locale] extracted %s from %s (%s)\n", only, LOC_ARC,
         (e ? (arcfw_last_why() ? arcfw_last_why() : arc_strerror(e)) : "ok"));
 }
-static void
-drop_plain(const char *code) { // 前の言語の平文（書庫にあるものだけ）を消す
-    if ((((!code[0]) || (!strcmp(code, "ja"))) || (!in_arc(code))))
-        return;
-    char path[64];
-    snprintf(path, sizeof path, LOC_DIR "/%s.txt", code);
-    (void)rbfs_delete(path);
+// 使っていない言語の平文（書庫にあるものだけ）を消す。前に選んでいた 1 つだけを消す作りだと、
+// 設定ファイルを書き替えて起動し直したときなどに残った（2026-12-19。起動のときも通る）
+static void drop_plains(const char *keep) {
+    for (unsigned i = 0; (i < n_arc); (i++)) {
+        arc_lang_t *a = (&arc_langs[i]);
+        if ((((!a->plain) || (!strcmp(a->code, keep))) ||
+             (!strcmp(a->code, "ja"))))
+            continue;
+        char path[64];
+        snprintf(path, sizeof path, LOC_DIR "/%s.txt", a->code);
+        const rbfs_err_t e = rbfs_delete(path);
+        printf("[locale] removed %s.txt (%s)\n", a->code, rbfs_strerror(e));
+        if ((e == RBFS_OK))
+            a->plain = false;
+    }
 }
 
 void fstr_work(void) {
@@ -561,8 +583,7 @@ void fstr_work(void) {
             ok = load_file("ja", (&nl), name, sizeof name);
     }
     if (ok) {
-        if (strcmp(lang, code))
-            drop_plain(lang);
+        drop_plains(code);
         loc_free((&cur));
         cur = nl;
         snprintf(lang, sizeof lang, "%s", code);

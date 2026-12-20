@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""実機の S:/testapp/<種類>.7z を展開する・片づける（2026-12-11）。
+"""実機の testapp（既定 A:/testapp。S:/testapp/<種類>.7z の形なら展開・片づけ）を用意する（2026-12-11）。
 
 見本は S: の空きのため種類ごとの 7z にしてある（make_testapp_7z.py）。試しの
 スクリプトは始める前に ensure() を呼び、S:/testapp/<種類>/ に展開してから使う。
@@ -19,7 +19,10 @@ import serial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = '/dev/ttyACM0'
-TOP = 'S:/testapp'
+# 【2026-12-18】testapp は A: に置く（2026-12-17 ユーザー指示。別アーカイブを展開したもの）。S: の 7z の形で
+# 試すときは SGNANO_TESTAPP=S:/testapp。S: 以外は配った中身そのものなので、片づけ（フォルダの削除）をしない
+TOP = os.environ.get('SGNANO_TESTAPP', 'A:/testapp')
+PACKED = TOP.upper().startswith('S:')
 KINDS = ('ruby', 'python', 'basic', 'sgx', 'sgcalc_demo', 'vgmchips', 'media')
 EXT = {'.rb': 'ruby', '.py': 'python', '.bas': 'basic', '.sgx': 'sgx'}
 
@@ -96,6 +99,11 @@ def ensure(kinds=KINDS, only=True):
     広げると約 2.3MB で S: に入らないことがあるので、試しは要る種類だけを
     広げる。1 つずつ回す試しは ensure((種類,)) を種類ごとに呼ぶ"""
     have = folders()
+    if not PACKED:
+        miss = [k for k in kinds if k not in have]
+        if miss:
+            sys.exit('testapp_dev: %s has no folder: %s' % (TOP, ' '.join(miss)))
+        return
     if only:
         drop = [k for k in KINDS if ((k in have) and (k not in kinds))]
         if drop:
@@ -109,6 +117,8 @@ def ensure(kinds=KINDS, only=True):
 
 
 def clean(kinds=KINDS):
+    if not PACKED:
+        return
     have = folders()
     drop = [k for k in kinds if k in have]
     if drop:

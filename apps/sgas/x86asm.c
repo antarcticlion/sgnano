@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "x86asm.h"
+#include "sgas_obj.h"
+#include "sgas_pp.h"
 
 #define XA_NAME_MAX 128
 #define XA_MAX_OPS 8
@@ -211,7 +213,11 @@ typedef struct {
     const char *filename;
     x86asm_error_fn errfn;
     bool has_error;
+    sgas_obj_t *obj; // -c のとき
+    uint32_t align;
 } xasm_t;
+
+#define XA_TEXT "$text" // -c: .text の頭を指す記号（名前に使えない字で始める）
 
 static void xerr(xasm_t *c, int line, const char *fmt, ...) {
     if (c->has_error) return;
@@ -536,10 +542,12 @@ static xval_t xp_primary(xparser_t *xp) {
     if (*p == '$') {
         if (p[1] == '$') {
             xp->p = p + 2;
+            if (c->obj) return xv_sym(XA_TEXT, 0);
             return xv_const((int64_t)c->base_origin);
         }
         if (!is_ident_char(p[1])) {
             xp->p = p + 1;
+            if (c->obj) return xv_sym(XA_TEXT, (int64_t)c->pos);
             return xv_const((int64_t)c->pos);
         }
     }
@@ -620,6 +628,8 @@ static xval_t xp_primary(xparser_t *xp) {
         tok[len] = '\0';
         xp->p = p;
         xa_sym_t *s = sym_find(c, tok);
+        // -c: 置き場がまだ決まらないので、ラベルは数にせず「.text の頭 + 位置」のまま持つ
+        if (s && c->obj && !s->is_const) return xv_sym(XA_TEXT, s->value);
         if (s) return xv_const(s->value);
         return xv_sym(tok, 0);
     }
@@ -1321,6 +1331,7 @@ static void emit_align(xasm_t *c, uint32_t align, int fill, int line) {
         xerr(c, line, "alignment must be between 1 and 65536");
         return;
     }
+    if (align > c->align) c->align = align;
     uint32_t rem = c->pos % align;
     uint32_t pad = rem ? (align - rem) : 0;
     for (uint32_t i = 0; i < pad; i++) img_emit8(c, (uint8_t)fill);
@@ -1347,6 +1358,10 @@ static bool handle_directive(xasm_t *c, const char *mnem, char *rest, int line) 
         if (nops >= 1) c->in_data = (strstr(ops[0], "data") != NULL || strstr(ops[0], "bss") != NULL);
         return true;
     }
+    if (c->obj && (ci_cmp(d, "global") || ci_cmp(d, "globl") || ci_cmp(d, "public"))) {
+        for (int i = 0; i < nops; i++) sgas_obj_global(c->obj, ops[i]);
+        return true;
+    }
     if (ci_cmp(d, "global") || ci_cmp(d, "globl") || ci_cmp(d, "extern") ||
         ci_cmp(d, "public") || ci_cmp(d, "type") || ci_cmp(d, "size") ||
         ci_cmp(d, "intel_syntax") || ci_cmp(d, "code16") || ci_cmp(d, "arch") ||
@@ -1355,6 +1370,7 @@ static bool handle_directive(xasm_t *c, const char *mnem, char *rest, int line) 
         return true;
     }
     if (ci_cmp(d, "org")) {
+        if (c->obj) { xerr(c, line, ".org cannot be used with -c"); return true; }
         int64_t v = 0;
         if (!parse_const_str(c, ops_str, &v, line)) return true;
         if (v < 0 || v > 0xFFFF) {
@@ -3169,27 +3185,6 @@ static void assemble_line(xasm_t *c, char *line, int line_no) {
 }
 
 // ---- 複数パスの組み立てとファイル入出力 ----
-static char *read_whole_file(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) { fclose(fp); return NULL; }
-    for (;;) {
-        if (len + 4096 > cap) {
-            cap *= 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) { free(buf); fclose(fp); return NULL; }
-            buf = nb;
-        }
-        size_t got = fread(buf + len, 1, cap - len - 1, fp);
-        len += got;
-        if (got == 0) break;
-    }
-    fclose(fp);
-    buf[len] = '\0';
-    return buf;
-}
 
 static void reset_pass(xasm_t *c) {
     for (int i = 0; i < c->n_syms; i++) free(c->syms[i].name);
@@ -3234,7 +3229,14 @@ static bool run_one_pass(xasm_t *c, const char *src) {
         xa_fix_t *f = &c->fixups[i];
         if (f->kind != FXA_REL8 || f->relax_idx < 0) continue;
         int64_t target = 0;
-        if (!fix_target_soft(c, f, &target)) continue;
+        if (!fix_target_soft(c, f, &target)) {
+            // -c: よそで定義される名前へは、いつも長い形で
+            if (c->obj && f->target_kind == XV_SYM && relax_state(c, f->relax_idx) == 0) {
+                c->relax[f->relax_idx] = 1;
+                c->pass_changed = true;
+            }
+            continue;
+        }
         int64_t field_abs = (int64_t)c->base_origin + (int64_t)f->field_off;
         int64_t diff = target - (field_abs + 1);
         if (diff < -128 || diff > 127) {
@@ -3251,7 +3253,34 @@ static bool resolve_fixups(xasm_t *c) {
     for (int i = 0; i < c->n_fixups && !c->has_error; i++) {
         xa_fix_t *f = &c->fixups[i];
         int64_t target = 0;
-        if (f->target_kind == XV_CONST) {
+        if (c->obj) {
+            const xa_sym_t *s = (f->target_kind == XV_SYM) ? sym_find(c, f->sym) : NULL;
+            const bool rel = (f->kind == FXA_REL8 || f->kind == FXA_REL16);
+            const char *ext = NULL;
+            if (f->target_kind == XV_SYM && !s && strcmp(f->sym, XA_TEXT) != 0) ext = f->sym;
+            const bool is_num = (f->target_kind == XV_CONST) || (s && s->is_const);
+            if (rel && is_num) {
+                xerr(c, f->line, "jump to an absolute address cannot be used with -c");
+                break;
+            }
+            if (ext) target = f->addend;
+            else if (f->target_kind == XV_SYM && !s) target = f->addend; // $text
+            else if (!fix_target_soft(c, f, &target)) {
+                xerr(c, f->line, "undefined local label %d%c", f->local_num, f->local_fwd ? 'f' : 'b');
+                break;
+            }
+            if (!is_num && (ext || !rel)) {
+                if (f->kind == FXA_ABS16) {
+                    sgas_obj_reloc(c->obj, f->field_off, SGAS_R_386_16, ext ? ext : XA_TEXT,
+                                   (int32_t)target);
+                } else if (f->kind == FXA_REL16) {
+                    sgas_obj_reloc(c->obj, f->field_off, SGAS_R_386_PC16, ext, (int32_t)(target - 2));
+                } else {
+                    xerr(c, f->line, "with -c an address can be used only in a 16-bit field");
+                }
+                continue;
+            }
+        } else if (f->target_kind == XV_CONST) {
             target = f->addend;
         } else if (f->target_kind == XV_SYM) {
             xa_sym_t *s = sym_find(c, f->sym);
@@ -3314,12 +3343,14 @@ static bool resolve_fixups(xasm_t *c) {
 }
 
 bool x86asm_assemble_file(const char *in_path, const char *out_path,
-                          int cpu, int fpu, bool raw, x86asm_error_fn errfn) {
+                          int cpu, int fpu, bool raw, bool obj, x86asm_error_fn errfn) {
     if (cpu < 0 || cpu > 2 || fpu < 0 || fpu > 2) {
         if (errfn) errfn("sgas: error: invalid x86 CPU/FPU selection\n");
         return false;
     }
-    char *src = read_whole_file(in_path);
+    bool pp_reported = false;
+    char *src = sgas_pp_load(in_path, errfn, &pp_reported);
+    if (!src && pp_reported) return false;
     if (!src) {
         char msg[512];
         snprintf(msg, sizeof msg, "sgas: cannot open '%s'\n", in_path);
@@ -3333,6 +3364,12 @@ bool x86asm_assemble_file(const char *in_path, const char *out_path,
     c.raw = raw;
     c.filename = in_path;
     c.errfn = errfn;
+    c.align = 1u;
+    if (obj) {
+        c.raw = raw = true;
+        c.obj = sgas_obj_new(SGAS_EM_X86, (uint32_t)cpu | ((uint32_t)fpu << 8), false);
+        if (!c.obj) xerr(&c, 0, "out of memory");
+    }
     c.initial_origin = raw ? 0u : 0x100u;
     c.base_origin = c.initial_origin;
     c.pos = c.initial_origin;
@@ -3351,7 +3388,13 @@ bool x86asm_assemble_file(const char *in_path, const char *out_path,
     bool ok = !c.has_error;
     if (ok && !resolve_fixups(&c)) ok = false;
 
-    if (ok) {
+    if (ok && c.obj) {
+        sgas_obj_define(c.obj, XA_TEXT, SGAS_SEC_TEXT, 0u, false);
+        for (int i = 0; i < c.n_syms; i++)
+            sgas_obj_define(c.obj, c.syms[i].name, c.syms[i].is_const ? SGAS_SEC_ABS : SGAS_SEC_TEXT,
+                            (uint32_t)c.syms[i].value, false);
+        ok = sgas_obj_write(c.obj, c.img.data, c.img.len, c.align, 0u, out_path, errfn);
+    } else if (ok) {
         FILE *fp = fopen(out_path, "wb");
         if (!fp) {
             char msg[512];
@@ -3363,6 +3406,7 @@ bool x86asm_assemble_file(const char *in_path, const char *out_path,
             fclose(fp);
         }
     }
+    sgas_obj_free(c.obj);
     free_xasm(&c);
     free(src);
     return ok;

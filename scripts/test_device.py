@@ -81,7 +81,7 @@ class Dev:
         for c in s: self.ser.write(c.encode('utf-8')); time.sleep(gap)
 
     def _ocd(self, *cmds):
-        a = [O, '-s', S, '-f', 'interface/cmsis-dap.cfg', '-f', 'target/rp2350.cfg', '-c', 'adapter speed 5000', '-c', 'init']
+        a = [O, '-s', S, '-f', os.path.join(os.path.dirname(os.path.realpath(__file__)), 'probe.cfg'), '-f', 'target/rp2350.cfg', '-c', 'adapter speed 5000', '-c', 'init']
         for c in cmds: a += ['-c', c]
         a += ['-c', 'rp2350.cm0 mww 0xE000EDF0 0xA05F0000', '-c', 'rp2350.cm1 mww 0xE000EDF0 0xA05F0000', '-c', 'exit']
         r = subprocess.run(a, capture_output=True, text=True, timeout=60)

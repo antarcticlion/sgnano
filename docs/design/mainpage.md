@@ -58,6 +58,20 @@ PT8211 の音源・USB ホスト（キーボード・マウス・パッド・ス
 | `src/sgx/` | 外部実行ファイル（SGX）の読み込み・タスク・関数の表（ABI） |
 | `sdk/sgx/include/` | SGX を作る人向けの公開 API（`sgx_api.h` ほか） |
 
+@section design_specs 分野ごとの仕様書
+
+作りの考え方と決まりは、`docs/design/` の仕様書にまとめてあります（α4 の開発版が対象です）。
+
+| 文書 | 中身 |
+|---|---|
+| `rtos.md` | M33BEATOS: 優先度・同期・シグナル・QMI の関所・core0 のサブタスク |
+| `memory.md` | SRAM と PSRAM のアリーナ |
+| `video.md` | 2 コアの描画・フレームの進め方・ローレゾ面・アフィン面 |
+| `gfx.md` | 線・図形・パス・画像・文字 |
+| `sound.md` | 音源・発音マネージャ・シーケンサー |
+| `ruby.md`・`ruby_file.md`・`ruby_machine.md` | mruby の組み込み・ファイル操作・Machine クラス |
+| `shell.md` | シェル sgsh と言語のコマンド |
+
 @section design_rules 熱い経路の決まり
 
 - 割り込みハンドラと描画の関数は `__not_in_flash_func` で SRAM に置きます。ビルドのたびに、これらがフラッシュ上の関数・定数を

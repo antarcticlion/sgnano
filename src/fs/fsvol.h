@@ -29,8 +29,8 @@ void fs_reserve(void);
 // 開く（非同期。fs_poll が進める）。msc = usbmsc の番号、part_lba = 区画の先頭、type = FSV_EXFAT / FSV_NTFS
 fsvol_t *fs_open(unsigned slot, unsigned msc, uint32_t part_lba, int type);
 void fs_close(fsvol_t *v);
-void fs_cache_release(
-    void); // exFAT・NTFS の 2MB キャッシュを返す（開いているボリュームが無いとき。2026-11-09）
+// exFAT・NTFS の 2MB キャッシュを返す（2026-11-09）。読み書きの途中なら返さず false
+bool fs_cache_release(void);
 fsvol_t *fs_vol(unsigned slot); // 開いていなければ NULL
 bool fs_vol_open(const fsvol_t *v);
 bool fs_vol_is(

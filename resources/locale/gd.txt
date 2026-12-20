@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME air / dheth (Seapa
 ui	IME の言語（日本語 / English / 한국어）	Cànan IME (Iapanais / Beurla / Coirèanais)
 ui	ひらがな / カタカナで確定	Dèan dealas mar hiragana / katakana
 ui	エディタのヘルプ	Cuideachadh an neach-deasachaidh
-ui	シェル	Slige
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (fo-sheata csh. fàgail / Ctrl-D airson tilleadh, cuidich le liosta nan òrduighean)
 ui	一覧と移動	Dèan liosta agus gluasad
 ui	ファイルの操作	Obraichean faidhle
@@ -145,7 +145,7 @@ ui	1 属性	1 Atr
 ui	2Drv情報	2 Fios
 ui	3 移動	3 Gluais
 ui	5 ﾌｫﾙﾀﾞ	5 Mkdir
-ui	6 シェル	6 Slige
+ui	6 シェル	6 Shell
 ui	8 編集	8 Edit
 ui	9 表示	9 View
 ui	10S:検査	10 S:chk
@@ -1205,3 +1205,5 @@ msg.phrase	4 SaveAs	4 Mar
 msg.phrase	12 Quit	12 Fàg
 msg.phrase	3 Save	3 Sàbh
 msg.phrase	Version %s	Tionndadh %s
+ui	起動後の画面	Sgrìn tòiseachaidh
+ui	ファイラー	Manaidsear fhaidhlichean

@@ -21,6 +21,10 @@
 static char lang[16] = "ja", ime[16] = "ja", kbd[16] = "en";
 static char wallpaper[264] = "";
 static unsigned wallpaper_brightness = 50u;
+// 起動バナーのあとに立ち上げる画面（2026-12-18 ユーザー指示）。false = ファイラー（既定）、true = シェル
+static bool boot_shell;
+// 起動して初めて設定を読んだときだけ、シェルを立ち上げる頼みを立てる（設定の窓で変えても今は開かない）
+static bool boot_loaded, boot_shell_pending;
 static volatile bool want_load, want_save;
 
 // フォントの置き場（外部ストレージ）の設定。無ければ見本を書く（S: への書き込みはアプリ時間だけ）
@@ -71,6 +75,19 @@ const char *settings_wallpaper(void) {
 }
 unsigned settings_wallpaper_brightness(void) {
     return wallpaper_brightness;
+}
+bool settings_boot_shell(void) {
+    return boot_shell;
+}
+void settings_set_boot_shell(bool shell) {
+    boot_shell = shell;
+    want_save = true;
+}
+bool settings_boot_shell_pending(void) {
+    return boot_shell_pending;
+}
+void settings_boot_shell_done(void) {
+    boot_shell_pending = false;
 }
 void settings_set_lang(const char *code) {
     if (code) {
@@ -185,6 +202,9 @@ static void parse_new(const char *buf) {
             d = (((d * 10u) + (unsigned)(v[i] - '0')));
         wallpaper_brightness = (((d >= 100u) ? 0u : (100u - d)));
     }
+    // boot=filer / boot=shell。知らない値はファイラー（既定）
+    if (key_value(buf, "boot=", v, 16u))
+        boot_shell = ((strcmp(v, "shell") == 0));
 }
 
 // 昔の 3 つのファイルから読む（新しいファイルが無いときだけ）。読めたら true
@@ -243,16 +263,23 @@ void settings_work(void) {
         fwp_request(); // 起動直後に壁紙を反映（未設定なら黒地のまま）
         music_cfg_ensure_default(); // S:/SystemSettings/Music.cfg（無ければ見本。S: の書き込みはアプリ時間だけ）
         fonts_cfg_ensure_default(); // S:/SystemSettings/Fonts.cfg（推奨フォントの置き場）
+        if ((!boot_loaded)) {
+            boot_loaded = true;
+            boot_shell_pending = boot_shell;
+        }
         printf(
-            "[settings] lang=%s ime=%s kbd=%s wp='%s' brightness=%u%% (S:/SystemSettings/SystemSettings.cfg)\n",
-            lang, ime, kbd, wallpaper, wallpaper_brightness);
+            "[settings] lang=%s ime=%s kbd=%s wp='%s' brightness=%u%% boot=%s (S:/SystemSettings/SystemSettings.cfg)\n",
+            lang, ime, kbd, wallpaper, wallpaper_brightness,
+            (boot_shell ? "shell" : "filer"));
     }
     if (save) {
-        char buf[384];
-        const int n = snprintf(
-            buf, sizeof buf,
-            "lang=%s\nime=%s\nkbd=%s\nwallpaper=%s\nwallpaper_brightness=%u\n",
-            lang, ime, kbd, wallpaper, wallpaper_brightness);
+        char buf[400];
+        const int n = snprintf(buf, sizeof buf,
+                               "lang=%s\nime=%s\nkbd=%s\nwallpaper=%s\n"
+                               "wallpaper_brightness=%u\nboot=%s\n",
+                               lang, ime, kbd, wallpaper,
+                               wallpaper_brightness,
+                               (boot_shell ? "shell" : "filer"));
         rbfs_err_t e = rbfs_write(CFG_PATH, (const uint8_t *)buf, (uint32_t)n);
         if (e) { // 一覧・下書きの置き場を返して、もう一度だけ試す
             (void)app_sram_reclaim();

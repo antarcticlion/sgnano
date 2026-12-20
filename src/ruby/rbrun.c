@@ -1098,6 +1098,7 @@ static void rb_child_task(void *arg) {
     }
 out:
     userio_pio2_release(userio_current_owner());
+    userio_mculink_release(userio_current_owner());
     gfx_sys_release_owner(gfx_sys_current_owner());
 #if SGNANO_RUBY_MRUBY
     {
@@ -1140,6 +1141,7 @@ static void rb_child_free_slot(unsigned idx) {
     if ((!c->cleaned)) {
         // 片づけを通らずに消えた（SIGKILL）: 持っていた PIO2 と描画の画像を返す（監査 M2-15）
         userio_pio2_release(c->pio2_owner);
+        userio_mculink_release(c->pio2_owner);
         gfx_sys_release_owner(c->gfx_owner);
 #if SGNANO_RUBY_MRUBY
         rb_core_abandon_slot((int)(1u + idx));
@@ -2624,6 +2626,17 @@ static void __attribute__((naked, noinline)) call_on_stack(__attribute__((unused
 // cppcheck-suppress-end constParameterPointer
 #endif
 
+// 遠隔の RSTOP から: 走っているプログラムを止める（2026-12-18）。ESC を送るだけでは、ESC を自分で受ける
+// 外部実行ファイル（SGX_F_ESC_KEY、Doom のメニュー）が止まらず、UART からは Shift を押せなかった
+void rb_request_stop(void) {
+    if (((RS != NULL) &&
+         ((R.state == RB_RUNNING) || (R.state == RB_READY)))) {
+        R.stop_req = true;
+        set_status(" stopping...");
+    } else
+        rb_key(KEY_ESC); // 走っていない（終わりの画面など）: 今までどおり ESC
+}
+
 // 止める頼みを見る（子の Ruby ならその子の jb、ファイラー直接の Ruby なら R.m->jb、外部実行ファイルなら sgx_stop_point）
 bool rb_stop_requested(void) {
     const rb_child_slot_t *cs = rb_cur_child();
@@ -3227,6 +3240,7 @@ static void sgx_start_task(void) {
         for (int i = 0; ((i < R.sgx_argc) && (cavc < 5)); i++)
             cav[cavc++] = R.sgx_args[i];
         snprintf(name, sizeof name, "comrun");
+        sgx_cpu_format_clear();
         e = sgx_session_start(comrun_image, comrun_image_size, "comrun", dir,
                               cavc, cav, name, sizeof name);
     } else if (
@@ -3271,7 +3285,10 @@ static void sgx_finish(void) {
            (unsigned long)(rb_run_us / 1000u));
     make_timing();
     char s[192], who[112];
-    if ((R.prog[0] && strcmp(R.prog, R.name) != 0))
+    const char *const fmt = (R.is_com ? sgx_cpu_format() : NULL);
+    if (fmt) // どの CPU のどの形式を走らせたか（2026-12-17 ユーザー指示）
+        snprintf(who, sizeof who, "%s (%s)", R.name, fmt);
+    else if ((R.prog[0] && strcmp(R.prog, R.name) != 0))
         snprintf(who, sizeof who, "%s (%s)", R.name, R.prog);
     else
         snprintf(who, sizeof who, "%s", R.name);

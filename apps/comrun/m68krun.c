@@ -45,9 +45,13 @@ enum {
     OS9_F_ID = 0x0C,
     OS9_F_PERR = 0x0F,
     OS9_F_TIME = 0x15,
+    OS9_F_SRQMEM = 0x28,
+    OS9_F_SRTMEM = 0x29,
     OS9_I_DUP = 0x82,
     OS9_I_CREATE = 0x83,
     OS9_I_OPEN = 0x84,
+    OS9_I_DELETE = 0x87,
+    OS9_I_SEEK = 0x88,
     OS9_I_READ = 0x89,
     OS9_I_WRITE = 0x8A,
     OS9_I_READLN = 0x8B,
@@ -61,8 +65,13 @@ enum {
     OS9_E_BPNUM = 201,
     OS9_E_BMODE = 203,
     OS9_E_UNKSVC = 208,
+    OS9_E_MEMFUL = 207,
     OS9_E_EOF = 211,
-    OS9_E_PNNF = 216
+    OS9_E_FNA = 214,
+    OS9_E_PNNF = 216,
+    OS9_E_CEF = 218,
+    OS9_E_READ = 244,
+    OS9_E_FULL = 248
 };
 
 typedef enum {
@@ -81,6 +90,8 @@ typedef struct {
     uint32_t human_psp;
     uint32_t heap_next, heap_end;
     bool os9_open[32];
+    uint8_t os9_file[32]; // ファイルの番号 + 1（0 = 標準の口）
+    uint32_t cpm_dma;
     char bad_msg[192];
 } m68k_state_t;
 
@@ -131,6 +142,24 @@ static uint32_t m68k_be32(const uint8_t *p) {
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 static uint32_t m68k_align16(uint32_t v) { return (v + 15u) & ~15u; }
+
+// ゲストの番地からホストのバイト列への指し方。範囲を越えれば NULL
+static uint8_t *m68k_guest_ptr(uint32_t a, uint32_t n) {
+    a &= 0x00FFFFFFu;
+    if (a >= M68K_MEM_SIZE || n > M68K_MEM_SIZE - a) return NULL;
+    return g_m68k_mem + a;
+}
+// パス: NUL まで（os9 なら空白・CR まで）。\ は / に直す。戻り: 読んだ長さ
+static uint32_t m68k_guest_path(uint32_t a, char *out, uint32_t cap, bool os9) {
+    uint32_t n = 0u;
+    while (n + 1u < cap) {
+        const uint8_t ch = m68k_rd8(a + n);
+        if (ch == 0u || (os9 && ch <= 0x20u)) break;
+        out[n++] = (ch == '\\') ? '/' : (char)ch;
+    }
+    out[n] = '\0';
+    return n;
+}
 
 // ---- 例外のスタブ（RTE を置き、実行の前に割り込みを処理する）----
 static uint32_t m68k_stub_addr(unsigned slot) {
@@ -241,19 +270,30 @@ static bool m68k_is_sgcc(const uint8_t *f, uint32_t n) {
     if (trap < 0x100u || trap >= n || trap >= ssp) return false;
     return true;
 }
-static bool m68k_load_sgcc(const uint8_t *f, uint32_t n, m68k_cfg_t *cfg,
-                           const char **why, m68k_state_t *st) {
+#define M68K_FLAT_ARG_ADDR 0x000FFE00u
+
+static bool m68k_load_sgcc(const uint8_t *f, uint32_t n, int argc, char **argv,
+                           m68k_cfg_t *cfg, const char **why, m68k_state_t *st) {
     if (n > M68K_STACK_TOP) {
         *why = "sgcc 68000 image is too large (over 0xFF000)";
         return false;
     }
     memcpy(g_m68k_mem, f, n);
+    // フラット画像のコマンド行はスタックの上の空きに NUL 終端で置き、A5 で渡す
+    unsigned clen = 0u;
+    for (int i = 0; i < argc && clen < 250u; i++) {
+        if (!argv[i]) continue;
+        if (clen > 0u && clen < 250u) g_m68k_mem[M68K_FLAT_ARG_ADDR + clen++] = ' ';
+        for (const char *p = argv[i]; *p && clen < 250u; p++)
+            g_m68k_mem[M68K_FLAT_ARG_ADDR + clen++] = (uint8_t)*p;
+    }
+    g_m68k_mem[M68K_FLAT_ARG_ADDR + clen] = 0u;
     cfg->is_sgcc = true;
     cfg->user_mode = false;
+    cfg->a[5] = M68K_FLAT_ARG_ADDR;
     m68k_setup_vectors(0u, true);
     m68k_set_vector(47u, M68K_STUB_SGCC);
     st->fmt = FMT_SGCC;
-    (void)cfg;
     return true;
 }
 
@@ -366,6 +406,8 @@ static bool m68k_load_os9(const uint8_t *f, uint32_t n, int argc, char **argv,
     if (param_size > 0u) {
         memcpy(g_m68k_mem + argp, params, plen);
         g_m68k_mem[argp + plen] = 0u;
+    } else if (argp < M68K_MEM_SIZE) {
+        g_m68k_mem[argp] = 0u;
     }
     cfg->is_sgcc = false;
     cfg->user_mode = true;
@@ -383,6 +425,9 @@ static bool m68k_load_os9(const uint8_t *f, uint32_t n, int argc, char **argv,
     cfg->d[6] = total;
     st->data_base = data_base;
     st->data_total = total;
+    st->heap_next = m68k_align16(data_base + total);
+    st->heap_end = M68K_STACK_TOP;
+    if (st->heap_next > st->heap_end) st->heap_next = st->heap_end;
     st->os9_open[0] = st->os9_open[1] = st->os9_open[2] = true;
     m68k_setup_vectors(cfg->entry, false);
     m68k_set_vector(32u, M68K_STUB_OS9);
@@ -572,6 +617,7 @@ static bool m68k_load_cpm(const uint8_t *f, uint32_t n, int argc, char **argv,
     m68k_wr8(0x480u, (uint8_t)tlen);
     for (unsigned i = 0u; i < tlen; i++) m68k_wr8(0x481u + i, (uint8_t)tail[i]);
     m68k_wr8(0x481u + tlen, 0u);
+    cfg->a[5] = 0x481u;
     uint32_t sp = M68K_STACK_TOP;
     sp -= 4u;
     m68k_wr32(sp, 0x400u);
@@ -583,6 +629,7 @@ static bool m68k_load_cpm(const uint8_t *f, uint32_t n, int argc, char **argv,
     cfg->ssp = M68K_SV_STACK_TOP;
     cfg->usp = sp;
     st->fmt = FMT_CPM68K;
+    st->cpm_dma = 0x480u;
     m68k_setup_vectors(cfg->entry, false);
     m68k_set_vector(34u, M68K_STUB_CPM_BDOS);
     m68k_set_vector(35u, M68K_STUB_CPM_BIOS);
@@ -710,6 +757,7 @@ static bool m68k_load_human(const uint8_t *f, uint32_t n, int argc,
     for (unsigned i = 0u; i < clen; i++)
         m68k_wr8(cmd_addr + 1u + i, (uint8_t)cmd[i]);
     m68k_wr8(cmd_addr + 1u + clen, 0u);
+    cfg->a[5] = cmd_addr + 1u;
     // PSP（メモリブロック 16 バイト＋PSP 256 バイトのうち先頭から 0x100）
     memset(g_m68k_mem + psp, 0, 0x100u);
     m68k_wr32(psp + 8u, end_prog);
@@ -760,6 +808,43 @@ static void m68k_do_sgcc(cpu68000_t *c, m68k_state_t *st,
         c->d[0] = io->gfx_call ? io->gfx_call(op, args) : 0u;
         return;
     }
+    if ((fn & 0xFFFFFF00u) == 0x6800u) { // sgcc の libc のファイル（2026-12-19）
+        const uint32_t p = c->a[0];
+        const uint32_t a0 = m68k_rd32(p), a1 = m68k_rd32(p + 4u), a2 = m68k_rd32(p + 8u);
+        char path[128], to[128];
+        int32_t r = -1;
+        uint8_t *b;
+        switch (fn & 0xFFu) {
+        case 1u: // open(path, create)
+            (void)m68k_guest_path(a0, path, sizeof path, false);
+            r = io->f_open(path, a1 != 0u, a1 != 0u);
+            break;
+        case 2u: // read(h, buf, n)
+            b = m68k_guest_ptr(a1, a2);
+            if (b) r = io->f_read((int)a0, b, a2);
+            break;
+        case 3u: // write(h, buf, n)
+            b = m68k_guest_ptr(a1, a2);
+            if (b) r = io->f_write((int)a0, b, a2);
+            break;
+        case 4u:
+            r = io->f_close((int)a0);
+            break;
+        case 5u:
+            (void)m68k_guest_path(a0, path, sizeof path, false);
+            r = io->f_remove(path);
+            break;
+        case 6u:
+            (void)m68k_guest_path(a0, path, sizeof path, false);
+            (void)m68k_guest_path(a1, to, sizeof to, false);
+            r = io->f_rename(path, to);
+            break;
+        default:
+            break;
+        }
+        c->d[0] = (uint32_t)r;
+        return;
+    }
     if (fn == 0u) {
         st->exit_code = (int)(arg & 0xFFu);
         st->exited = true;
@@ -771,10 +856,26 @@ static void m68k_do_sgcc(cpu68000_t *c, m68k_state_t *st,
     }
 }
 
-static void m68k_os9_ok(cpu68000_t *c) { c->sr &= (uint16_t)~CPU68000_SR_C; }
+// 結果のキャリーは、RTE で戻る SR（例外の枠の先頭の語）に書く。今の SR に書いても戻るとき
+// 消えるので、誤りがプログラムに届いていなかった（2026-12-19）
+static void m68k_os9_ok(cpu68000_t *c) {
+    const uint32_t a = m68k_frame_sp(c);
+    m68k_wr16(a, (uint16_t)(m68k_rd16(a) & (uint16_t)~CPU68000_SR_C));
+}
 static void m68k_os9_fail(cpu68000_t *c, uint16_t err) {
-    c->sr |= CPU68000_SR_C;
+    const uint32_t a = m68k_frame_sp(c);
+    m68k_wr16(a, (uint16_t)(m68k_rd16(a) | CPU68000_SR_C));
     c->d[1] = (c->d[1] & 0xFFFF0000u) | err;
+}
+static uint16_t m68k_os9_err(int32_t r) {
+    switch (-r) {
+    case COMRUN_F_ENOENT: return OS9_E_PNNF;
+    case COMRUN_F_EMFILE: return OS9_E_PTHFUL;
+    case COMRUN_F_ENOSPC: return OS9_E_FULL;
+    case COMRUN_F_EBADF: return OS9_E_BPNUM;
+    case COMRUN_F_EACCES: return OS9_E_FNA;
+    default: return OS9_E_READ;
+    }
 }
 static void m68k_write_guest(const comrun_io_t *io, uint32_t path,
                              uint32_t addr, uint32_t cnt) {
@@ -801,6 +902,21 @@ static void m68k_os9_call(cpu68000_t *c, m68k_state_t *st,
         return;
     case OS9_F_SLEEP:
         c->d[0] = 0u;
+        m68k_os9_ok(c);
+        return;
+    case OS9_F_SRQMEM: { // D0 = 大きさ -> D0 = 取れた大きさ・A2 = 番地
+        const uint32_t need = m68k_align16(c->d[0]);
+        if (need < c->d[0] || need > st->heap_end - st->heap_next) {
+            m68k_os9_fail(c, OS9_E_MEMFUL);
+            return;
+        }
+        c->d[0] = need;
+        c->a[2] = st->heap_next;
+        st->heap_next += need;
+        m68k_os9_ok(c);
+        return;
+    }
+    case OS9_F_SRTMEM: // 返したメモリは使い回さない（プログラムの終わりまで）
         m68k_os9_ok(c);
         return;
     case OS9_F_ID:
@@ -846,6 +962,10 @@ static void m68k_os9_call(cpu68000_t *c, m68k_state_t *st,
             m68k_os9_fail(c, OS9_E_BPNUM);
             return;
         }
+        if (st->os9_file[path] != 0u) { // ファイルの写しの番号には対応しない
+            m68k_os9_fail(c, OS9_E_BMODE);
+            return;
+        }
         int np = -1;
         for (int i = 0; i < 32; i++) {
             if (!st->os9_open[i]) {
@@ -869,6 +989,29 @@ static void m68k_os9_call(cpu68000_t *c, m68k_state_t *st,
         const uint32_t buf = c->a[0];
         if (path >= 32u || !st->os9_open[path]) {
             m68k_os9_fail(c, OS9_E_BPNUM);
+            return;
+        }
+        if (st->os9_file[path] != 0u) {
+            uint8_t *b = m68k_guest_ptr(buf, max);
+            if (!b) {
+                m68k_os9_fail(c, OS9_E_READ);
+                return;
+            }
+            const int h = (int)st->os9_file[path] - 1;
+            int32_t r = io->f_read(h, b, max);
+            if (code == OS9_I_READLN && r > 0) { // CR までで切り、位置を戻す
+                int32_t k = 0;
+                while (k < r && b[k] != 0x0Du) k++;
+                if (k < r) k++;
+                if (k < r) (void)io->f_seek(h, k - r, 1);
+                r = k;
+            }
+            if (r < 0 || (r == 0 && max != 0u)) {
+                m68k_os9_fail(c, (r < 0) ? m68k_os9_err(r) : OS9_E_EOF);
+                return;
+            }
+            c->d[1] = (uint32_t)r;
+            m68k_os9_ok(c);
             return;
         }
         if (path != 0u) {
@@ -919,6 +1062,26 @@ static void m68k_os9_call(cpu68000_t *c, m68k_state_t *st,
         const uint32_t buf = c->a[0];
         if (path >= 32u || !st->os9_open[path]) {
             m68k_os9_fail(c, OS9_E_BPNUM);
+            return;
+        }
+        if (st->os9_file[path] != 0u) {
+            uint32_t n = count;
+            if (code == OS9_I_WRITELN) {
+                n = 0u;
+                while (n < count) {
+                    n++;
+                    if (m68k_rd8(buf + n - 1u) == 0x0Du) break;
+                }
+            }
+            const uint8_t *b = m68k_guest_ptr(buf, n);
+            const int32_t r = b ? io->f_write((int)st->os9_file[path] - 1, b, n)
+                                : -COMRUN_F_EIO;
+            if (r < 0) {
+                m68k_os9_fail(c, m68k_os9_err(r));
+                return;
+            }
+            c->d[1] = (uint32_t)r;
+            m68k_os9_ok(c);
             return;
         }
         if (path != 1u && path != 2u) {
@@ -980,13 +1143,67 @@ static void m68k_os9_call(cpu68000_t *c, m68k_state_t *st,
             return;
         }
         st->os9_open[path] = false;
+        if (st->os9_file[path] != 0u) {
+            const int r = io->f_close((int)st->os9_file[path] - 1);
+            st->os9_file[path] = 0u;
+            if (r < 0) {
+                m68k_os9_fail(c, m68k_os9_err(r));
+                return;
+            }
+        }
         m68k_os9_ok(c);
         return;
     }
-    case OS9_I_OPEN:
-    case OS9_I_CREATE:
-        m68k_os9_fail(c, OS9_E_PNNF);
+    case OS9_I_SEEK: { // D0 = 番号、D1 = 頭からの位置
+        const uint16_t path = (uint16_t)c->d[0];
+        if (path >= 32u || !st->os9_open[path] || st->os9_file[path] == 0u) {
+            m68k_os9_fail(c, OS9_E_BPNUM);
+            return;
+        }
+        const int32_t r = io->f_seek((int)st->os9_file[path] - 1, (int32_t)c->d[1], 0);
+        if (r < 0) m68k_os9_fail(c, m68k_os9_err(r));
+        else m68k_os9_ok(c);
         return;
+    }
+    case OS9_I_DELETE: {
+        char name[128];
+        c->a[0] += m68k_guest_path(c->a[0], name, sizeof name, true);
+        const int r = io->f_remove(name);
+        if (r < 0) m68k_os9_fail(c, m68k_os9_err(r));
+        else m68k_os9_ok(c);
+        return;
+    }
+    case OS9_I_OPEN:
+    case OS9_I_CREATE: {
+        char name[128];
+        int np = -1;
+        for (int i = 0; i < 32 && np < 0; i++)
+            if (!st->os9_open[i]) np = i;
+        if (np < 0) {
+            m68k_os9_fail(c, OS9_E_PTHFUL);
+            return;
+        }
+        const uint32_t n = m68k_guest_path(c->a[0], name, sizeof name, true);
+        if (code == OS9_I_CREATE) { // もうあるものは作れない（OS-9 の決まり）
+            const int old = io->f_open(name, false, false);
+            if (old >= 0) {
+                (void)io->f_close(old);
+                m68k_os9_fail(c, OS9_E_CEF);
+                return;
+            }
+        }
+        const int h = io->f_open(name, code == OS9_I_CREATE, false);
+        if (h < 0) {
+            m68k_os9_fail(c, m68k_os9_err(h));
+            return;
+        }
+        st->os9_open[np] = true;
+        st->os9_file[np] = (uint8_t)(h + 1);
+        c->a[0] += n;
+        c->d[0] = (c->d[0] & 0xFFFF0000u) | (uint32_t)np;
+        m68k_os9_ok(c);
+        return;
+    }
     default:
         m68k_os9_fail(c, OS9_E_UNKSVC);
         return;
@@ -1067,26 +1284,58 @@ static void m68k_cpm_bdos(cpu68000_t *c, m68k_state_t *st,
     case 12u:
         ret = 0x2022u; // CP/M-68K 1.1
         break;
+    case 26u: // DMA の番地
+        st->cpm_dma = param;
+        ret = 0u;
+        break;
     case 13u:
+        st->cpm_dma = 0x480u;
+        ret = 0u;
+        break;
     case 14u:
     case 25u:
-    case 26u:
     case 32u:
     case 37u:
     case 48u:
         ret = 0u;
         break;
-    case 15u:
-    case 16u:
     case 17u:
     case 18u:
+        ret = 0x00FFu;
+        break;
+    case 15u:
+    case 16u:
     case 19u:
     case 20u:
     case 21u:
     case 22u:
     case 23u:
-        ret = 0x00FFu;
+    case 33u:
+    case 34u:
+    case 35u:
+    case 36u:
+    case 40u: {
+        // CP/M-68K の FCB は R0〜R2 の並びが CP/M 2.2 と逆（R0 が上位）
+        uint8_t *fcb = m68k_guest_ptr(param, 36u);
+        uint8_t *dma = m68k_guest_ptr(st->cpm_dma, 128u);
+        if (!fcb || !dma) {
+            ret = 0x00FFu;
+            break;
+        }
+        const bool rnd = (fn >= 33u);
+        uint8_t t = fcb[33];
+        if (rnd) {
+            fcb[33] = fcb[35];
+            fcb[35] = t;
+        }
+        ret = io->f_cpm((uint8_t)fn, fcb, dma);
+        if (rnd) {
+            t = fcb[33];
+            fcb[33] = fcb[35];
+            fcb[35] = t;
+        }
         break;
+    }
     default:
         ret = 0xFFFFu;
         break;
@@ -1145,6 +1394,17 @@ static int32_t m68k_human_malloc(m68k_state_t *st, uint32_t len) {
     st->heap_next += need;
     return (int32_t)(base + 16u);
 }
+static int32_t m68k_human_err(int32_t r) {
+    switch (-r) {
+    case COMRUN_F_ENOENT: return -2;
+    case COMRUN_F_EMFILE: return -4;
+    case COMRUN_F_EACCES: return -19; // 書き込めない
+    case COMRUN_F_EBADF: return -6;
+    case COMRUN_F_ENOSPC: return -23;
+    default: return -1;
+    }
+}
+#define HUMAN_H0 5 // 0〜4 は標準の口
 static void m68k_human_dos(cpu68000_t *c, m68k_state_t *st,
                            const comrun_io_t *io) {
     const uint32_t sp = m68k_frame_pc(c);
@@ -1355,13 +1615,24 @@ static void m68k_human_dos(cpu68000_t *c, m68k_state_t *st,
         return;
     case 0x3Eu: { // _CLOSE
         const int16_t hdl = (int16_t)m68k_rd16(usp);
-        m68k_human_set_d0(c, hdl <= 4 ? 0 : -6);
+        if (hdl < HUMAN_H0) {
+            m68k_human_set_d0(c, 0);
+            return;
+        }
+        const int r = io->f_close(hdl - HUMAN_H0);
+        m68k_human_set_d0(c, (r < 0) ? m68k_human_err(r) : 0);
         return;
     }
     case 0x3Fu: { // _READ
         const int16_t hdl = (int16_t)m68k_rd16(usp);
         const uint32_t buf = m68k_rd32(usp + 2u);
         const uint32_t len = m68k_rd32(usp + 6u);
+        if (hdl >= HUMAN_H0) {
+            uint8_t *b = m68k_guest_ptr(buf, len);
+            const int32_t r = b ? io->f_read(hdl - HUMAN_H0, b, len) : -COMRUN_F_EIO;
+            m68k_human_set_d0(c, (r < 0) ? m68k_human_err(r) : r);
+            return;
+        }
         if (hdl != 0) {
             m68k_human_set_d0(c, -6);
             return;
@@ -1385,6 +1656,12 @@ static void m68k_human_dos(cpu68000_t *c, m68k_state_t *st,
         const int16_t hdl = (int16_t)m68k_rd16(usp);
         const uint32_t buf = m68k_rd32(usp + 2u);
         const uint32_t len = m68k_rd32(usp + 6u);
+        if (hdl >= HUMAN_H0) {
+            const uint8_t *b = m68k_guest_ptr(buf, len);
+            const int32_t r = b ? io->f_write(hdl - HUMAN_H0, b, len) : -COMRUN_F_EIO;
+            m68k_human_set_d0(c, (r < 0) ? m68k_human_err(r) : r);
+            return;
+        }
         if (hdl != 1 && hdl != 2) {
             m68k_human_set_d0(c, -6);
             return;
@@ -1399,6 +1676,12 @@ static void m68k_human_dos(cpu68000_t *c, m68k_state_t *st,
     }
     case 0x42u: { // _SEEK
         const int16_t hdl = (int16_t)m68k_rd16(usp);
+        if (hdl >= HUMAN_H0) {
+            const int32_t r = io->f_seek(hdl - HUMAN_H0, (int32_t)m68k_rd32(usp + 2u),
+                                         (int)m68k_rd16(usp + 6u));
+            m68k_human_set_d0(c, (r < 0) ? ((-r == COMRUN_F_EBADF) ? -6 : -25) : r);
+            return;
+        }
         m68k_human_set_d0(c, hdl <= 2 ? 0 : -6);
         return;
     }
@@ -1461,14 +1744,34 @@ static void m68k_human_dos(cpu68000_t *c, m68k_state_t *st,
                           m68k_human_malloc(st, m68k_rd32(usp + 2u)));
         return;
     }
-    case 0x3Cu: // _CREATE
-    case 0x3Du: // _OPEN
-    case 0x41u: // _DELETE
+    case 0x3Cu:   // _CREATE
+    case 0x3Du: { // _OPEN（読み書きの別は見ない）
+        char path[128];
+        const bool create = ((op & 0xFFu) == 0x3Cu);
+        (void)m68k_guest_path(m68k_rd32(usp), path, sizeof path, false);
+        const int h = io->f_open(path, create, create);
+        m68k_human_set_d0(c, (h < 0) ? m68k_human_err(h) : (h + HUMAN_H0));
+        return;
+    }
+    case 0x41u: { // _DELETE
+        char path[128];
+        (void)m68k_guest_path(m68k_rd32(usp), path, sizeof path, false);
+        const int r = io->f_remove(path);
+        m68k_human_set_d0(c, (r < 0) ? m68k_human_err(r) : 0);
+        return;
+    }
+    case 0x56u: { // _RENAME
+        char path[128], to[128];
+        (void)m68k_guest_path(m68k_rd32(usp), path, sizeof path, false);
+        (void)m68k_guest_path(m68k_rd32(usp + 4u), to, sizeof to, false);
+        const int r = io->f_rename(path, to);
+        m68k_human_set_d0(c, (r < 0) ? ((-r == COMRUN_F_EACCES) ? -22 : m68k_human_err(r)) : 0);
+        return;
+    }
     case 0x43u: // _CHMOD
     case 0x39u: // _MKDIR
     case 0x3Au: // _RMDIR
     case 0x3Bu: // _CHDIR
-    case 0x56u: // _RENAME
         m68k_human_set_d0(c, -2);
         return;
     default:
@@ -1588,7 +1891,7 @@ int comrun_run_m68k(const uint8_t *file, uint32_t len, int argc, char **argv,
     } else if (len >= 0x40u && m68k_be16(file) == 0x4855u) {
         loaded = m68k_load_human(file, len, argc, argv, &cfg, &why, &st);
     } else if (m68k_is_sgcc(file, len)) {
-        loaded = m68k_load_sgcc(file, len, &cfg, &why, &st);
+        loaded = m68k_load_sgcc(file, len, argc, argv, &cfg, &why, &st);
     } else {
         why = "not a 68000 program (need sgcc image, OS-9 module, "
               "CP/M-68K .68K or Human68k .X)";
@@ -1609,6 +1912,8 @@ int comrun_run_m68k(const uint8_t *file, uint32_t len, int argc, char **argv,
         cpu.usp = cfg.usp;
         for (int i = 0; i < 8; i++) cpu.d[i] = cfg.d[i];
         for (int i = 0; i < 7; i++) cpu.a[i] = cfg.a[i];
+    } else if (cfg.is_sgcc) {
+        cpu.a[5] = cfg.a[5]; // フラット画像のコマンド行
     }
     uint32_t slices = 0u;
     for (;;) {

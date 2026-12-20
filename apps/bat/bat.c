@@ -842,18 +842,19 @@ static int bat_main_impl(int argc, char **argv) {
     bool opt_number = false;
     int opt_plain = 0;
     int opt_lang = -1;
-    int opt_paging = PAGING_AUTO;
+    int opt_paging = PAGING_NEVER; // 既定はページャを使わずそのまま出力（必要時は less へパイプ、または --paging=always）
     int opt_color = COLOR_AUTO;
     uint32_t range_from = 0, range_to = 0;
 
-    const char *files[32];
+    const char **files = malloc(((size_t)argc + 1u) * sizeof *files);
+    if (!files) { bat_errf("bat: out of memory\n"); return 1; }
     int n_files = 0;
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!a) continue;
         if (strcmp(a, "--") == 0) {
-            for (int j = i + 1; j < argc && n_files < 32; j++) files[n_files++] = argv[j];
+            for (int j = i + 1; j < argc; j++) files[n_files++] = argv[j];
             break;
         }
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
@@ -865,6 +866,7 @@ static int bat_main_impl(int argc, char **argv) {
                      "  --paging=auto|always|never\n"
                      "  --color=auto|always|never\n");
             bat_flush();
+            free(files);
             return 0;
         }
         if (strcmp(a, "-n") == 0 || strcmp(a, "--number") == 0) {
@@ -880,11 +882,13 @@ static int bat_main_impl(int argc, char **argv) {
         } else if (strcmp(a, "-r") == 0 && i + 1 < argc) {
             if (!parse_range(argv[++i], &range_from, &range_to)) {
                 bat_errf("bat: invalid line range\n");
+                free(files);
                 return 1;
             }
         } else if (strncmp(a, "--line-range=", 13) == 0) {
             if (!parse_range(a + 13, &range_from, &range_to)) {
                 bat_errf("bat: invalid line range\n");
+                free(files);
                 return 1;
             }
         } else if (strncmp(a, "--paging=", 9) == 0) {
@@ -899,9 +903,10 @@ static int bat_main_impl(int argc, char **argv) {
             else opt_color = COLOR_AUTO;
         } else if (a[0] == '-' && a[1] != '\0') {
             bat_errf("bat: unknown option: %s\n", a);
+            free(files);
             return 1;
         } else {
-            if (n_files < 32) files[n_files++] = a;
+            files[n_files++] = a;
         }
     }
 
@@ -978,6 +983,7 @@ static int bat_main_impl(int argc, char **argv) {
         free(lines);
         free(buf);
     }
+    free(files);
     return rc;
 }
 

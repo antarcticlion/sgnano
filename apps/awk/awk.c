@@ -63,13 +63,16 @@ static char *awk_read_stdin(uint32_t *out_len) {
     return b;
 }
 #else
+#include "../lib/stdin_all.h"
 extern const sgx_api_t *sgx;
 #define AWK_MAX_BUF (4u * 1024u * 1024u)
+// 確保は SDK の malloc（大きな塊を psram_alloc で取って中で配る）。psram_alloc を 1 つずつ呼ぶと、
+// ファームが 1 本のプログラムに持たせる確保の数（48）を超え、途中で NULL になった（2026-12-18）
 static void *awk_alloc(uint32_t n) {
-    return sgx->psram_alloc((n ? n : 1u), 4u);
+    return malloc((n ? n : 1u));
 }
 static void awk_free(void *p) {
-    if (p) sgx->psram_free(p);
+    free(p);
 }
 static void awk_out(const char *s, uint32_t n) {
     if (n) sgx->term_write(s, n);
@@ -100,30 +103,7 @@ static char *awk_read_file(const char *path, uint32_t *out_len) {
     return b;
 }
 static char *awk_read_stdin(uint32_t *out_len) {
-    uint32_t cap = 16384u, n = 0;
-    char *p = (char *)awk_alloc(cap + 1u);
-    if (!p) return NULL;
-    for (;;) {
-        if (n >= AWK_MAX_BUF || awk_stop()) break;
-        if (cap < AWK_MAX_BUF && (cap - n) < 4096u) {
-            uint32_t ncap = cap * 2u;
-            if (ncap > AWK_MAX_BUF) ncap = AWK_MAX_BUF;
-            char *np = (char *)awk_alloc(ncap + 1u);
-            if (!np) break;
-            memcpy(np, p, n);
-            awk_free(p);
-            p = np;
-            cap = ncap;
-        }
-        uint32_t ask = cap - n;
-        if (ask > 4096u) ask = 4096u;
-        const int got = sgx->stdin_read(p + n, ask);
-        if (got <= 0) break;
-        n += (uint32_t)got;
-    }
-    p[n] = '\0';
-    *out_len = n;
-    return p;
+    return stdin_all(sgx, AWK_MAX_BUF, out_len);
 }
 #endif
 
@@ -1280,6 +1260,26 @@ static node_t *parse_stmt(lex_t *L) {
         uint8_t ty = (L->tok == TK_PRINT) ? N_PRINT : N_PRINTF;
         lex_next(L);
         node_t *n = node_new(ty);
+        // print(...) / printf(...)（POSIX の括弧つきの形、2026-12-18）: 括弧の中の並びのあとが文の終わりなら
+        // それを引数にする。そうでなければ（print (a)(b) の連結など）'(' の直後へ戻して読み直す
+        if (L->tok == '(') {
+            const uint32_t pos = L->pos;
+            const bool ar = L->allow_regex;
+            lex_next(L);
+            skip_nl(L);
+            node_t *args = parse_arg_list(L, ')');
+            if (!L->err && L->tok == ')') {
+                lex_next(L);
+                if (L->tok == TK_NL || L->tok == ';' || L->tok == '}' || L->tok == TK_EOF) {
+                    n->a = args;
+                    return n;
+                }
+            }
+            L->pos = pos;
+            L->tok = '(';
+            L->err = false;
+            L->allow_regex = ar;
+        }
         if (L->tok != TK_NL && L->tok != ';' && L->tok != '}' && L->tok != TK_EOF) {
             n->a = parse_arg_list(L, ';');
         }
@@ -2088,7 +2088,8 @@ static int run_awk(int argc, char **argv) {
             if (sb) {
                 process_buffer("", sb, slen);
                 awk_free(sb);
-            }
+            } else
+                G->exit_code = 2;
         } else {
             for (unsigned i = 0; i < nfiles && !G->exit_flag; i++) {
                 uint32_t flen = 0;

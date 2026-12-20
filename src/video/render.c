@@ -675,13 +675,42 @@ static void qg_init(void) {
     __isb();
 }
 
+// フラッシュ（S:）を消して書く間の描画の手伝い（2026-12-19）。core1 は BASEPRI 0x80
+// でタスクの切り替えを止めているので、手伝いのタスクへは移れない。core0 だけでは
+// 間に合わないモード 8・9 は、1 回の書き込みで約 3 フレーム乱れた。doorbell（0x40、
+// SRAM だけ）は入るので、その中で描く。UART の受け取り（0x60、FIFO は 0.35ms で
+// 埋まる）を待たせすぎないよう 1 回に 1 ペアだけ描き、足りなければ次のラインの
+// 割り込みがまた鳴らす。FB は隠してあるので、描画は PSRAM を読まない
+static volatile bool flash_help;
+static bool render_step(unsigned c);
+void __not_in_flash_func(render_flash_help)(bool on) {
+    flash_help = on;
+    __dmb();
+    // 眠ったまま待たされている手伝いの頼みを下ろして、鳴らし直せるようにする。
+    // 先に flash_help を立てるので、この間に鳴っても取りこぼさない
+    if (on)
+        render_helper_active = false;
+}
+static void __not_in_flash_func(flash_help_pair)(void) {
+    helper_busy = true;
+    __dmb();
+    if ((!render_halt))
+        (void)render_step(1);
+    helper_busy = false;
+    __dmb();
+    render_helper_active = false;
+}
+
 static void __not_in_flash_func(core1_bell_isr)(void) {
     const uint32_t in = sio_hw->doorbell_in_set;
     c0task_core1_bell_isr(
         in); // Core 0 サブタスクからの sem_give 通知（2026-11-24）
     if (((help_db >= 0) && (in & (1u << help_db)))) {
         sio_hw->doorbell_in_clr = ((1u << help_db));
-        mb_sem_give_isr((&help_sem)); // 上限 1: 重ねて鳴っても 1 回
+        if (flash_help)
+            flash_help_pair();
+        else
+            mb_sem_give_isr((&help_sem)); // 上限 1: 重ねて鳴っても 1 回
     }
     if (((park_db >= 0) && (in & (1u << park_db)))) {
         sio_hw->doorbell_in_clr = ((1u << park_db));

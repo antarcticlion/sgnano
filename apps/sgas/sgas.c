@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sgx_api.h>
+#include "sgas_obj.h"
 #include "x86asm.h"
+#include "sgas_pp.h"
 #include "m6502asm.h"
 #include "z80asm.h"
 #include "m68kasm.h"
@@ -390,6 +392,8 @@ typedef struct {
     macro_def_t *macros;
 
     bool raw_mode;
+    sgas_obj_t *obj; // -c のとき（raw_mode も立てる: 頭と実行時を付けない）
+    uint32_t align;
     bool has_error;
     bool in_data;
     const char *filename;
@@ -1039,7 +1043,10 @@ static void assemble_line(as_ctx_t *c, const char *raw_line, int line_no, int de
             flush_lit_pool(c);
             c->in_data = true;
             align_zero(&c->img, 4);
+        } else if (c->obj && (ci_cmp(mnem, ".global") == 0 || ci_cmp(mnem, ".globl") == 0)) {
+            for (int i = 0; i < nops; i++) sgas_obj_global(c->obj, ops[i]);
         } else if (ci_cmp(mnem, ".global") == 0 || ci_cmp(mnem, ".globl") == 0 ||
+                   ci_cmp(mnem, ".extern") == 0 ||
                    ci_cmp(mnem, ".thumb") == 0 || ci_cmp(mnem, ".thumb_func") == 0 ||
                    ci_cmp(mnem, ".syntax") == 0 || ci_cmp(mnem, ".cpu") == 0 ||
                    ci_cmp(mnem, ".fpu") == 0 || ci_cmp(mnem, ".arch") == 0 ||
@@ -1051,11 +1058,13 @@ static void assemble_line(as_ctx_t *c, const char *raw_line, int line_no, int de
             int64_t p2 = 2;
             if (nops >= 1) (void)parse_imm(c, ops[0], &p2);
             uint32_t al = (p2 >= 0 && p2 <= 8) ? (1u << (uint32_t)p2) : 4u;
+            if (al > c->align) c->align = al;
             if (c->in_data) align_zero(&c->img, al); else align_code(&c->img, al);
         } else if (ci_cmp(mnem, ".balign") == 0) {
             int64_t al = 4;
             if (nops >= 1) (void)parse_imm(c, ops[0], &al);
             if (al < 1) al = 1;
+            if ((uint32_t)al > c->align) c->align = (uint32_t)al;
             if (c->in_data) align_zero(&c->img, (uint32_t)al); else align_code(&c->img, (uint32_t)al);
         } else if (ci_cmp(mnem, ".equ") == 0 || ci_cmp(mnem, ".set") == 0) {
             int64_t v = 0;
@@ -1782,27 +1791,6 @@ static void emit_sgx_runtime(as_ctx_t *c, uint32_t *out_entry, const char *entry
     define_sym(c, "printf",    c->addr_rt_printf, false, true);
 }
 
-static char *read_entire_file(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) { fclose(fp); return NULL; }
-    for (;;) {
-        if (len + 4096 > cap) {
-            cap *= 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) { free(buf); fclose(fp); return NULL; }
-            buf = nb;
-        }
-        size_t got = fread(buf + len, 1, cap - len - 1, fp);
-        len += got;
-        if (got == 0) break;
-    }
-    fclose(fp);
-    buf[len] = '\0';
-    return buf;
-}
 
 static void free_ctx(as_ctx_t *c) {
     free(c->img.data);
@@ -1825,16 +1813,28 @@ static void free_ctx(as_ctx_t *c) {
     }
 }
 
-static bool assemble_file(const char *in_path, const char *out_path, bool raw_mode, const char *entry_opt) {
-    char *src = read_entire_file(in_path);
+static void sgas_x86_err_cb(const char *msg);
+
+static bool assemble_file(const char *in_path, const char *out_path, bool raw_mode, bool obj,
+                          const char *entry_opt) {
+    // .include は共通の前処理で差し込む（2026-12-18、E-2）。.macro はこのあと自分で扱う
+    bool pp_reported = false;
+    char *src = sgas_pp_load_include(in_path, sgas_x86_err_cb, &pp_reported);
+    if (!src && pp_reported) return false;
     if (!src) {
         sgas_errf("sgas: cannot open '%s'\n", in_path);
         return false;
     }
 
     as_ctx_t c = {0};
+    if (obj) raw_mode = true;
     c.raw_mode = raw_mode;
     c.filename = in_path;
+    c.align = 4u;
+    if (obj) {
+        c.obj = sgas_obj_new(SGAS_EM_ARM, 0x05000000u, false);
+        if (!c.obj) as_err(&c, 0, "out of memory");
+    }
 
     // 1. 組み込み RP2350 DCP マクロを事前登録
     register_macros_from_text(&c, k_builtin_dcp_macros);
@@ -1928,6 +1928,23 @@ static bool assemble_file(const char *in_path, const char *out_path, bool raw_mo
         fixup_t *fx = &c.fixups[i];
         uint32_t target = 0;
         bool is_func = false;
+        bool is_const = false;
+        if (c.obj && fx->local_num < 0 && !find_sym(&c, fx->sym)) {
+            // -c: よそで定義される名前。命令の形を作ってから再配置を付ける
+            uint32_t type = SGAS_R_ARM_ABS32;
+            if (fx->kind == FX_B || fx->kind == FX_BL) {
+                patch_bw(&c.img, fx->inst_off, fx->inst_off + 4u, fx->kind == FX_BL);
+                type = (fx->kind == FX_BL) ? SGAS_R_ARM_THM_CALL : SGAS_R_ARM_THM_JUMP24;
+            } else if (fx->kind == FX_BCOND) {
+                patch_bcond_w(&c.img, fx->inst_off, fx->inst_off + 4u, fx->cond);
+                type = SGAS_R_ARM_THM_JUMP19;
+            } else if (fx->kind != FX_WORD_ABS) {
+                as_err(&c, fx->line, "'%s' must be defined in this file (adr, cbz, cbnz)", fx->sym);
+                break;
+            }
+            sgas_obj_reloc(c.obj, fx->inst_off, type, fx->sym, fx->addend);
+            continue;
+        }
         if (fx->local_num >= 0) {
             bool found = false;
             if (fx->local_fwd) {
@@ -1949,6 +1966,7 @@ static bool assemble_file(const char *in_path, const char *out_path, bool raw_mo
             if (!sym) { as_err(&c, fx->line, "undefined symbol '%s'", fx->sym ? fx->sym : ""); break; }
             target = (uint32_t)((int32_t)sym->addr + fx->addend);
             is_func = sym->is_func;
+            is_const = sym->is_const;
         }
         switch (fx->kind) {
         case FX_B:     patch_bw(&c.img, fx->inst_off, target, false); break;
@@ -1969,6 +1987,10 @@ static bool assemble_file(const char *in_path, const char *out_path, bool raw_mo
         }
         case FX_WORD_ABS:
             if (is_func) target |= 1u;
+            if (c.obj && !is_const) {
+                sgas_obj_reloc(c.obj, fx->inst_off, SGAS_R_ARM_ABS32, "$text", (int32_t)target);
+                break;
+            }
             patch32_le(&c.img, fx->inst_off, target);
             if (!raw_mode) reloc_push(&c, fx->inst_off);
             break;
@@ -1977,7 +1999,16 @@ static bool assemble_file(const char *in_path, const char *out_path, bool raw_mo
     }
 
     bool ok = !c.has_error;
-    if (ok) {
+    if (ok && c.obj) {
+        sgas_obj_define(c.obj, "$text", SGAS_SEC_TEXT, 0u, false);
+        for (int i = 0; i < c.n_syms; i++) {
+            const sym_t *s = &c.syms[i];
+            sgas_obj_define(c.obj, s->name, s->is_const ? SGAS_SEC_ABS : SGAS_SEC_TEXT,
+                            (s->addr | ((s->is_func && !s->is_const) ? 1u : 0u)),
+                            (s->is_func && !s->is_const));
+        }
+        ok = sgas_obj_write(c.obj, c.img.data, c.img.len, c.align, 0u, out_path, sgas_x86_err_cb);
+    } else if (ok) {
         if (!raw_mode) {
             reloc_push(&c, (uint32_t)offsetof(sgx_header_t, entry));
             sgx_header_t hdr;
@@ -2016,6 +2047,7 @@ static bool assemble_file(const char *in_path, const char *out_path, bool raw_mo
         }
     }
 
+    sgas_obj_free(c.obj);
     free_ctx(&c);
     return ok;
 }
@@ -2028,6 +2060,7 @@ static void print_usage(void) {
         "  --target=<name>     m33-sgx (default), x86, 6502, z80 or 68000\n"
         "  --cpu=<name>        x86: 8086 (default), 186, 286; 6502: 6502 (default), 65c02\n"
         "  --fpu=<name>        x86 FPU: none (default), 8087, 287\n"
+        "  -c                  ELF object (link with sgcc), <input>.o\n"
         "  --raw               Raw binary (Thumb-2, x86/6502/68000 flat, origin 0)\n"
         "  -e <sym>            ARM entry symbol (default: _start or main)\n"
         "  --list-targets      List available target backends\n"
@@ -2073,6 +2106,7 @@ static int sgas_run(int argc, char **argv) {
     const char *cpu_name = NULL;
     const char *fpu_name = NULL;
     bool raw_mode = false;
+    bool obj_mode = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -2087,6 +2121,9 @@ static int sgas_run(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--list-targets") == 0) {
             print_targets(); return 0;
+        }
+        if (strcmp(argv[i], "-c") == 0) {
+            obj_mode = true; continue;
         }
         if (strcmp(argv[i], "--raw") == 0) {
             raw_mode = true; continue;
@@ -2128,6 +2165,21 @@ static int sgas_run(int argc, char **argv) {
     }
 
     int target_kind = 0; // 0 = m33-sgx, 1 = x86, 2 = 6502
+    int m68k_fmt = 0;    // -c の形式: 0 フラット・1 Human68k・2 CP/M-68K・3 OS-9
+    if (target_name && ci_cmp(target_name, "68000-human") == 0) m68k_fmt = 1;
+    else if (target_name && ci_cmp(target_name, "68000-cpm") == 0) m68k_fmt = 2;
+    else if (target_name && ci_cmp(target_name, "68000-os9") == 0) m68k_fmt = 3;
+    if (m68k_fmt != 0) {
+        if (!obj_mode) {
+            sgas_errf("sgas: --target=%s needs -c (link the object with sgcc)\n", target_name);
+            return 1;
+        }
+        target_name = "68000";
+    }
+    if (obj_mode && raw_mode) {
+        sgas_errf("sgas: -c and --raw cannot be used together\n");
+        return 1;
+    }
     if (!target_name || !*target_name || ci_cmp(target_name, "m33-sgx") == 0 ||
         ci_cmp(target_name, "arm") == 0) {
         target_kind = 0;
@@ -2224,25 +2276,25 @@ static int sgas_run(int argc, char **argv) {
         size_t base_l = (dot && dot > in_path) ? (size_t)(dot - in_path) : l;
         if (base_l > sizeof(default_out) - 6) base_l = sizeof(default_out) - 6;
         memcpy(default_out, in_path, base_l);
-        const char *ext = raw_mode ? ".bin" : (target_kind == 4 ? ".bin" :
+        const char *ext = obj_mode ? ".o" : raw_mode ? ".bin" : (target_kind == 4 ? ".bin" :
                                                (target_kind != 0 ? ".com" : ".sgx"));
         strcpy(default_out + base_l, ext);
         out_path = default_out;
     }
 
     if (target_kind == 1) {
-        return x86asm_assemble_file(in_path, out_path, x86_cpu, x86_fpu, raw_mode, sgas_x86_err_cb) ? 0 : 1;
+        return x86asm_assemble_file(in_path, out_path, x86_cpu, x86_fpu, raw_mode, obj_mode, sgas_x86_err_cb) ? 0 : 1;
     }
     if (target_kind == 2) {
-        return m6502asm_assemble_file(in_path, out_path, m6502_cpu, raw_mode, sgas_x86_err_cb) ? 0 : 1;
+        return m6502asm_assemble_file(in_path, out_path, m6502_cpu, raw_mode, obj_mode, sgas_x86_err_cb) ? 0 : 1;
     }
     if (target_kind == 3) {
-        return z80asm_assemble_file(in_path, out_path, raw_mode, sgas_x86_err_cb) ? 0 : 1;
+        return z80asm_assemble_file(in_path, out_path, raw_mode, obj_mode, sgas_x86_err_cb) ? 0 : 1;
     }
     if (target_kind == 4) {
-        return m68kasm_assemble_file(in_path, out_path, raw_mode, sgas_x86_err_cb) ? 0 : 1;
+        return m68kasm_assemble_file(in_path, out_path, raw_mode, obj_mode ? (m68k_fmt + 1) : 0, sgas_x86_err_cb) ? 0 : 1;
     }
-    return assemble_file(in_path, out_path, raw_mode, entry_sym) ? 0 : 1;
+    return assemble_file(in_path, out_path, raw_mode, obj_mode, entry_sym) ? 0 : 1;
 }
 
 #ifdef SGAS_HOST_TEST

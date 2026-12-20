@@ -23,7 +23,10 @@ volatile bool
     sh_system_mode; // Kernel#system の実行中（言語の子を入れ子にしない。Ruby のタスクが立て、シェルのタスクが読む）
 static bool shell_active; // sgsh が対話の入口を走らせている
 
-#define HEAP_MAX (2u * 1024u * 1024u)
+#ifndef SH_HEAP_MAX
+#define SH_HEAP_MAX (2u * 1024u * 1024u)
+#endif
+#define HEAP_MAX SH_HEAP_MAX
 #define HIST_FILE "S:/SystemSettings/sgsh_history"
 #define RC_FILE "S:/SystemSettings/sgshrc"
 
@@ -52,7 +55,44 @@ bool sh_draw_ok(void) {
 }
 
 // ---- 誤りの戻り先（語の展開の途中の誤りなど） ----
-static jmp_buf *err_jb;
+// 【2026-12-20】-mfloat-abi=softfp の newlib setjmp/longjmp は FPU の
+// s16〜s31 を保存せず、呼び元のスピル先が壊れて HardFault になるため、
+// ARM VFP 環境では自前でコアレジスタと s16〜s31 を保存・復元する
+#if defined(__arm__) && defined(__VFP_FP__) && !defined(__SOFTFP__)
+typedef struct {
+    uint32_t core[10]; // r4-r11, sp, lr
+    uint32_t vfp[16];  // s16-s31 (d8-d15)
+} sh_jmp_buf[1];
+
+__attribute__((naked, returns_twice, noinline)) static int
+sh_setjmp(sh_jmp_buf jb) {
+    (void)jb;
+    __asm__ volatile("mov ip, sp\n"
+                     "stmia r0!, {r4-r11, ip, lr}\n"
+                     "vstmia r0!, {s16-s31}\n"
+                     "movs r0, #0\n"
+                     "bx lr\n");
+}
+
+__attribute__((naked, noreturn, noinline)) static void
+sh_longjmp(sh_jmp_buf jb, int val) {
+    (void)jb;
+    (void)val;
+    __asm__ volatile("ldmia r0!, {r4-r11, ip, lr}\n"
+                     "mov sp, ip\n"
+                     "vldmia r0!, {s16-s31}\n"
+                     "movs r0, r1\n"
+                     "it eq\n"
+                     "moveq r0, #1\n"
+                     "bx lr\n");
+}
+#else
+typedef jmp_buf sh_jmp_buf;
+#define sh_setjmp(jb) setjmp(jb)
+#define sh_longjmp(jb, val) longjmp((jb), (val))
+#endif
+
+static sh_jmp_buf *err_jb;
 static void sh_err(const char *fmt, ...)
     __attribute__((noreturn, format(printf, 1, 2)));
 static void sh_err(const char *fmt, ...) {
@@ -64,7 +104,7 @@ static void sh_err(const char *fmt, ...) {
     term_outs(t);
     term_outs("\r\n");
     if (err_jb)
-        longjmp((*err_jb), 1);
+        sh_longjmp((*err_jb), 1);
     SA->exit(1);
     for (;;) {
     }
@@ -190,16 +230,23 @@ bool io_getline(io_t *io, sbuf_t *line) {
     if (line->p)
         line->p[0] = 0;
     if (io->in) {
-        if ((io->in_pos >= io->in_n))
+        if (((io->in_pos >= io->in_n) && (!sh_in_more(io))))
             return false;
-        uint32_t s = io->in_pos, e = s;
-        while (((e < io->in_n) && (io->in[e] != '\n')))
-            e++;
-        uint32_t L = ((e - s));
-        if ((L && (io->in[((s + L) - 1u)] == '\r')))
-            L--;
-        sb_add(line, (io->in + s), L);
-        io->in_pos = (((e < io->in_n) ? (e + 1u) : e));
+        for (;;) { // 1 行が窓の継ぎ目をまたぐことがある
+            uint32_t s = io->in_pos, e = s;
+            while (((e < io->in_n) && (io->in[e] != '\n')))
+                e++;
+            sb_add(line, (io->in + s), (e - s));
+            if ((e < io->in_n)) {
+                io->in_pos = (e + 1u);
+                break;
+            }
+            io->in_pos = e;
+            if ((!sh_in_more(io)))
+                break;
+        }
+        if ((line->n && (line->p[(line->n - 1u)] == '\r')))
+            line->p[(--line->n)] = 0;
         return true;
     }
     if (io->in_eof)
@@ -624,6 +671,37 @@ const char *sh_getvar(const char *name) {
     return sh_getenv(name);
 }
 
+typedef struct {
+    const char *prefix;
+    size_t len;
+    sh_name_fn fn;
+    void *user;
+} path_cmp_t;
+
+static void path_cmp_cb(const char *name, bool is_dir, void *user) {
+    const path_cmp_t *c = user;
+    if (is_dir || !name)
+        return;
+    const size_t nlen = strlen(name);
+    if (nlen <= 4u)
+        return;
+    // .sgx の拡張子を外したコマンド名で補完候補にする
+    const char *ext = name + (nlen - 4u);
+    if (!((ext[0] == '.') &&
+          ((ext[1] == 's') || (ext[1] == 'S')) &&
+          ((ext[2] == 'g') || (ext[2] == 'G')) &&
+          ((ext[3] == 'x') || (ext[3] == 'X'))))
+        return;
+    const size_t base_len = nlen - 4u;
+    if (base_len < c->len || base_len >= 64u)
+        return;
+    char cmd[64];
+    memcpy(cmd, name, base_len);
+    cmd[base_len] = '\0';
+    if (!strncmp(cmd, c->prefix, c->len))
+        c->fn(cmd, false, c->user);
+}
+
 void sh_complete_commands(const char *prefix, sh_name_fn fn, void *user) {
     const size_t L = strlen(prefix);
     for (unsigned i = 0; (i < sh_ncmds); (i++))
@@ -639,6 +717,25 @@ void sh_complete_commands(const char *prefix, sh_name_fn fn, void *user) {
     for (unsigned i = 0; (i < (sizeof kw / sizeof kw[0])); (i++))
         if ((!strncmp(kw[i], prefix, L)))
             fn(kw[i], false, user);
+    // PATH 上の .sgx 外部コマンド（S:/bin, S:/sbin, A:/bin 等）も補完候補に含める
+    const char *path = sh_getenv("PATH");
+    if (!path || !path[0])
+        path = "S:/bin;S:/sbin;A:/bin";
+    path_cmp_t pc = {prefix, L, fn, user};
+    const char *p = path;
+    while (*p) {
+        const char *q = p;
+        while (*q && *q != ';')
+            q++;
+        const size_t dl = (size_t)(q - p);
+        if (dl > 0u && dl < SH_PATH) {
+            char dir[SH_PATH];
+            memcpy(dir, p, dl);
+            dir[dl] = '\0';
+            (void)sh_list_dir(dir, path_cmp_cb, (&pc));
+        }
+        p = (*q ? (q + 1) : q);
+    }
 }
 
 // ---- ワイルドカード ----
@@ -1578,6 +1675,21 @@ static bool resolve_file(const char *n, char *abs) {
 static int run_argv(int argc, char **argv, io_t *io) {
     if ((argc == 0))
         return 0;
+    // ドライブ切り替え（A: / B: / S: など）
+    if (argc == 1 && argv[0][0] && argv[0][1] == ':' && argv[0][2] == '\0') {
+        const char c = upc(argv[0][0]);
+        if (c >= 'A' && c <= 'Z') {
+            char old[SH_PATH];
+            snprintf(old, sizeof old, "%s", sh_cwd());
+            char drv[4] = {c, ':', '/', '\0'};
+            if (!sh_chdir(drv)) {
+                io_eprintf(io, "%c:: drive not ready\n", c);
+                return 1;
+            }
+            sh_setvar1("owd", old);
+            return 0;
+        }
+    }
     const sh_cmd_t *c = sh_find_cmd(argv[0]);
     if (c)
         return c->fn(argc, argv, io);
@@ -1617,6 +1729,12 @@ static void expand_redirect(const char *raw, char **dst) {
 }
 
 static void write_redirect(const char *abs, sbuf_t *b, bool append, io_t *io) {
+    int se = 0;
+    if (sh_spill_end(b, append, (&se))) {
+        if (se)
+            io_eprintf(io, "%s: %s.\n", abs, sh_strerror(se));
+        return;
+    }
     if (append) {
         char *old;
         uint32_t L;
@@ -1995,11 +2113,12 @@ static bool pl_input(const cmd_t *cm, io_t *io, sbuf_t *pipebuf,
         sub->in = (*data);
         sub->in_n = L;
     } else if (have_pipe) {
-        sub->in = sb_str(pipebuf);
-        sub->in_n = pipebuf->n;
+        sh_in_pipe(sub, pipebuf);
     } else {
         sub->in = ((io->in ? (io->in + io->in_pos) : NULL));
         sub->in_n = ((io->in ? (io->in_n - io->in_pos) : 0));
+        sub->in_more = io->in_more; // 窓は自分のものを取る（呼び手の窓を壊さない）
+        sub->in_part = io->in_part;
     }
     return true;
 }
@@ -2042,6 +2161,12 @@ static int pl_run_one(cmd_t *cm, bool to_pipe, io_t *io, sbuf_t *pipebuf,
         return 1;
     }
     sbuf_t outb = {0}, errb = {0};
+    if (cm->out_file)
+        sh_spill_begin((&outb), cm->out_file);
+    else if (to_pipe)
+        sh_spill_begin_pipe((&outb));
+    if (cm->err_file)
+        sh_spill_begin((&errb), cm->err_file);
     sub.out = (((to_pipe || cm->out_file) ? (&outb) : io->out));
     sub.err = ((cm->err_file ? (&errb)
                              : (((to_pipe && cm->pipe_err) ||
@@ -2051,6 +2176,7 @@ static int pl_run_one(cmd_t *cm, bool to_pipe, io_t *io, sbuf_t *pipebuf,
     const int st = run_argv(argv.n, argv.v, (&sub));
     words_free((&argv));
     sh_free(infile_data);
+    sh_in_close((&sub));
     pl_output(cm, (&outb), (&errb), to_pipe, pipebuf, have_pipe, io);
     return st;
 }
@@ -2720,6 +2846,9 @@ static bool label_name(const char *line, char *out, unsigned max) {
     out[n] = 0;
     if (((*p) != ':'))
         return false;
+    // 英字 1 文字 + ':'（A: / B: / S: 等）は csh ラベルではなくドライブ切り替えコマンドとする
+    if (n == 1u && ((out[0] >= 'A' && out[0] <= 'Z') || (out[0] >= 'a' && out[0] <= 'z')))
+        return false;
     p = skip_ws((p + 1));
     return ((((*p) == 0) || ((*p) == '#')));
 }
@@ -3227,13 +3356,14 @@ static int exec_src(src_t *s, io_t *io) {
 }
 
 int sh_run_text(const char *text, io_t *io) {
-    jmp_buf jb, *prev = err_jb;
+    sh_jmp_buf jb, *prev = err_jb;
     err_jb = (&jb);
+    const unsigned sp0 = sh_spill_mark();
     // 【2026-12-05、監査 M2-8】誤りで戻ったとき switch の深さを入ったときの値へ戻す
     // （0 にしていて、`…` の中の誤りで外側の switch が壊れた）
     const int sd0 = switch_depth;
     int st;
-    if ((setjmp(jb) == 0)) {
+    if ((sh_setjmp(jb) == 0)) {
         // 1 行に ; で if / while などを並べた形もあるので、文として走らせる
         src_t s = {0};
         s.io = io;
@@ -3244,6 +3374,7 @@ int sh_run_text(const char *text, io_t *io) {
             st = 1;
         }
     } else {
+        sh_spill_unwind(sp0);
         switch_depth = sd0;
         breaksw_req = false;
         goto_req = false;
@@ -3274,11 +3405,12 @@ int sh_source(const char *abs, io_t *io) {
         p = ((nl + 1));
     }
     sh_free(d);
-    jmp_buf jb, *prev = err_jb;
+    sh_jmp_buf jb, *prev = err_jb;
     err_jb = (&jb);
+    const unsigned sp0 = sh_spill_mark();
     const int sd0 = switch_depth;
     int st = 1;
-    if ((setjmp(jb) == 0)) {
+    if ((sh_setjmp(jb) == 0)) {
         int start = 0;
         for (;;) {
             src_t s = {0};
@@ -3303,6 +3435,7 @@ int sh_source(const char *abs, io_t *io) {
             start = ((target + 1));
         }
     } else {
+        sh_spill_unwind(sp0);
         switch_depth = sd0;
         breaksw_req = false;
         goto_req = false;
@@ -4064,8 +4197,16 @@ static void sh_reset_state(void) {
 // ヒープ・受け場・行の編集・端末を用意する。だめなら false
 static bool sh_init_heap(void) {
     uint32_t want = SA->psram_largest();
-    // バックログ（256KB）とほかのために残す
-    want = (((want > (512u * 1024u)) ? (want - (512u * 1024u)) : (want / 2u)));
+    // バックログ（256KB）とほかのために残す。SRAM 単体時は言語用に多く残す（64KB 上限）
+    if ((want > (512u * 1024u))) {
+        want = (want - (512u * 1024u));
+    } else {
+        want = (want / 2u);
+#ifdef SGNANO_SGCORE
+        if ((want > (44u * 1024u)))
+            want = (44u * 1024u);
+#endif
+    }
     if ((want > HEAP_MAX))
         want = HEAP_MAX;
     if ((!sh_mem_init(want)))
@@ -4084,6 +4225,7 @@ static void sh_init_defaults(int argc, char **argv) {
     sh_alias_set("python", "micropython !*");
     sh_alias_set("python3", "micropython !*");
     sh_alias_set("basic", "sgbasic !*");
+    sh_alias_set("dir", "ls !*");
     const char *dir = SA->program_dir();
     snprintf(cwd, sizeof cwd, "%s", ((dir && dir[0]) ? dir : "S:/"));
     if ((((argc > 1) && argv[1]) && argv[1][0]))
@@ -4130,9 +4272,9 @@ static void sh_restore_screen(void) {
 // 履歴に足したら true（!99 などの置き換えの誤りでは足さない）
 static bool sh_run_line(const char *line, io_t *tty) {
     volatile bool added = false; // setjmp をまたいで読む
-    jmp_buf jb;
+    sh_jmp_buf jb;
     err_jb = (&jb);
-    if ((setjmp(jb) == 0)) {
+    if ((sh_setjmp(jb) == 0)) {
         sbuf_t ex = {0};
         const char *run = line;
         if (hist_subst(line, (&ex))) {
@@ -4157,6 +4299,7 @@ static bool sh_run_line(const char *line, io_t *tty) {
         }
         sb_free((&ex));
     } else {
+        sh_spill_unwind(0);
         switch_depth = 0;
         breaksw_req = false;
         goto_req = false;
@@ -4176,6 +4319,13 @@ static void sh_save_history(bool changed) {
         hist_save(HIST_FILE, (unsigned)keep);
 }
 
+#ifdef SGNANO_SGCORE
+// reboot・bootsel の前に、抜けずに履歴を書く（sgcore/cmds.c）
+void sh_flush_history(void) {
+    sh_save_history(true);
+}
+#endif
+
 int sgsh_builtin_main(const void *api, int argc, char **argv);
 int sgsh_builtin_main(const void *api, int argc, char **argv) {
     SA = api;
@@ -4183,8 +4333,20 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
     if ((!sh_init_heap()))
         return 1;
     shell_active = true;
+    // argv[1] が "-c" なら argv[2] の 1 行を実行して抜ける（sgcore Startup.cfg 等）。
     // argv[1] がファイルなら .CSH のスクリプトとして source して抜ける（2026-12-17）。
     // フォルダ（ふつうの起動）なら、そこを始めのフォルダにする対話シェル。
+    if (((argc > 2) && argv[1] && (!strcmp(argv[1], "-c")) && argv[2])) {
+        char *dav[2];
+        dav[0] = argv[0];
+        dav[1] = "S:/";
+        sh_init_defaults(2, dav);
+        io_t tty = {0};
+        const int cmd_st = sh_run_text(argv[2], (&tty));
+        sh_bg_shutdown();
+        shell_active = false;
+        return (exit_req ? exit_code : cmd_st);
+    }
     char script[SH_PATH], script_dir[SH_PATH];
     bool script_mode = false;
     if (((argc > 1) && argv[1]) && argv[1][0]) {
@@ -4212,8 +4374,14 @@ int sgsh_builtin_main(const void *api, int argc, char **argv) {
         shell_active = false;
         return (exit_req ? exit_code : script_st);
     }
+#ifdef SGNANO_SGCORE
+    term_outs("sgsh 1.0 - a csh subset.  'help' lists the commands.\r\n"
+              "Ctrl-[ shows the debug log, Ctrl-] comes back to this shell."
+              "\r\n");
+#else
     term_outs("sgsh 1.0 - a csh subset for sgnano.  'help' lists the "
               "commands.  exit / Ctrl-D: back to the filer\r\n");
+#endif
     hist_load(HIST_FILE);
     const unsigned hist0 = hist_count();
     unsigned added = 0;

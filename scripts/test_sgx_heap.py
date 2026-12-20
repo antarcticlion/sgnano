@@ -23,6 +23,18 @@ def main():
         if r.stderr.strip():
             print(r.stderr, end='')
         ok = r.returncode == 0 and 'host_sgx_heap: ok' in r.stdout
+        # ファームの SGX のヒープ（ABI 5.49、2026-12-19）
+        exe = os.path.join(d, 'fw')
+        r = subprocess.run(['gcc', '-m32', '-O1', '-g', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=undefined',
+                            '-I', os.path.join(ROOT, 'sdk', 'sgx', 'include'), '-o', exe,
+                            os.path.join(HERE, 'host_sgx_heap', 'fw.c'),
+                            os.path.join(ROOT, 'src', 'sgx', 'sgx_heap_fw.c')], capture_output=True, text=True)
+        print((r.stdout + r.stderr)[-3000:], end='')
+        if r.returncode == 0:
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+            print(r.stdout + r.stderr[-3000:], end='')
+        ok = ok and r.returncode == 0 and 'host_sgx_heap_fw: ok' in r.stdout
         print('OK' if ok else 'NG')
         sys.exit(0 if ok else 1)
 

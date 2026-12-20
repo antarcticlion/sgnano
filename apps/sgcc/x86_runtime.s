@@ -850,3 +850,73 @@ longjmp:
     mov bx, cx
     mov ax, dx
     ret
+
+# ---- ファイルの下回り（DOS の INT 21h。sgcc_libc_rt.inc が使う。2026-12-19）----
+# どれも誤りなら AX=-1。番地の並びを変えないよう、この節より前に足さないこと。
+__sgcc_f_open:
+    push bp
+    mov bp, sp
+    mov dx, [bp+4]
+    xor cx, cx
+    mov ax, 0x3D00
+    cmp word ptr [bp+6], 0
+    je .Lf_call
+    mov ax, 0x3C00
+.Lf_call:
+    int 0x21
+    jnc .Lf_ret
+.Lf_err:
+    mov ax, 0xFFFF
+.Lf_ret:
+    pop bp
+    ret
+
+__sgcc_f_read:
+    mov ah, 0x3F
+    jmp .Lf_rw
+__sgcc_f_write:
+    mov ah, 0x40
+.Lf_rw:
+    push bp
+    mov bp, sp
+    push bx
+    mov bx, [bp+4]
+    mov dx, [bp+6]
+    mov cx, [bp+8]
+    int 0x21
+    pop bx
+    jnc .Lf_ret
+    jmp .Lf_err
+
+__sgcc_f_close:
+    push bp
+    mov bp, sp
+    push bx
+    mov bx, [bp+4]
+    mov ah, 0x3E
+    int 0x21
+    pop bx
+    jmp .Lf_zero
+
+__sgcc_f_remove:
+    push bp
+    mov bp, sp
+    mov dx, [bp+4]
+    mov ah, 0x41
+    int 0x21
+.Lf_zero:
+    jc .Lf_err
+    xor ax, ax
+    pop bp
+    ret
+
+__sgcc_f_rename:
+    push bp
+    mov bp, sp
+    push di
+    mov dx, [bp+4]
+    mov di, [bp+6]
+    mov ah, 0x56
+    int 0x21
+    pop di
+    jmp .Lf_zero

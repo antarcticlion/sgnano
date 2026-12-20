@@ -79,7 +79,7 @@ ui	IME（日本語・英語・ハングル）の入・切	IME aan/uit (Japans / 
 ui	IME の言語（日本語 / English / 한국어）	IME-taal (Japans / Engels / Koreaans)
 ui	ひらがな / カタカナで確定	Commiteer als hiragana / katakana
 ui	エディタのヘルプ	Hulp van de redacteur
-ui	シェル	Schelp
+ui	シェル	Shell
 ui	シェル（csh の一部。exit / Ctrl-D で戻る、help で一覧）	Shell (een csh-subset. exit / Ctrl-D om terug te keren, help geeft de opdrachten weer)
 ui	一覧と移動	Lijst en verhuizen
 ui	ファイルの操作	Bestandsbewerkingen
@@ -145,7 +145,7 @@ ui	1 属性	1 Attr
 ui	2Drv情報	2 Info
 ui	3 移動	3 Move
 ui	5 ﾌｫﾙﾀﾞ	5 MKdir
-ui	6 シェル	6 Schaal
+ui	6 シェル	6 Shell
 ui	8 編集	8 Edit
 ui	9 表示	9 View
 ui	10S:検査	10 S:chk
@@ -1205,3 +1205,5 @@ msg.phrase	2 Open	2 Open
 msg.phrase	4 SaveAs	4 Als
 msg.phrase	12 Quit	12 Stop
 msg.phrase	3 Save	3 Opsl
+ui	起動後の画面	Opstartscherm
+ui	ファイラー	Bestandsbeheer

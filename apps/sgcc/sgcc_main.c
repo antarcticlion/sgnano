@@ -52,6 +52,22 @@ static void sgcc_errf(const char *fmt, ...) {
 #endif
 }
 
+static void *need_mem(void *p, size_t n) {
+    if ((p == NULL) && (n != 0)) {
+        sgcc_errf("sgcc: out of memory (%lu bytes)\n", (unsigned long)n);
+        exit(1);
+    }
+    return p;
+}
+void *sgcc_xmalloc(size_t n) { // (malloc) と書くと sgcc.h のマクロを通らない
+    return need_mem((malloc)(n), n);
+}
+void *sgcc_xcalloc(size_t n, size_t size) {
+    return need_mem((calloc)(n, size), (n * size));
+}
+void *sgcc_xrealloc(void *p, size_t n) {
+    return need_mem((realloc)(p, n), n);
+}
 
 static void default_object_name(const char *in, char *out, size_t n) {
     const char *base = in;
@@ -84,6 +100,88 @@ static bool write_mem_file(const char *path, const uint8_t *data, uint32_t len,
     return ok;
 }
 
+// -E の出力から、標準ヘッダの範囲の印（SGCC_SYS_BEGIN / END）を除く
+static void strip_sys_marks(char *s) {
+    char *w = s;
+    for (const char *r = s; *r != 0; r++) {
+        if ((*r != SGCC_SYS_BEGIN) && (*r != SGCC_SYS_END)) *w++ = *r;
+    }
+    *w = 0;
+}
+
+typedef struct { sgcc_elf_obj_t *const *objs; int n; } obj_list_t;
+
+// 読み終えたユニットを ELF オブジェクトにする。unit は返す
+static bool unit_to_object(sgcc_unit_t *unit, const sgcc_opts_t *co, uint8_t **out,
+                           uint32_t *out_len, sgcc_diag_t *diag) {
+    sgcc_lower(unit, diag);
+    sgcc_args_prepare(unit, co, diag);
+    sgcc_stdio_prepare(unit, co);
+    sgcc_libc_prepare(unit, co, diag);
+    if (!diag->has_error) sgcc_optimize(unit, co);
+    sgcc_soft_prepare(unit, co, diag);
+    if (!diag->has_error) sgcc_optimize(unit, co);
+    if (!diag->has_error) sgcc_gc_nodes(unit);
+    bool ok = !diag->has_error;
+    if (ok) ok = unit->target->build_object(unit, co, out, out_len, diag);
+    sgcc_free_unit(unit);
+    if (!ok) {
+        free(*out);
+        *out = NULL;
+        *out_len = 0;
+        return false;
+    }
+    return true;
+}
+
+static bool obj_user_def(const void *ctx, const char *name) {
+    return sgcc_elf_defines((sgcc_elf_obj_t *const *)((const obj_list_t *)ctx)->objs,
+                            ((const obj_list_t *)ctx)->n, name);
+}
+
+// malloc とファイル入出力（M33 以外）を、参照があるときだけ 1 つのオブジェクトにする。
+// 要らなければ *out は NULL のまま
+static bool build_libc_object(sgcc_elf_obj_t *const *objs, int nobj, const sgcc_target_t *tgt,
+                              const sgcc_opts_t *opts, sgcc_elf_obj_t **out, sgcc_diag_t *diag) {
+    *out = NULL;
+    if ((tgt == NULL) || (tgt->build_object == NULL) || (strcmp(tgt->name, "m33-sgx") == 0)) {
+        return true;
+    }
+    char **und = NULL;
+    int nund = 0;
+    sgcc_unit_t *const u = (sgcc_unit_t *)calloc(1, sizeof(*u));
+    if ((u == NULL) || !sgcc_elf_collect_undefined(objs, nobj, &und, &nund)) {
+        free(u);
+        sgcc_error(diag, NULL, 0, "out of memory");
+        return false;
+    }
+    u->target = tgt;
+    u->str_id = 1;
+    sgcc_opts_t co = *opts;
+    co.emit_object = true;
+    const obj_list_t list = {objs, nobj};
+    bool ok = sgcc_libc_build(u, (const char *const *)und, nund, obj_user_def, &list, &co, diag);
+    sgcc_elf_strip_optional(objs, nobj);
+    if (!ok || (u->globals == NULL)) {
+        sgcc_free_unit(u);
+        sgcc_elf_free_names(und, nund);
+        return ok;
+    }
+    for (int i = 0; i < nund; i++) { // 使う口だけを残す
+        const size_t n = strlen(und[i]);
+        if ((n > 0u) && (und[i][n - 1u] == '?')) und[i][n - 1u] = '\0';
+    }
+    u->reach_roots = (const char *const *)und;
+    u->n_reach_roots = nund;
+    uint8_t *b = NULL;
+    uint32_t bl = 0;
+    ok = unit_to_object(u, &co, &b, &bl, diag);
+    sgcc_elf_free_names(und, nund);
+    if (ok) *out = sgcc_elf_parse_memory(b, bl, "<libc>", diag);
+    free(b);
+    return (*out != NULL);
+}
+
 // 1 つの C ソースを、実行時を除いた ELF オブジェクトにする。
 static bool compile_c_object(const char *in_path, const sgcc_target_t *tgt,
                              const sgcc_opts_t *opts, uint8_t **out,
@@ -101,6 +199,7 @@ static bool compile_c_object(const char *in_path, const sgcc_target_t *tgt,
     char *pp = sgcc_preprocess_file(in_path, &co, tgt, diag);
     if (!pp) return false;
     if (co.preprocess_only) {
+        strip_sys_marks(pp);
         sgcc_out(pp, strlen(pp));
         free(pp);
         return true;
@@ -108,21 +207,11 @@ static bool compile_c_object(const char *in_path, const sgcc_target_t *tgt,
     sgcc_fold_ucn(pp);
     sgcc_tok_t *tok = sgcc_tokenize(pp, in_path, diag);
     if (!tok) { free(pp); return false; }
-    sgcc_unit_t *unit = sgcc_parse(tok, tgt, diag);
+    sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, diag);
     sgcc_free_tokens(tok);
     free(pp);
     if (!unit) return false;
-    sgcc_soft_prepare(unit, &co, diag);
-    bool ok = !diag->has_error;
-    if (ok) ok = tgt->build_object(unit, &co, out, out_len, diag);
-    sgcc_free_unit(unit);
-    if (!ok) {
-        free(*out);
-        *out = NULL;
-        *out_len = 0;
-        return false;
-    }
-    return true;
+    return unit_to_object(unit, &co, out, out_len, diag);
 }
 
 static int run_object_flow(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
@@ -191,10 +280,30 @@ static int run_object_flow(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
         }
         objs[nobj++] = o;
     }
+    sgcc_elf_obj_t *lo = NULL;
+    if (!build_libc_object(objs, nobj, tgt, &eff, &lo, &diag)) {
+        sgcc_errf("sgcc: %s\n", diag.msg[0] ? diag.msg : "libc build failed");
+        goto done;
+    }
+    if (lo != NULL) {
+        if (nobj >= cap) {
+            sgcc_elf_obj_t **const no =
+                (sgcc_elf_obj_t **)realloc(objs, (size_t)(cap + 2) * sizeof(*no));
+            if (no == NULL) {
+                sgcc_elf_obj_free(lo);
+                sgcc_errf("sgcc: out of memory\n");
+                goto done;
+            }
+            objs = no;
+            cap += 2;
+        }
+        objs[nobj++] = lo;
+    }
     // 必要な実行時（base / math / stdio）を 1 つのオブジェクトにしてリンクする
-    bool need_base = false, need_math = false, need_stdio = false;
+    bool need_base = false, need_math = false;
+    int need_stdio = -1;
     sgcc_elf_runtime_needs(objs, nobj, &need_base, &need_math, &need_stdio);
-    if (need_base || need_math || need_stdio) {
+    if (need_base || need_math || (need_stdio >= 0)) {
         if (!tgt || !tgt->build_object) {
             sgcc_errf("sgcc: target '%s' does not support ELF object linking yet\n",
                       tgt && tgt->name ? tgt->name : "?");
@@ -221,6 +330,7 @@ static int run_object_flow(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
             sgcc_elf_free_names(unds, nunds);
             goto done;
         }
+        sgcc_optimize(rt, &ropts);
         uint8_t *rb = NULL;
         uint32_t rl = 0;
         bool rok = tgt->build_object(rt, &ropts, &rb, &rl, &diag);
@@ -258,6 +368,7 @@ done:
 static int sgcc_main_impl(int argc, char **argv) {
     sgcc_targets_init();
     sgcc_opts_t opts = {0};
+    opts.opt_level = SGCC_OS; // 既定は -Os（2026-12-18 ユーザー指示）
     const char *in_path = NULL;
     const char *in_paths[64];
     int n_in_paths = 0;
@@ -276,6 +387,7 @@ static int sgcc_main_impl(int argc, char **argv) {
                       "  -I<dir>               Add include search directory\n"
                       "  -D<NAME>[=<VAL>]      Define preprocessor macro\n"
                       "  -T <script>           Use a GNU ld style linker script\n"
+                      "  -O0 | -O1 | -Os       None / light / smallest output (default: -Os)\n"
                       "  -c                    Compile to an ELF object (-o file.o, all targets)\n"
                       "  -d, --disasm          Disassemble an ELF object or linked image/executable\n"
                       "  -Map <file>           Write a link map (--map=<file>, -Map<file>)\n"
@@ -341,6 +453,12 @@ static int sgcc_main_impl(int argc, char **argv) {
             opts.disasm_out = argv[++i];
         } else if (strncmp(a, "--disasm-out=", 13) == 0) {
             opts.disasm_out = a + 13;
+        } else if (strcmp(a, "-O0") == 0) {
+            opts.opt_level = SGCC_O0;
+        } else if ((strcmp(a, "-O1") == 0) || (strcmp(a, "-O") == 0)) {
+            opts.opt_level = SGCC_O1;
+        } else if (strcmp(a, "-Os") == 0) {
+            opts.opt_level = SGCC_OS;
         } else if (strcmp(a, "-E") == 0) {
             opts.preprocess_only = true;
         } else if (a[0] == '-' && a[1] != '\0') {
@@ -502,6 +620,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 1;
     }
     if (opts.preprocess_only) {
+        strip_sys_marks(pp_src);
         sgcc_puts(pp_src);
         free(pp_src);
         return 0;
@@ -515,7 +634,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 1;
     }
 
-    sgcc_unit_t *unit = sgcc_parse(tok, tgt, &diag);
+    sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, &diag);
     sgcc_free_tokens(tok);
     free(pp_src);
     if (!unit) {
@@ -523,7 +642,14 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 1;
     }
 
+    sgcc_lower(unit, &diag);
+    sgcc_args_prepare(unit, &opts, &diag);
+    sgcc_stdio_prepare(unit, &opts);
+    sgcc_libc_prepare(unit, &opts, &diag);
+    if (!diag.has_error) sgcc_optimize(unit, &opts);
     sgcc_soft_prepare(unit, &opts, &diag);
+    if (!diag.has_error) sgcc_optimize(unit, &opts);
+    if (!diag.has_error) sgcc_gc_nodes(unit);
     if (diag.has_error) {
         sgcc_free_unit(unit);
         sgcc_errf("sgcc: %s\n", diag.msg);
